@@ -1,0 +1,225 @@
+{
+  "schema": "auditum.conformance.matrix/1",
+  "spec_revision": "1.0.0-draft",
+  "status": "declarative_matrix",
+  "note": "Declarative conformance vector matrix for auditum/1 (Tier 0 and Tier 1). Binary .auditum and .auditum.d/ fixture artifacts listed here are to be generated and verified identically by reference codec implementations.",
+  "positive_vectors": [
+    {
+      "id": "pos-01-minimal-tier0-bare",
+      "tier": "tier0",
+      "title": "Minimal bare Tier 0 audio-absent Auditum Record",
+      "description": "Smallest conformant packed .auditum (~950-1350 B) with empty profiles[], zero media[], 3 core entries (mimetype, genesis encounter layer, manifest.json; optional AUDITUM.md omitted) and zero vendor extensions.",
+      "profiles": [],
+      "projection": "absent",
+      "expected_result": "valid",
+      "spec_sections": ["2.3", "3.1", "4", "5", "6.2"],
+      "verifies": [
+        "Fixed-offset mimetype magic bytes (offset 0 PK\\x03\\x04, offset 30 mimetype, offset 38 application/vnd.auditum+zip, STORED, extra_len=0)",
+        "Deterministic DOS timestamp 1980-01-01 00:00:00 and exact manifest.entries coverage",
+        "RFC 8785 JCS canonicalization and sha256 filename match",
+        "Single genesis encounter layer with parent_ids: []",
+        "Lossless pack <-> unpack round-trip with .auditum.d/"
+      ]
+    },
+    {
+      "id": "pos-02-bioacoustics-audiomoth-birdnet-redacted",
+      "tier": "tier1",
+      "title": "AudioMoth + BirdNET bioacoustics encounter with redacted projection",
+      "description": "Two-snapshot fixture pair: (a) local full archive with STORED 64B-aligned WAV, AudioMoth genesis encounter, Merkle-isolated endangered-species GPS disclosure, BirdNET observation layer, and human ornithologist dispute layer; (b) redacted projection stripping the GPS disclosure and appending a governance projection_receipt while preserving every prior public layer SHA-256.",
+      "profiles": ["auditum.governance/1", "org.birdnet.bioacoustics/1"],
+      "projection": "redacted",
+      "expected_result": "valid",
+      "spec_sections": ["3.2", "5.1", "6.2", "6.3", "7.1", "7.2"],
+      "verifies": [
+        "STORED 64-byte aligned media/sha256/<hex>.wav entry",
+        "Reverse-DNS ext[\"org.birdnet.bioacoustics/1\"] preserved verbatim across projections",
+        "Merkle-isolated disclosures/sha256/<hex>.json dropped cleanly without changing prior layer digests",
+        "Projection-safe AUDITUM.md omits stripped GPS coordinates and reports attributed absence",
+        "Non-local embedded audio requires matching non-revoked media_release"
+      ]
+    },
+    {
+      "id": "pos-03-whisper-asr-redacted-speech",
+      "tier": "tier1",
+      "title": "Whisper/ASR pipeline with speech-privacy policy refusal and redacted audio",
+      "description": "Operational speech-processing pipeline emitting an observation layer (model weights_sha256, input_sha256, confidence-scored tiers) alongside a governance policy_ref (content_included: false) and withheld raw speech audio (status: withheld, absence_kind: refused).",
+      "profiles": ["auditum.governance/1", "org.speech.asr/1"],
+      "projection": "redacted",
+      "expected_result": "valid",
+      "spec_sections": ["5.1", "6.2", "7.2", "8"],
+      "verifies": [
+        "media[].status == withheld with absence_kind and attributed_to and no embedded media/ path",
+        "governance policy_ref enforces content_included: false",
+        "AUDITUM.md suppresses forbidden untyped prose and binds projection + head_ids",
+        "Mode 3 absence playback renders timeline without missing-media failure"
+      ]
+    },
+    {
+      "id": "pos-04-decision-only-refusal",
+      "tier": "tier1",
+      "title": "Decision-only pre-capture refusal record",
+      "description": "Bounded encounter refused before audio capture occurred: genesis encounter with media_absence (absence_kind: refused) plus child governance refusal layer, empty media[] or status: absent entry.",
+      "profiles": ["auditum.governance/1"],
+      "projection": "absent",
+      "expected_result": "valid",
+      "spec_sections": ["1.3", "5.1", "6.2", "8"],
+      "verifies": [
+        "Zero-audio refusal archive validates cleanly without dummy audio",
+        "attributed_to explicitly identifies governing rule/gate",
+        "Mode 3 absence playback displays refusal attribution"
+      ]
+    },
+    {
+      "id": "pos-05-non-audio-inscription",
+      "tier": "tier0",
+      "title": "Non-audio inscription encounter (score/telemetry/field notes)",
+      "description": "Listening encounter without an audio recording (absence_kind: non_audio) carrying structured human observation tiers, time_basis: unanchored or utc_iso, and an optional binary feature/telemetry artifact under features/.",
+      "profiles": [],
+      "projection": "absent",
+      "expected_result": "valid",
+      "spec_sections": ["5.1", "6.2", "8"],
+      "verifies": [
+        "First-class non-audio encounter with absence_kind: non_audio",
+        "features/sha256/<hex> declared in manifest.entries and referenced from observation.feature_refs"
+      ]
+    },
+    {
+      "id": "pos-06-plural-disagreement-fork",
+      "tier": "tier0",
+      "title": "Multi-listener forked DAG with open and resolved disputes",
+      "description": "Two concurrent observation branches (human listener and model pass) producing multiple manifest.head_ids[], plus a dispute layer linking both competing layer IDs without erasing either (testing both open status and resolved status with mandatory resolution_note).",
+      "profiles": [],
+      "projection": "thin",
+      "expected_result": "valid",
+      "spec_sections": ["5", "6.2", "8"],
+      "verifies": [
+        "Multiple head_ids[] represent unmerged plural branches cleanly",
+        "dispute layer preserves both competing observations without consensus overwrite",
+        "external media entry with resolvers[] validates in thin projection",
+        "Mode 4 plural/diff replay identifies divergence window"
+      ]
+    },
+    {
+      "id": "pos-07-pruned-ancestor-forgetting",
+      "tier": "tier1",
+      "title": "Pruned-ancestor DAG with content-free forgetting receipt",
+      "description": "Archive where an earlier observation layer and media payload have been purged, leaving a content-free forgetting layer (content_included: false) listing the pruned layer/media/disclosure hashes so downstream DAG validation succeeds.",
+      "profiles": ["auditum.governance/1"],
+      "projection": "redacted",
+      "expected_result": "valid",
+      "spec_sections": ["6.2", "10.1"],
+      "verifies": [
+        "Missing parent_id is accepted iff listed in forgetting.pruned_layer_ids[]",
+        "forgetting layer enforces content_included: false",
+        "Tombstone export blocks re-import resurrection of pruned hashes"
+      ]
+    },
+    {
+      "id": "pos-08-ed25519-signed-chain",
+      "tier": "tier1",
+      "title": "Ed25519 detached signatures over JCS layer chain",
+      "description": "Encounter + observation + annotation chain with detached Ed25519 signatures under signatures/<layer-hex>.<key-fp>.sig.json verifying raw JCS UTF-8 bytes and key_fingerprint == sha256(raw_pubkey)[:16].",
+      "profiles": ["auditum.governance/1"],
+      "projection": "full",
+      "expected_result": "valid",
+      "spec_sections": ["4", "7.3"],
+      "verifies": [
+        "Detached Ed25519 signature verification against raw JCS bytes in both Python and WebCrypto SubtleCrypto",
+        "key_fingerprint matches first 16 hex chars of SHA-256(raw 32-byte pubkey)",
+        "Unknown ext namespace preserved alongside valid signature"
+      ]
+    }
+  ],
+  "negative_vectors": [
+    {
+      "id": "neg-01-compressed-mimetype",
+      "tier": "tier0",
+      "title": "DEFLATE-compressed mimetype entry",
+      "description": "mimetype entry stored with Method 8 (DEFLATE) instead of Method 0 (STORED).",
+      "expected_result": "invalid",
+      "expected_error_code": "AUDITUM_E_MIMETYPE_COMPRESSED",
+      "spec_sections": ["2.3"]
+    },
+    {
+      "id": "neg-02-nonzero-mimetype-extra",
+      "tier": "tier0",
+      "title": "Non-zero extra field length on mimetype entry",
+      "description": "mimetype Local File Header contains extra_field_length > 0, shifting payload off fixed offset 38.",
+      "expected_result": "invalid",
+      "expected_error_code": "AUDITUM_E_MIMETYPE_EXTRA_FIELD",
+      "spec_sections": ["2.3"]
+    },
+    {
+      "id": "neg-03-non-canonical-jcs",
+      "tier": "tier0",
+      "title": "Non-canonical JSON in layer file",
+      "description": "Layer JSON has pretty-printed whitespace or unsorted keys even though filename matches SHA-256 of raw file bytes.",
+      "expected_result": "invalid",
+      "expected_error_code": "AUDITUM_E_NON_CANONICAL_JCS",
+      "spec_sections": ["4"]
+    },
+    {
+      "id": "neg-04-tampered-ancestor-hash",
+      "tier": "tier0",
+      "title": "Tampered historical layer bytes breaking digest",
+      "description": "One byte modified inside an ancestor layer file under layers/sha256/<hex>.json so SHA-256(bytes) != filename hex.",
+      "expected_result": "invalid",
+      "expected_error_code": "AUDITUM_E_DIGEST_MISMATCH",
+      "spec_sections": ["4", "6.1"]
+    },
+    {
+      "id": "neg-05-unexcused-missing-parent",
+      "tier": "tier0",
+      "title": "Missing parent layer without covering forgetting receipt",
+      "description": "Child observation references a parent_id absent from layers/ with no forgetting layer naming that hash in pruned_layer_ids[].",
+      "expected_result": "invalid",
+      "expected_error_code": "AUDITUM_E_MISSING_PARENT",
+      "spec_sections": ["6.2"]
+    },
+    {
+      "id": "neg-06-invalid-ed25519-signature",
+      "tier": "tier1",
+      "title": "Corrupted Ed25519 signature bytes",
+      "description": "Detached signature file passes JSON Schema but fails Ed25519 cryptographic verification over the target layer JCS bytes.",
+      "expected_result": "invalid",
+      "expected_error_code": "AUDITUM_E_INVALID_SIGNATURE",
+      "spec_sections": ["7.3"]
+    },
+    {
+      "id": "neg-07-zip-slip-traversal",
+      "tier": "tier0",
+      "title": "ZIP path traversal entry (../escape.txt)",
+      "description": "Archive contains a relative path traversal segment '../' or leading '/' or backslash.",
+      "expected_result": "invalid",
+      "expected_error_code": "AUDITUM_E_UNSAFE_PATH",
+      "spec_sections": ["3.4"]
+    },
+    {
+      "id": "neg-08-undeclared-ds-store",
+      "tier": "tier0",
+      "title": "Undeclared stray archive file (.DS_Store)",
+      "description": "Archive includes .DS_Store (or __MACOSX/) absent from manifest.json entries coverage map.",
+      "expected_result": "invalid",
+      "expected_error_code": "AUDITUM_E_UNDECLARED_ENTRY",
+      "spec_sections": ["3.4", "5"]
+    },
+    {
+      "id": "neg-09-packed-ephemeral-local",
+      "tier": "tier1",
+      "title": "Embedded bytes or local path on ephemeral_local media",
+      "description": "Archive declares media[].status == ephemeral_local while including embedded media path/bytes or external resolver path.",
+      "expected_result": "invalid",
+      "expected_error_code": "AUDITUM_E_EPHEMERAL_MEDIA_EXPORT",
+      "spec_sections": ["5.1", "10.1"]
+    },
+    {
+      "id": "neg-10-unreleased-nonlocal-audio",
+      "tier": "tier1",
+      "title": "Non-local embedded audio without valid media_release",
+      "description": "Redacted/shared projection under auditum.governance/1 embeds media bytes without a matching non-revoked governance media_release layer.",
+      "expected_result": "invalid",
+      "expected_error_code": "AUDITUM_E_MISSING_MEDIA_RELEASE",
+      "spec_sections": ["6.2", "10.1"]
+    }
+  ]
+}

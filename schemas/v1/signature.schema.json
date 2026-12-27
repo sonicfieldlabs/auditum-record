@@ -1,0 +1,89 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:auditum-record:schema:v1:signature",
+  "title": "Auditum Record Detached Signature (auditum.signature/1)",
+  "description": "Detached Ed25519 signature over the exact raw UTF-8 RFC 8785 JCS bytes of a layer file.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "alg",
+    "target_layer_id",
+    "public_key",
+    "key_fingerprint",
+    "signature",
+    "signed_at"
+  ],
+  "properties": {
+    "schema": {
+      "const": "auditum.signature/1"
+    },
+    "alg": {
+      "const": "Ed25519"
+    },
+    "target_layer_id": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "description": "SHA-256 content address of the target layer whose raw JCS bytes were signed."
+    },
+    "public_key": {
+      "type": "string",
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{43}$",
+          "description": "Unpadded base64url-encoded 32-byte raw Ed25519 public key."
+        },
+        {
+          "type": "string",
+          "pattern": "^did:key:z[1-9A-HJ-NP-Za-km-z]{40,128}$",
+          "description": "Multicodec did:key Ed25519 verification key."
+        }
+      ]
+    },
+    "key_fingerprint": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{16}$",
+      "description": "First 16 lowercase hex characters of SHA-256(raw 32-byte Ed25519 public key)."
+    },
+    "signature": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{86}$",
+      "description": "Unpadded base64url-encoded 64-byte Ed25519 signature."
+    },
+    "signed_at": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$"
+    },
+    "signer_label": {
+      "type": "string",
+      "maxLength": 256
+    },
+    "signer_uri": {
+      "type": "string",
+      "format": "uri",
+      "maxLength": 2048
+    },
+    "purpose": {
+      "type": "string",
+      "enum": [
+        "authorship",
+        "attestation",
+        "governance",
+        "custody",
+        "other"
+      ]
+    },
+    "ext": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[a-z0-9][a-z0-9.-]+/[0-9]+(\\.[0-9]+)?(-[a-z0-9.-]+)?$",
+        "maxLength": 128
+      },
+      "additionalProperties": {
+        "type": "object"
+      }
+    }
+  }
+}

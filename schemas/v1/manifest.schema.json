@@ -1,0 +1,436 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:auditum-record:schema:v1:manifest",
+  "title": "Auditum Record Manifest (auditum/1)",
+  "description": "Canonical root manifest.json for an Auditum Record (.auditum / .auditum.d/) container.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "format",
+    "profiles",
+    "required_profiles",
+    "genesis_id",
+    "head_ids",
+    "logical_ids",
+    "projection",
+    "media",
+    "entries"
+  ],
+  "properties": {
+    "format": {
+      "const": "auditum/1",
+      "description": "Major container format identifier."
+    },
+    "spec_revision": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+(-[a-zA-Z0-9.-]+)?$",
+      "description": "Optional informational specification revision (e.g. 1.0.0-draft)."
+    },
+    "profiles": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/profileId"
+      },
+      "description": "Declared extension profile identifiers. Empty array is valid for bare Tier 0."
+    },
+    "required_profiles": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/profileId"
+      },
+      "description": "Profiles a reader MUST support to interpret this archive safely; fail closed if unsupported."
+    },
+    "genesis_id": {
+      "$ref": "#/$defs/sha256Ref",
+      "description": "Content-addressed SHA-256 digest of the unique genesis encounter layer."
+    },
+    "head_ids": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/sha256Ref"
+      },
+      "description": "Current DAG tip layer digest(s). Multiple entries indicate unmerged plural branches."
+    },
+    "logical_ids": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 512
+      },
+      "description": "Optional external stable identifiers (URNs, DOIs, sensor IDs) bridged without vendor coupling."
+    },
+    "projection": {
+      "type": "string",
+      "enum": [
+        "full",
+        "thin",
+        "redacted",
+        "absent"
+      ],
+      "description": "Declared export projection posture of this snapshot."
+    },
+    "media": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/mediaEntry"
+      },
+      "description": "Zero or more media descriptors participating in this bounded encounter."
+    },
+    "entries": {
+      "type": "object",
+      "propertyNames": {
+        "$ref": "#/$defs/archivePath"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/archiveEntry"
+      },
+      "description": "Exact integrity coverage map for every entry in the archive except mimetype and manifest.json."
+    }
+  },
+  "$defs": {
+    "sha256Hex": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "sha256Ref": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "profileId": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9.-]+/[0-9]+(\\.[0-9]+)?(-[a-z0-9.-]+)?$",
+      "maxLength": 128
+    },
+    "absenceKind": {
+      "type": "string",
+      "enum": [
+        "refused",
+        "not_retained",
+        "unavailable",
+        "forgotten",
+        "non_audio"
+      ]
+    },
+    "archivePath": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024,
+      "pattern": "^(?!/)(?!.*\\\\)(?!.*(?:^|/)\\.\\.(?:/|$))(?!.*(?:^|/)\\.(?:/|$))(?!.*//)(?!mimetype$)(?!manifest\\.json$)[^\\u0000-\\u001f]+$"
+    },
+    "archiveEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "bytes",
+        "sha256",
+        "role",
+        "media_type"
+      ],
+      "properties": {
+        "bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "sha256": {
+          "$ref": "#/$defs/sha256Hex"
+        },
+        "role": {
+          "type": "string",
+          "enum": [
+            "media",
+            "feature",
+            "preview",
+            "disclosure",
+            "layer",
+            "signature",
+            "summary",
+            "extension"
+          ]
+        },
+        "media_type": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 255
+        },
+        "compression": {
+          "type": "string",
+          "enum": [
+            "stored",
+            "deflate"
+          ]
+        },
+        "aligned_64": {
+          "type": "boolean"
+        }
+      }
+    },
+    "softBinding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "algorithm",
+        "value"
+      ],
+      "properties": {
+        "algorithm": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "value": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "resolver_uri": {
+          "type": "string",
+          "format": "uri",
+          "maxLength": 2048
+        }
+      }
+    },
+    "mediaEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "status"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "embedded",
+            "external",
+            "ephemeral_local",
+            "withheld",
+            "absent"
+          ]
+        },
+        "sha256": {
+          "$ref": "#/$defs/sha256Hex"
+        },
+        "bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "mime": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 255
+        },
+        "duration_ms": {
+          "type": "number",
+          "minimum": 0
+        },
+        "sample_rate_hz": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "channels": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "path": {
+          "type": "string",
+          "pattern": "^media/sha256/[0-9a-f]{64}\\.[a-z0-9]{1,16}$"
+        },
+        "resolvers": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "format": "uri",
+            "maxLength": 2048
+          }
+        },
+        "seektable_present": {
+          "type": "boolean"
+        },
+        "soft_bindings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/softBinding"
+          }
+        },
+        "absence_kind": {
+          "$ref": "#/$defs/absenceKind"
+        },
+        "attributed_to": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 2048
+        },
+        "ext": {
+          "type": "object",
+          "propertyNames": {
+            "$ref": "#/$defs/profileId"
+          },
+          "additionalProperties": {
+            "type": "object"
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "embedded"
+              }
+            },
+            "required": [
+              "status"
+            ]
+          },
+          "then": {
+            "properties": {
+              "sha256": true,
+              "bytes": true,
+              "mime": true,
+              "path": true
+            },
+            "required": [
+              "sha256",
+              "bytes",
+              "mime",
+              "path"
+            ],
+            "not": {
+              "properties": {
+                "absence_kind": true
+              },
+              "required": [
+                "absence_kind"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "external"
+              }
+            },
+            "required": [
+              "status"
+            ]
+          },
+          "then": {
+            "properties": {
+              "sha256": true,
+              "bytes": true,
+              "mime": true,
+              "resolvers": true
+            },
+            "required": [
+              "sha256",
+              "bytes",
+              "mime",
+              "resolvers"
+            ],
+            "not": {
+              "properties": {
+                "path": true
+              },
+              "required": [
+                "path"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "ephemeral_local"
+              }
+            },
+            "required": [
+              "status"
+            ]
+          },
+          "then": {
+            "properties": {
+              "absence_kind": true,
+              "attributed_to": true
+            },
+            "required": [
+              "absence_kind",
+              "attributed_to"
+            ],
+            "not": {
+              "anyOf": [
+                {
+                  "properties": {
+                    "path": true
+                  },
+                  "required": [
+                    "path"
+                  ]
+                },
+                {
+                  "properties": {
+                    "resolvers": true
+                  },
+                  "required": [
+                    "resolvers"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "enum": [
+                  "withheld",
+                  "absent"
+                ]
+              }
+            },
+            "required": [
+              "status"
+            ]
+          },
+          "then": {
+            "properties": {
+              "absence_kind": true,
+              "attributed_to": true
+            },
+            "required": [
+              "absence_kind",
+              "attributed_to"
+            ],
+            "not": {
+              "properties": {
+                "path": true
+              },
+              "required": [
+                "path"
+              ]
+            }
+          }
+        }
+      ]
+    }
+  }
+}

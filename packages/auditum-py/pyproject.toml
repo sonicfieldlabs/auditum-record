@@ -1,0 +1,43 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "auditum"
+version = "0.1.0"
+description = "Zero-dependency reference codec, verifier, and CLI for Auditum Record (auditum/1)."
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.10"
+dependencies = []
+keywords = ["auditum", "listening", "audio", "provenance", "jcs", "merkle-dag", "archive"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Multimedia :: Sound/Audio",
+    "Topic :: System :: Archiving",
+]
+
+[project.optional-dependencies]
+crypto = ["cryptography>=41.0"]
+dev = [
+    "pytest>=8.0",
+    "jsonschema>=4.20",
+    "cryptography>=41.0",
+]
+
+[project.scripts]
+auditum = "auditum.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

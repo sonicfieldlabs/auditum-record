@@ -1,0 +1,152 @@
+{
+  "schema": "auditum.conformance.vectors-index/1",
+  "spec_revision": "1.0.0-draft",
+  "test_ed25519_public_key_b64url": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo",
+  "test_ed25519_key_fingerprint": "21fe31dfa154a261",
+  "test_ed25519_note": "RFC 8032 Section 7.1 TEST 1 public test keypair; never use in production.",
+  "positive": [
+    {
+      "id": "pos-01-minimal-tier0-bare",
+      "file": "pos-01-minimal-tier0-bare.auditum",
+      "bytes": 984,
+      "sha256": "db11fbfa117fe192673c3af5baadefa883ec93672d24b0e6ca4ea2f49a629861",
+      "layers": 1,
+      "signatures_verified": 0
+    },
+    {
+      "id": "pos-02-bioacoustics-audiomoth-birdnet-redacted",
+      "file": "pos-02-bioacoustics-audiomoth-birdnet-redacted.auditum",
+      "bytes": 6856,
+      "sha256": "c885d4f7e9b44465e3391a3c9b4938ad4687cebdf8af9b29457c79ee4c3e791d",
+      "layers": 6,
+      "signatures_verified": 0
+    },
+    {
+      "id": "pos-03-whisper-asr-redacted-speech",
+      "file": "pos-03-whisper-asr-redacted-speech.auditum",
+      "bytes": 3380,
+      "sha256": "eb8bf0e303912b178385464c1b6674055e17de41f242a2b003f601950387a7ee",
+      "layers": 3,
+      "signatures_verified": 0
+    },
+    {
+      "id": "pos-04-decision-only-refusal",
+      "file": "pos-04-decision-only-refusal.auditum",
+      "bytes": 2295,
+      "sha256": "b851137dcf107b250d2bb37540d661c61869b13855a70a0dc590be9062a0aaf5",
+      "layers": 2,
+      "signatures_verified": 0
+    },
+    {
+      "id": "pos-05-non-audio-inscription",
+      "file": "pos-05-non-audio-inscription.auditum",
+      "bytes": 2866,
+      "sha256": "34e401e318bc28b2c133477f8c8bfd34b6ceb8c0f5fb9601099ab6e6233c7a47",
+      "layers": 2,
+      "signatures_verified": 0
+    },
+    {
+      "id": "pos-06-plural-disagreement-fork",
+      "file": "pos-06-plural-disagreement-fork.auditum",
+      "bytes": 5015,
+      "sha256": "4a079fc4ddf6b602a302f8a7e160f2ae128630aecbba16a27a39ef3347492293",
+      "layers": 6,
+      "signatures_verified": 0
+    },
+    {
+      "id": "pos-07-pruned-ancestor-forgetting",
+      "file": "pos-07-pruned-ancestor-forgetting.auditum",
+      "bytes": 3049,
+      "sha256": "5785d0ce8aae056de6b0a57a2e4c003adaa080bf4e261d1d2cc40a1c24bceb82",
+      "layers": 3,
+      "signatures_verified": 0
+    },
+    {
+      "id": "pos-08-ed25519-signed-chain",
+      "file": "pos-08-ed25519-signed-chain.auditum",
+      "bytes": 5601,
+      "sha256": "7a3506fb8a8468303b508e51c3f0d9b77b7399f85e467474ea0700bbaf1f3295",
+      "layers": 3,
+      "signatures_verified": 3
+    }
+  ],
+  "negative": [
+    {
+      "id": "neg-01-compressed-mimetype",
+      "file": "neg-01-compressed-mimetype.auditum",
+      "bytes": 986,
+      "sha256": "669d51297ed4649e357b63eee1306d3d2615901c1d8ee98e733a657905fa55dc",
+      "expected_error_code": "AUDITUM_E_MIMETYPE_COMPRESSED"
+    },
+    {
+      "id": "neg-02-nonzero-mimetype-extra",
+      "file": "neg-02-nonzero-mimetype-extra.auditum",
+      "bytes": 988,
+      "sha256": "4fd77d14e5565c44f5e7386bbcd52e3ac7165d9017c2e54570f334679cb1bde2",
+      "expected_error_code": "AUDITUM_E_MIMETYPE_EXTRA_FIELD"
+    },
+    {
+      "id": "neg-03-non-canonical-jcs",
+      "file": "neg-03-non-canonical-jcs.auditum",
+      "bytes": 867,
+      "sha256": "7e04ce57fe4977f670320fb6ef6725783e57088c0101d8a303b8aea30e115a2e",
+      "expected_error_code": "AUDITUM_E_NON_CANONICAL_JCS"
+    },
+    {
+      "id": "neg-04-tampered-ancestor-hash",
+      "file": "neg-04-tampered-ancestor-hash.auditum",
+      "bytes": 988,
+      "sha256": "e2bda54893614f928ace6d43a9c90a66e69f2f563ff8297f631c1d7bb85d5ce4",
+      "expected_error_code": "AUDITUM_E_DIGEST_MISMATCH"
+    },
+    {
+      "id": "neg-05-unexcused-missing-parent",
+      "file": "neg-05-unexcused-missing-parent.auditum",
+      "bytes": 1475,
+      "sha256": "5190b0cdc92fac97b63aa371dc4e95c1a2839990363806c838d68504507c53df",
+      "expected_error_code": "AUDITUM_E_MISSING_PARENT"
+    },
+    {
+      "id": "neg-06-invalid-ed25519-signature",
+      "file": "neg-06-invalid-ed25519-signature.auditum",
+      "bytes": 5600,
+      "sha256": "d419f1e38c0106a95eb218c3ed274a4098c4ac17993151fcc7802cad82b541d1",
+      "expected_error_code": "AUDITUM_E_INVALID_SIGNATURE"
+    },
+    {
+      "id": "neg-07-zip-slip-traversal",
+      "file": "neg-07-zip-slip-traversal.auditum",
+      "bytes": 1102,
+      "sha256": "2ecb935ec56be627718cb5b8f01a92013e794b5097b9a57070aef3b0859995d3",
+      "expected_error_code": "AUDITUM_E_UNSAFE_PATH"
+    },
+    {
+      "id": "neg-08-undeclared-ds-store",
+      "file": "neg-08-undeclared-ds-store.auditum",
+      "bytes": 1086,
+      "sha256": "d4ef51009bd31a520ebb84105c33308ab1b49660a5575f499366ef2d4760d129",
+      "expected_error_code": "AUDITUM_E_UNDECLARED_ENTRY"
+    },
+    {
+      "id": "neg-09-packed-ephemeral-local",
+      "file": "neg-09-packed-ephemeral-local.auditum",
+      "bytes": 1525,
+      "sha256": "924f6ef6a8c667a076c9aa1ab2e4e3d535b3056614a9f4264b6b61e93e6047e6",
+      "expected_error_code": "AUDITUM_E_EPHEMERAL_MEDIA_EXPORT"
+    },
+    {
+      "id": "neg-10-unreleased-nonlocal-audio",
+      "file": "neg-10-unreleased-nonlocal-audio.auditum",
+      "bytes": 1488,
+      "sha256": "df9453d7b2ec7486a20a1047f078e3e9a7c72ecbb3c104446797637945c89e37",
+      "expected_error_code": "AUDITUM_E_MISSING_MEDIA_RELEASE"
+    }
+  ],
+  "companions": [
+    {
+      "file": "pairs/pos-02-bioacoustics-audiomoth-birdnet-full.auditum",
+      "bytes": 6668,
+      "sha256": "2bcdc4a1c548721c1f6e135d4b8a6846b06ca8787f7497f33cf7d4b348ad18a1"
+    }
+  ]
+}

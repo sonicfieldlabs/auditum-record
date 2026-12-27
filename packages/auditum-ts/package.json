@@ -1,0 +1,43 @@
+{
+  "name": "@auditum/core",
+  "version": "0.1.0",
+  "description": "Zero-dependency, zero-WASM browser-safe and Node-safe TypeScript reference codec for Auditum Record (auditum/1).",
+  "license": "Apache-2.0",
+  "type": "module",
+  "sideEffects": false,
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./src/index.ts"
+    }
+  },
+  "files": [
+    "dist",
+    "src",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test test/*.test.ts"
+  },
+  "keywords": [
+    "auditum",
+    "audio",
+    "listening",
+    "bioacoustics",
+    "provenance",
+    "jcs",
+    "rfc8785",
+    "zip64",
+    "ed25519"
+  ],
+  "dependencies": {},
+  "devDependencies": {
+    "typescript": "^5.8.0"
+  }
+}

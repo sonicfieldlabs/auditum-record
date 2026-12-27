@@ -1,0 +1,1191 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:auditum-record:schema:v1:layer",
+  "title": "Auditum Record Layer (auditum.layer/1)",
+  "description": "Immutable content-addressed RFC 8785 JCS layer node validating the 7 Core kinds while preserving unknown reverse-DNS ext namespaces.",
+  "type": "object",
+  "required": [
+    "schema",
+    "kind",
+    "parent_ids",
+    "created_at"
+  ],
+  "properties": {
+    "schema": {
+      "const": "auditum.layer/1"
+    },
+    "kind": {
+      "anyOf": [
+        {
+          "type": "string",
+          "enum": [
+            "encounter",
+            "observation",
+            "annotation",
+            "derivation",
+            "dispute",
+            "governance",
+            "forgetting"
+          ]
+        },
+        {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9.-]+/[a-z0-9][a-z0-9._-]*$",
+          "maxLength": 128
+        }
+      ]
+    },
+    "parent_ids": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/sha256Ref"
+      }
+    },
+    "created_at": {
+      "$ref": "#/$defs/rfc3339"
+    },
+    "disclosures": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/sha256Ref"
+      },
+      "description": "SHA-256 references to Merkle-isolated blobs under disclosures/sha256/."
+    },
+    "legacy_digests": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/legacyDigest"
+      },
+      "description": "Optional prior digests from pre-JCS historical records preserved without rewriting receipts."
+    },
+    "ext": {
+      "type": "object",
+      "propertyNames": {
+        "$ref": "#/$defs/profileId"
+      },
+      "additionalProperties": {
+        "type": "object"
+      },
+      "description": "Reverse-DNS profile extension map. Unknown namespaces MUST be preserved verbatim."
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "encounter"
+          }
+        },
+        "required": [
+          "kind"
+        ]
+      },
+      "then": {
+        "required": [
+          "subject"
+        ],
+        "properties": {
+          "schema": true,
+          "kind": true,
+          "parent_ids": {
+            "type": "array",
+            "maxItems": 0
+          },
+          "created_at": true,
+          "disclosures": true,
+          "legacy_digests": true,
+          "ext": true,
+          "subject": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048
+          },
+          "occurred_at": {
+            "$ref": "#/$defs/rfc3339"
+          },
+          "time_zone": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "media_refs": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+              "$ref": "#/$defs/mediaRefId"
+            }
+          },
+          "media_absence": {
+            "$ref": "#/$defs/absenceRecord"
+          },
+          "capture_apparatus": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "device": {
+                "type": "string",
+                "maxLength": 256
+              },
+              "microphones": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "maxLength": 256
+                }
+              },
+              "software": {
+                "type": "string",
+                "maxLength": 256
+              },
+              "sample_rate_hz": {
+                "type": "number",
+                "exclusiveMinimum": 0
+              },
+              "channels": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "notes": {
+                "type": "string",
+                "maxLength": 2048
+              }
+            }
+          },
+          "environment": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "coarse_region": {
+                "type": "string",
+                "maxLength": 256
+              },
+              "setting": {
+                "type": "string",
+                "maxLength": 256
+              },
+              "notes": {
+                "type": "string",
+                "maxLength": 2048
+              }
+            }
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "observation"
+          }
+        },
+        "required": [
+          "kind"
+        ]
+      },
+      "then": {
+        "required": [
+          "listener",
+          "time_basis",
+          "tiers"
+        ],
+        "properties": {
+          "schema": true,
+          "kind": true,
+          "parent_ids": {
+            "type": "array",
+            "minItems": 1
+          },
+          "created_at": true,
+          "disclosures": true,
+          "legacy_digests": true,
+          "ext": true,
+          "listener": {
+            "$ref": "#/$defs/actor"
+          },
+          "time_basis": {
+            "type": "string",
+            "enum": [
+              "media_offset_ms",
+              "utc_iso",
+              "unanchored"
+            ]
+          },
+          "media_ref": {
+            "$ref": "#/$defs/mediaRefId"
+          },
+          "apparatus": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "name": {
+                "type": "string",
+                "maxLength": 256
+              },
+              "version": {
+                "type": "string",
+                "maxLength": 128
+              },
+              "weights_sha256": {
+                "$ref": "#/$defs/sha256Hex"
+              },
+              "input_sha256": {
+                "$ref": "#/$defs/sha256Hex"
+              },
+              "aperture_hz": {
+                "type": "array",
+                "minItems": 2,
+                "maxItems": 2,
+                "items": {
+                  "type": "number",
+                  "minimum": 0
+                }
+              },
+              "notes": {
+                "type": "string",
+                "maxLength": 2048
+              }
+            }
+          },
+          "tiers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/tier"
+            }
+          },
+          "feature_refs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/featureRef"
+            }
+          },
+          "summary": {
+            "type": "string",
+            "maxLength": 8192
+          },
+          "limits": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            }
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "annotation"
+          }
+        },
+        "required": [
+          "kind"
+        ]
+      },
+      "then": {
+        "required": [
+          "target_layer_ids",
+          "annotation_type"
+        ],
+        "properties": {
+          "schema": true,
+          "kind": true,
+          "parent_ids": {
+            "type": "array",
+            "minItems": 1
+          },
+          "created_at": true,
+          "disclosures": true,
+          "legacy_digests": true,
+          "ext": true,
+          "target_layer_ids": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": {
+              "$ref": "#/$defs/sha256Ref"
+            }
+          },
+          "annotation_type": {
+            "type": "string",
+            "enum": [
+              "curatorial",
+              "evaluation",
+              "relation",
+              "attestation",
+              "other"
+            ]
+          },
+          "actor": {
+            "$ref": "#/$defs/actor"
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 512
+          },
+          "tags": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            }
+          },
+          "relations": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "relation_type"
+              ],
+              "properties": {
+                "relation_type": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "target_genesis_id": {
+                  "$ref": "#/$defs/sha256Ref"
+                },
+                "target_logical_id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 512
+                },
+                "note": {
+                  "type": "string",
+                  "maxLength": 2048
+                }
+              }
+            }
+          },
+          "evaluations": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "metric",
+                "value"
+              ],
+              "properties": {
+                "metric": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "value": {
+                  "anyOf": [
+                    { "type": "number" },
+                    { "type": "string" },
+                    { "type": "boolean" }
+                  ]
+                },
+                "scale": {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                "note": {
+                  "type": "string",
+                  "maxLength": 2048
+                }
+              }
+            }
+          },
+          "note": {
+            "type": "string",
+            "maxLength": 8192
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "derivation"
+          }
+        },
+        "required": [
+          "kind"
+        ]
+      },
+      "then": {
+        "required": [
+          "operation",
+          "reversibility",
+          "new_subject"
+        ],
+        "properties": {
+          "schema": true,
+          "kind": true,
+          "parent_ids": {
+            "type": "array",
+            "minItems": 1
+          },
+          "created_at": true,
+          "disclosures": true,
+          "legacy_digests": true,
+          "ext": true,
+          "operation": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "reversibility": {
+            "type": "string",
+            "enum": [
+              "reversible",
+              "lossy",
+              "irreversible",
+              "unknown"
+            ]
+          },
+          "new_subject": {
+            "type": "boolean"
+          },
+          "actor": {
+            "$ref": "#/$defs/actor"
+          },
+          "parameters": {
+            "type": "object"
+          },
+          "input_media_refs": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+              "$ref": "#/$defs/mediaRefId"
+            }
+          },
+          "output_media_refs": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+              "$ref": "#/$defs/mediaRefId"
+            }
+          },
+          "software": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "name"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "version": {
+                "type": "string",
+                "maxLength": 128
+              },
+              "digest": {
+                "$ref": "#/$defs/sha256Ref"
+              }
+            }
+          },
+          "note": {
+            "type": "string",
+            "maxLength": 4096
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "dispute"
+          }
+        },
+        "required": [
+          "kind"
+        ]
+      },
+      "then": {
+        "required": [
+          "target_layer_ids",
+          "status",
+          "actor",
+          "note"
+        ],
+        "properties": {
+          "schema": true,
+          "kind": true,
+          "parent_ids": {
+            "type": "array",
+            "minItems": 1
+          },
+          "created_at": true,
+          "disclosures": true,
+          "legacy_digests": true,
+          "ext": true,
+          "target_layer_ids": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": {
+              "$ref": "#/$defs/sha256Ref"
+            }
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "open",
+              "resolved",
+              "undetermined"
+            ]
+          },
+          "actor": {
+            "$ref": "#/$defs/actor"
+          },
+          "subject": {
+            "type": "string",
+            "maxLength": 512
+          },
+          "time_range_ms": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 2,
+            "items": {
+              "type": "number",
+              "minimum": 0
+            }
+          },
+          "note": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 8192
+          },
+          "resolution_note": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 8192
+          }
+        },
+        "additionalProperties": false,
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "status": {
+                  "const": "resolved"
+                }
+              },
+              "required": [
+                "status"
+              ]
+            },
+            "then": {
+              "properties": {
+                "resolution_note": true
+              },
+              "required": [
+                "resolution_note"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "governance"
+          }
+        },
+        "required": [
+          "kind"
+        ]
+      },
+      "then": {
+        "required": [
+          "subtype",
+          "authority"
+        ],
+        "properties": {
+          "schema": true,
+          "kind": true,
+          "parent_ids": {
+            "type": "array",
+            "minItems": 1
+          },
+          "created_at": true,
+          "disclosures": true,
+          "legacy_digests": true,
+          "ext": true,
+          "subtype": {
+            "type": "string",
+            "enum": [
+              "policy_ref",
+              "refusal",
+              "media_release",
+              "projection_receipt"
+            ]
+          },
+          "authority": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "policy_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "policy_sha256": {
+            "$ref": "#/$defs/sha256Hex"
+          },
+          "content_included": {
+            "const": false
+          },
+          "rules_applied": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            }
+          },
+          "withheld": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/absenceRecord"
+            }
+          },
+          "absence_kind": {
+            "$ref": "#/$defs/absenceKind"
+          },
+          "attributed_to": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048
+          },
+          "media_releases": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "$ref": "#/$defs/mediaRelease"
+            }
+          },
+          "target_projection": {
+            "type": "string",
+            "enum": [
+              "full",
+              "thin",
+              "redacted",
+              "absent"
+            ]
+          },
+          "stripped_disclosure_ids": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+              "$ref": "#/$defs/sha256Ref"
+            }
+          },
+          "stripped_media_sha256": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+              "$ref": "#/$defs/sha256Hex"
+            }
+          },
+          "absences": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/absenceRecord"
+            }
+          },
+          "note": {
+            "type": "string",
+            "maxLength": 2048
+          }
+        },
+        "additionalProperties": false,
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "subtype": {
+                  "const": "policy_ref"
+                }
+              },
+              "required": [
+                "subtype"
+              ]
+            },
+            "then": {
+              "properties": {
+                "policy_id": true,
+                "policy_sha256": true,
+                "content_included": true
+              },
+              "required": [
+                "policy_id",
+                "policy_sha256",
+                "content_included"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "subtype": {
+                  "const": "refusal"
+                }
+              },
+              "required": [
+                "subtype"
+              ]
+            },
+            "then": {
+              "required": [
+                "absence_kind",
+                "attributed_to",
+                "reason"
+              ],
+              "properties": {
+                "absence_kind": {
+                  "const": "refused"
+                },
+                "attributed_to": true,
+                "reason": true
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "subtype": {
+                  "const": "media_release"
+                }
+              },
+              "required": [
+                "subtype"
+              ]
+            },
+            "then": {
+              "properties": {
+                "media_releases": true
+              },
+              "required": [
+                "media_releases"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "subtype": {
+                  "const": "projection_receipt"
+                }
+              },
+              "required": [
+                "subtype"
+              ]
+            },
+            "then": {
+              "properties": {
+                "target_projection": true,
+                "stripped_disclosure_ids": true,
+                "stripped_media_sha256": true,
+                "absences": true
+              },
+              "required": [
+                "target_projection",
+                "stripped_disclosure_ids",
+                "stripped_media_sha256",
+                "absences"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "forgetting"
+          }
+        },
+        "required": [
+          "kind"
+        ]
+      },
+      "then": {
+        "required": [
+          "pruned_layer_ids",
+          "pruned_media_sha256",
+          "pruned_disclosure_ids",
+          "authority",
+          "reason",
+          "content_included"
+        ],
+        "properties": {
+          "schema": true,
+          "kind": true,
+          "parent_ids": {
+            "type": "array",
+            "minItems": 1
+          },
+          "created_at": true,
+          "disclosures": true,
+          "legacy_digests": true,
+          "ext": true,
+          "pruned_layer_ids": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+              "$ref": "#/$defs/sha256Ref"
+            }
+          },
+          "pruned_media_sha256": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+              "$ref": "#/$defs/sha256Hex"
+            }
+          },
+          "pruned_disclosure_ids": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+              "$ref": "#/$defs/sha256Ref"
+            }
+          },
+          "authority": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048
+          },
+          "content_included": {
+            "const": false
+          }
+        },
+        "additionalProperties": false,
+        "anyOf": [
+          {
+            "properties": {
+              "pruned_layer_ids": {
+                "type": "array",
+                "minItems": 1
+              }
+            },
+            "required": [
+              "pruned_layer_ids"
+            ]
+          },
+          {
+            "properties": {
+              "pruned_media_sha256": {
+                "type": "array",
+                "minItems": 1
+              }
+            },
+            "required": [
+              "pruned_media_sha256"
+            ]
+          },
+          {
+            "properties": {
+              "pruned_disclosure_ids": {
+                "type": "array",
+                "minItems": 1
+              }
+            },
+            "required": [
+              "pruned_disclosure_ids"
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "$defs": {
+    "sha256Hex": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "sha256Ref": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "profileId": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9.-]+/[0-9]+(\\.[0-9]+)?(-[a-z0-9.-]+)?$",
+      "maxLength": 128
+    },
+    "mediaRefId": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$"
+    },
+    "rfc3339": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$"
+    },
+    "absenceKind": {
+      "type": "string",
+      "enum": [
+        "refused",
+        "not_retained",
+        "unavailable",
+        "forgotten",
+        "non_audio"
+      ]
+    },
+    "absenceRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "absence_kind",
+        "attributed_to"
+      ],
+      "properties": {
+        "absence_kind": {
+          "$ref": "#/$defs/absenceKind"
+        },
+        "subject": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "attributed_to": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 2048
+        }
+      }
+    },
+    "actor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "id"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "human",
+            "model",
+            "sensor",
+            "ensemble"
+          ]
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 256
+        }
+      }
+    },
+    "legacyDigest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "alg",
+        "digest",
+        "canonicalization"
+      ],
+      "properties": {
+        "alg": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "digest": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "canonicalization": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        }
+      }
+    },
+    "featureRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sha256",
+        "mime",
+        "kind"
+      ],
+      "properties": {
+        "sha256": {
+          "$ref": "#/$defs/sha256Hex"
+        },
+        "mime": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 255
+        },
+        "kind": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "path": {
+          "type": "string",
+          "pattern": "^features/sha256/[0-9a-f]{64}\\.[a-z0-9]{1,16}$"
+        }
+      }
+    },
+    "tierEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "label"
+      ],
+      "properties": {
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "start_ms": {
+          "type": "number",
+          "minimum": 0
+        },
+        "end_ms": {
+          "type": "number",
+          "minimum": 0
+        },
+        "start_utc": {
+          "$ref": "#/$defs/rfc3339"
+        },
+        "end_utc": {
+          "$ref": "#/$defs/rfc3339"
+        },
+        "value": {
+          "description": "Arbitrary JSON value associated with the event."
+        },
+        "confidence": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "uncertainty": {
+          "type": "string",
+          "maxLength": 1024
+        },
+        "basis": {
+          "type": "string",
+          "enum": [
+            "observed",
+            "measured",
+            "inferred",
+            "interpreted",
+            "uncertain"
+          ]
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 4096
+        }
+      }
+    },
+    "tier": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "events"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 1024
+        },
+        "events": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/tierEvent"
+          }
+        }
+      }
+    },
+    "mediaRelease": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "media_sha256",
+        "genesis_id",
+        "audience",
+        "authorized_by",
+        "basis"
+      ],
+      "properties": {
+        "media_sha256": {
+          "$ref": "#/$defs/sha256Hex"
+        },
+        "genesis_id": {
+          "$ref": "#/$defs/sha256Ref"
+        },
+        "audience": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "authorized_by": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "basis": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "expires_at": {
+          "$ref": "#/$defs/rfc3339"
+        },
+        "revoked": {
+          "type": "boolean"
+        }
+      }
+    }
+  }
+}
