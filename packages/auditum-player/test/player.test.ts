@@ -9,10 +9,12 @@ import { fileURLToPath } from "node:url";
 import {
   AUDITUM_ERRORS,
   AuditumError,
+  buildEmbeddingFeature,
   computeLayerId,
   locateMediaSlice,
   packAuditum,
   sha256Hex,
+  type AuditumCollection,
   type AuditumLayer,
 } from "../../auditum-ts/src/index.ts";
 import {
@@ -22,6 +24,7 @@ import {
   getActiveCuesAtTime,
   getCuesForTrack,
   getPlayableMediaBlob,
+  openAuditumCollection,
   openAuditumSession,
   openRemoteAuditumSession,
   parseContentRange,
@@ -882,4 +885,135 @@ test("§8 neutral fallback: timed dispute with prose suppression, annotation-onl
     else (globalThis as Record<string, unknown>).window = prevWin;
     Object.defineProperty(globalThis, "navigator", { value: prevNav, configurable: true });
   }
+});
+
+test("draft2 player regressions: claim permissions, abstention, modelPasses, MIME features, and absent collection cues", async () => {
+  // A2 & A9: abstained/heard_allowed=false never invents observed; human mic != model; requested_model_id-only IS model pass
+  const enc: AuditumLayer = {
+    schema: "auditum.layer/1",
+    kind: "encounter",
+    parent_ids: [],
+    created_at: "2026-12-28T15:00:00Z",
+    subject: "Epistemic player regression",
+    media_refs: [],
+  };
+  const gid = (await computeLayerId(enc)).id;
+  const space = {
+    model: "laion/larger_clap_general",
+    revision: "ada0c23a36c4e8582805bb38fec3905903f18b41",
+    preprocessing_sha256: "45c177e763967b5846c3335cde454610919ebe36de26740800d7541502ca4058",
+    dimensions: 4,
+    pooling: "projected L2",
+    metric: "cosine" as const,
+  };
+  const built = await buildEmbeddingFeature([0.5, 0.5, 0.5, 0.5], space);
+  const altPath = `features/sha256/${built.featureRef.sha256}.bin`;
+  const refNoPath = { ...built.featureRef };
+  delete refNoPath.path;
+
+  const archive = await packAuditum({
+    projection: "absent",
+    layers: [
+      enc,
+      // Human listener with microphone apparatus -> NOT a model pass
+      {
+        schema: "auditum.layer/1",
+        kind: "observation",
+        parent_ids: [gid],
+        created_at: "2026-12-28T15:00:01Z",
+        listener: { type: "human", id: "human:field-1", label: "Field listener" },
+        time_basis: "unanchored",
+        apparatus: { name: "DPA 4060 stereo pair" },
+        tiers: [
+          {
+            name: "notes",
+            events: [{ label: "Distant hum", basis: "inferred" }],
+          },
+        ],
+      },
+      // Model pass declaring ONLY requested_model_id, heard_allowed=false, telemetry abstained, no explicit basis
+      {
+        schema: "auditum.layer/1",
+        kind: "observation",
+        parent_ids: [gid],
+        created_at: "2026-12-28T15:00:02Z",
+        listener: { type: "model", id: "model:abstained" },
+        time_basis: "unanchored",
+        apparatus: { requested_model_id: "requested-clap-v1" },
+        claim_permissions: { heard_allowed: false, measured_allowed: true },
+        telemetry: { status: "abstained" },
+        feature_refs: [
+          refNoPath,
+          { sha256: built.featureRef.sha256, mime: "application/x-raw-mirror", kind: "raw_mirror" },
+        ],
+        tiers: [
+          {
+            name: "pass",
+            events: [{ label: "No claim emitted" }],
+          },
+        ],
+      },
+      // Empty-tier abstained observation -> undetermined, never observed
+      {
+        schema: "auditum.layer/1",
+        kind: "observation",
+        parent_ids: [gid],
+        created_at: "2026-12-28T15:00:03Z",
+        listener: { type: "model", id: "model:empty-abstained" },
+        time_basis: "unanchored",
+        claim_permissions: { heard_allowed: false },
+        telemetry: { status: "abstained" },
+        tiers: [],
+      },
+    ],
+    media: [],
+    artifacts: [
+      { path: built.path, bytes: built.bytes, mediaType: "application/octet-stream", role: "feature" },
+      { path: altPath, bytes: built.bytes, mediaType: "application/x-raw-mirror", role: "feature" },
+    ],
+  });
+
+  const session = await openAuditumSession(archive);
+  assert.equal(session.valid, true, JSON.stringify(session.errors));
+  // A2: Zero fabricated "observed" count!
+  assert.equal(session.basisCounts.observed, undefined);
+  assert.equal(session.basisCounts.undetermined, 2);
+  // A9: Human microphone excluded; requested_model_id-only model pass included cleanly
+  assert.equal(session.modelPasses.length, 2);
+  assert.equal(session.modelPasses.some((p) => p.actorName === "Field listener"), false);
+  const reqPass = session.modelPasses.find((p) => p.requestedModelId === "requested-clap-v1");
+  assert.ok(reqPass);
+  assert.equal(reqPass.modelId, null);
+  // A6: Embedding space assigned ONLY to MIME-matched .f32 artifact, not mirror .bin
+  const f32Feat = session.features.find((f) => f.path === built.path);
+  const binFeat = session.features.find((f) => f.path === altPath);
+  assert.ok(f32Feat?.embeddingSpace);
+  assert.equal(binFeat?.embeddingSpace, null);
+
+  // A3: openAuditumCollection surfaces absent member cues separately and never as audible
+  const gGone = `sha256:${"7".repeat(64)}` as const;
+  const col: AuditumCollection = {
+    schema: "auditum.collection/1",
+    collection_id: "player-absent-score",
+    collection_kind: "listening_score",
+    missing_member_policy: "surface_absence",
+    title: "Player absent score",
+    created_at: "2026-12-28T15:00:00Z",
+    members: [{ genesis_id: gGone, status: "unavailable", absence_reason: "Offline archive" }],
+    score_tracks: [
+      {
+        track_id: "snd",
+        kind: "sound",
+        cues: [{ cue_id: "c1", start_ms: 0, end_ms: 2000, member_genesis_id: gGone }],
+      },
+    ],
+  };
+  const colSess = openAuditumCollection(col);
+  assert.equal(colSess.presentMemberCount, 0);
+  assert.equal(colSess.absentMemberCount, 1);
+  const evalRes = colSess.evaluateAt(500);
+  assert.equal(evalRes.audible_sound_cues.length, 0);
+  assert.equal(evalRes.absent_sound_cues.length, 1);
+  assert.equal(evalRes.absent_sound_cues[0]?.member_status, "unavailable");
+  assert.equal(evalRes.absent_sound_cues[0]?.absence_reason, "Offline archive");
 });

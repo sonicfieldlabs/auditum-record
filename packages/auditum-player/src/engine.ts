@@ -794,8 +794,16 @@ export async function openAuditumSession(
   const extensions: Array<{ layerId: Sha256Ref; namespace: string; payload: unknown }> = [];
   const basisCounts: Record<string, number> = {};
   const releasesByMedia = new Map<string, MediaReleaseDeclaration[]>();
+  const featureMetaByPath = new Map<string, string>();
   const featureSpaceByPath = new Map<string, EmbeddingSpace>();
-  const featureSpaceBySha = new Map<string, EmbeddingSpace>();
+  const featurePathsBySha = new Map<string, string[]>();
+  for (const [p, meta] of Object.entries(manifest.entries)) {
+    if (meta.role === "feature") {
+      const list = featurePathsBySha.get(meta.sha256) ?? [];
+      list.push(p);
+      featurePathsBySha.set(meta.sha256, list);
+    }
+  }
 
   function countBasis(basis: string): void {
     basisCounts[basis] = (basisCounts[basis] ?? 0) + 1;
@@ -819,9 +827,6 @@ export async function openAuditumSession(
       basis: null,
     });
   }
-
-  const featureMetaByPath = new Map<string, string>();
-  const featureMetaBySha = new Map<string, string>();
 
   const sortedLayerEntries = [...layers.entries()].sort(([a], [b]) =>
     a < b ? -1 : a > b ? 1 : 0,
@@ -873,19 +878,24 @@ export async function openAuditumSession(
     } else if (layer.kind === "observation") {
       const obs = layer as ObservationLayer;
       const app = obs.apparatus;
-      const modelId = app?.model_id ?? app?.name ?? null;
+      const modelId = app?.model_id ?? null;
       const requestedModelId = app?.requested_model_id ?? null;
-      if (
-        obs.listening_mode ||
-        obs.context_policy ||
-        obs.target_kind ||
-        obs.input_rendition ||
-        obs.telemetry ||
-        obs.claim_permissions ||
-        obs.orientation_sha256 ||
-        (obs.report_of_layer_ids && obs.report_of_layer_ids.length > 0) ||
-        modelId
-      ) {
+      const isModelPass =
+        obs.listener.type === "model" ||
+        Boolean(
+          obs.listening_mode ||
+            obs.context_policy ||
+            obs.target_kind ||
+            obs.input_rendition ||
+            obs.telemetry ||
+            obs.claim_permissions ||
+            obs.orientation_sha256 ||
+            (obs.report_of_layer_ids && obs.report_of_layer_ids.length > 0) ||
+            modelId ||
+            requestedModelId ||
+            app?.provider_id,
+        );
+      if (isModelPass) {
         modelPasses.push({
           layerId,
           actorName: actor.name,
@@ -907,23 +917,32 @@ export async function openAuditumSession(
         });
       }
       for (const f of obs.feature_refs ?? []) {
-        if (f.path) {
-          featureMetaByPath.set(f.path, f.kind);
+        const candidates = featurePathsBySha.get(f.sha256) ?? [];
+        const matched = candidates.filter(
+          (p) => (!f.path || f.path === p) && manifest.entries[p]?.media_type === f.mime,
+        );
+        if (matched.length === 1) {
+          const mp = matched[0]!;
+          featureMetaByPath.set(mp, f.kind);
           if (f.embedding_space) {
-            featureSpaceByPath.set(f.path, f.embedding_space);
+            featureSpaceByPath.set(mp, f.embedding_space);
           }
         }
-        featureMetaBySha.set(f.sha256, f.kind);
-        if (f.embedding_space) {
-          featureSpaceBySha.set(f.sha256, f.embedding_space);
-        }
       }
+      const abstainedOrFailed =
+        obs.telemetry?.status !== undefined && obs.telemetry.status !== "complete";
+      const heardDisallowed = obs.claim_permissions?.heard_allowed === false;
+      const defaultObsBasis: ClaimBasis =
+        abstainedOrFailed || heardDisallowed ? "undetermined" : "observed";
       let addedTierEvent = false;
       for (const tier of obs.tiers) {
         for (let idx = 0; idx < tier.events.length; idx++) {
           const ev = tier.events[idx]!;
           addedTierEvent = true;
-          const basis: ClaimBasis = ev.basis ?? "observed";
+          const absentValue =
+            ev.value_status !== undefined && ev.value_status !== "known";
+          const basis: ClaimBasis =
+            ev.basis ?? (absentValue ? "undetermined" : defaultObsBasis);
           countBasis(basis);
           apertures.push({
             id: `${layerId}:${tier.name}:${idx}`,
@@ -937,14 +956,18 @@ export async function openAuditumSession(
             basis,
             confidence: typeof ev.confidence === "number" ? ev.confidence : null,
             mediaId: obs.media_ref ?? null,
-            detail: ev.notes ?? ev.uncertainty ?? `${tier.name} · ${basis}`,
+            detail:
+              ev.notes ??
+              ev.absence_reason ??
+              ev.uncertainty ??
+              `${tier.name} · ${basis}`,
             tier: tier.name,
             createdAt: obs.created_at,
           });
         }
       }
       if (!addedTierEvent) {
-        countBasis("observed");
+        countBasis(defaultObsBasis);
         apertures.push({
           id: `${layerId}:obs`,
           layerId,
@@ -954,7 +977,7 @@ export async function openAuditumSession(
           tStartMs: null,
           tEndMs: null,
           label: obs.listener.label ?? obs.listener.id,
-          basis: "observed",
+          basis: defaultObsBasis,
           confidence: null,
           mediaId: obs.media_ref ?? null,
           detail: describeLayer(layer),
@@ -1265,9 +1288,8 @@ export async function openAuditumSession(
     if (!raw) {
       continue;
     }
-    const kind = featureMetaByPath.get(path) ?? featureMetaBySha.get(meta.sha256) ?? null;
-    const embeddingSpace =
-      featureSpaceByPath.get(path) ?? featureSpaceBySha.get(meta.sha256) ?? null;
+    const kind = featureMetaByPath.get(path) ?? null;
+    const embeddingSpace = featureSpaceByPath.get(path) ?? null;
     const baseFeat = summarizeFeatureArtifact(path, raw, meta.sha256, meta.media_type, kind);
     features.push({
       ...baseFeat,
@@ -1370,6 +1392,13 @@ export async function openRemoteAuditumSession(
   });
 }
 
+/**
+ * Validate a Tier 2 `auditum.collection/1` document and wrap its score evaluator.
+ *
+ * Assurance boundary: validates collection schema, member declarations, and score
+ * structure offline. Does not fetch, open, or cryptographically verify referenced
+ * member `.auditum` archives.
+ */
 export function openAuditumCollection(doc: unknown): CollectionSession {
   const collection = validateCollection(doc);
   const absentMemberCount = collection.members.filter(

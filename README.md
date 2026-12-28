@@ -35,8 +35,8 @@ Tier 1 (`auditum.governance/1`) adds disclosure, release, removal and signature 
 
 | Resource | Scope |
 |---|---|
-| [Specification](spec/auditum-1.0-draft.md) | Draft Tier 0 and Tier 1 contracts, planned higher tiers |
-| [Five schemas](schemas/v1/) | Draft 2020-12 manifest, layer, disclosure, signature and planned collection |
+| [Specification](spec/auditum-1.0-draft.md) | Draft `1.0.0-draft2`: normative Tier 0, Tier 1, and Tier 2 `auditum.collection/1` + model-native observations, float32 embeddings, and sidecars |
+| [Five schemas](schemas/v1/) | Draft 2020-12 manifest, layer, disclosure, signature, and Tier 2 collection |
 | [Canonicalization](conformance/jcs-vectors.json) | 11 positive byte-level vectors and 9 rejection inputs |
 | [Conformance matrix](conformance/matrix.json) | 19 positive, 40 negative and 9 host-context definitions, with separate runtime checks |
 | [Shared validation cases](conformance/validation-cases.json) | Public text, media isolation, URI syntax and canonical signature encoding |
@@ -57,7 +57,7 @@ The following remain planned or unqualified.
 - A frozen v1.0.0, published PyPI/npm releases and formal IANA, Freedesktop and `file(1)` upstream registration submissions for `application/vnd.auditum+zip`.
 - Cross-browser qualification in Safari and Firefox, mobile PWA install verification and physical archives exceeding 4 GiB.
 - Production archive qualification, operational third-party pipelines and ecosystem-specific adapters.
-- Normative Tier 2 collection/acoulogy and Tier 3 synchronization profiles.
+- Normative `auditum.acoulogy/1` spatial descriptors and Tier 3 (`auditum.sync/1`) network synchronization profiles.
 
 ## Origin and licensing
 

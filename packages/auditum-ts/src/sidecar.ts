@@ -4,6 +4,7 @@
  */
 
 import { AUDITUM_ERRORS as E, AuditumError } from "./errors.ts";
+import { ancestors } from "./graph.ts";
 import { sha256Hex } from "./jcs.ts";
 import { packAuditum, type BinaryArtifactInput } from "./project.ts";
 import type {
@@ -11,6 +12,8 @@ import type {
   AuditumSignature,
   EncounterLayer,
   ExternalMediaEntry,
+  ForgettingLayer,
+  GovernanceLayer,
   MediaEntry,
   Rfc3339Timestamp,
   Sha256Hex,
@@ -141,6 +144,42 @@ export async function materializeSidecar(
   if (!vr.valid || !vr.manifest || !vr.layers) {
     throw new AuditumError(E.INVALID_MANIFEST, "Sidecar archive failed verification");
   }
+  const receipts = new Map<Sha256Ref, GovernanceLayer>();
+  for (const [lid, layer] of vr.layers.entries()) {
+    if (
+      layer.kind === "forgetting" &&
+      (layer as ForgettingLayer).pruned_media_sha256.includes(verified.sha256)
+    ) {
+      throw new AuditumError(
+        E.FORGETTING_INVALID,
+        `Cannot materialize media ${verified.sha256} pruned by forgetting receipt ${lid}`,
+      );
+    }
+    if (layer.kind === "governance" && (layer as GovernanceLayer).subtype === "projection_receipt") {
+      const gov = layer as GovernanceLayer;
+      if (gov.stripped_media_sha256?.includes(verified.sha256)) {
+        throw new AuditumError(
+          E.INVALID_DISCLOSURE,
+          `Cannot materialize media ${verified.sha256} stripped by projection receipt ${lid}`,
+        );
+      }
+      receipts.set(lid, gov);
+    }
+  }
+  if (receipts.size > 0) {
+    const maximal = new Set(receipts.keys());
+    for (const lid of receipts.keys()) {
+      for (const p of ancestors(vr.layers, lid)) maximal.delete(p);
+    }
+    for (const lid of maximal) {
+      if (receipts.get(lid)?.target_projection !== "full") {
+        throw new AuditumError(
+          E.INVALID_DISCLOSURE,
+          "Cannot materialize sidecar carrying a non-full maximal projection_receipt",
+        );
+      }
+    }
+  }
   const ext = (
     options.extension ??
     (verified.mime === "audio/wav" ? "wav" : verified.mime === "audio/flac" ? "flac" : "bin")
@@ -177,6 +216,7 @@ export async function materializeSidecar(
   }
 
   return packAuditum({
+    specRevision: vr.manifest.spec_revision,
     projection: "full",
     profiles: vr.manifest.profiles,
     requiredProfiles: vr.manifest.required_profiles,
@@ -190,3 +230,5 @@ export async function materializeSidecar(
     includeMarkdown: options.includeMarkdown ?? parsed.entries.has("AUDITUM.md"),
   });
 }
+
+export const exportSidecar = createSidecar;

@@ -15,6 +15,7 @@ Enforces all Auditum Record 1.0 draft container and security profile rules:
 from __future__ import annotations
 
 import hashlib
+import io
 import os
 import shutil
 import stat
@@ -1070,6 +1071,128 @@ def _stream_stored_entry_digest(fp: BinaryIO, entry: ZipEntryMeta) -> tuple[int,
     return total, hasher.hexdigest()
 
 
+def _read_auditum_zip_stream(
+    fp: BinaryIO,
+    total_size: int,
+    *,
+    source_path: Path | None,
+    limits: ContainerLimits = DEFAULT_LIMITS,
+) -> ContainerData:
+    warnings: list[VerificationIssue] = []
+    entries = _read_and_preflight_zip_index(fp, total_size, limits)
+    entry_map = {e.name: e for e in entries}
+
+    # Check tail cap (manifest.json + optional AUDITUM.md)
+    tail_comp = entry_map[MANIFEST_NAME].comp_size
+    if MARKDOWN_NAME in entry_map:
+        tail_comp += entry_map[MARKDOWN_NAME].comp_size
+    if tail_comp > limits.max_tail_compressed_bytes:
+        raise AuditumError(
+            AUDITUM_E_TAIL_TOO_LARGE,
+            f"Combined compressed tail size ({tail_comp} B) exceeds 1 MiB limit",
+            path=MANIFEST_NAME,
+        )
+    if tail_comp > limits.recommended_tail_compressed_bytes:
+        warnings.append(
+            VerificationIssue(
+                code=AUDITUM_E_TAIL_TOO_LARGE,
+                severity="warning",
+                path=MANIFEST_NAME,
+                message=f"Combined compressed tail size ({tail_comp} B) exceeds 32 KiB 1-RTT recommendation",
+            )
+        )
+
+    # Read and verify canonical manifest.json
+    manifest_raw = _read_entry_bytes_bounded(fp, entry_map[MANIFEST_NAME], limits)
+    is_jcs, manifest = verify_canonical_jcs(
+        manifest_raw,
+        path=MANIFEST_NAME,
+        max_depth=limits.max_json_depth,
+    )
+    if not is_jcs:
+        raise AuditumError(
+            AUDITUM_E_NON_CANONICAL_JCS,
+            "manifest.json is not canonical RFC 8785 JCS",
+            path=MANIFEST_NAME,
+        )
+    if not isinstance(manifest, dict) or not isinstance(manifest.get("entries"), dict):
+        raise AuditumError(
+            AUDITUM_E_INVALID_ZIP,
+            "manifest.json must be a JSON object with an 'entries' object",
+            path=MANIFEST_NAME,
+        )
+
+    # Verify exact manifest coverage (reject undeclared files such as .DS_Store / __MACOSX)
+    actual_paths = set(entry_map.keys()) - {MIMETYPE_NAME, MANIFEST_NAME}
+    declared_paths = set(manifest["entries"].keys())
+    undeclared = sorted(actual_paths - declared_paths)
+    if undeclared:
+        raise AuditumError(
+            AUDITUM_E_UNDECLARED_ENTRY,
+            f"Undeclared archive entry not in manifest.entries: {undeclared[0]}",
+            path=undeclared[0],
+        )
+    missing = sorted(declared_paths - actual_paths)
+    if missing:
+        raise AuditumError(
+            AUDITUM_E_MISSING_DECLARED_ENTRY,
+            f"Entry declared in manifest.entries is missing from archive: {missing[0]}",
+            path=missing[0],
+        )
+
+    _require(list(entry_map) == sorted(entry_map, key=section_order_key), "Section order")
+    payloads: dict[str, bytes] = {}
+    entry_digests: dict[str, tuple[int, str]] = {}
+
+    for entry in entries:
+        if entry.name in (MIMETYPE_NAME, MANIFEST_NAME):
+            continue
+        declared_meta = manifest["entries"][entry.name]
+        if entry.name.startswith("media/"):
+            if not entry.aligned_64:
+                warnings.append(
+                    VerificationIssue(
+                        code="AUDITUM_W_MEDIA_UNALIGNED",
+                        severity="warning",
+                        path=entry.name,
+                        message=f"Media entry payload at offset {entry.data_offset} is not 64-byte aligned",
+                    )
+                )
+            byte_len, digest_hex = _stream_stored_entry_digest(fp, entry)
+        else:
+            raw_payload = _read_entry_bytes_bounded(fp, entry, limits)
+            byte_len = len(raw_payload)
+            digest_hex = hashlib.sha256(raw_payload).hexdigest()
+            payloads[entry.name] = raw_payload
+
+        entry_digests[entry.name] = (byte_len, digest_hex)
+
+        if isinstance(declared_meta, dict):
+            if declared_meta.get("sha256") != digest_hex:
+                raise AuditumError(
+                    AUDITUM_E_DIGEST_MISMATCH,
+                    f"Entry SHA-256 {digest_hex} != manifest.entries sha256 {declared_meta.get('sha256')}",
+                    path=entry.name,
+                )
+            if declared_meta.get("bytes") != byte_len:
+                raise AuditumError(
+                    AUDITUM_E_ENTRY_SIZE_MISMATCH,
+                    f"Entry byte size {byte_len} != manifest.entries bytes {declared_meta.get('bytes')}",
+                    path=entry.name,
+                )
+
+    return ContainerData(
+        source_path=source_path,
+        is_packed=True,
+        manifest=manifest,
+        manifest_raw=manifest_raw,
+        payloads=payloads,
+        entry_digests=entry_digests,
+        zip_entries=entry_map,
+        warnings=warnings,
+    )
+
+
 def read_auditum_zip(
     archive_path: Path | str,
     *,
@@ -1079,122 +1202,24 @@ def read_auditum_zip(
     path = Path(archive_path)
     if path.is_symlink() or not path.is_file():
         raise AuditumError(AUDITUM_E_INVALID_ZIP, f"Archive file not found: {path}", path=str(path))
-
-    warnings: list[VerificationIssue] = []
-
     with path.open("rb") as fp:
-        entries = _read_and_preflight_zip_index(fp, os.fstat(fp.fileno()).st_size, limits)
-        entry_map = {e.name: e for e in entries}
-
-        # Check tail cap (manifest.json + optional AUDITUM.md)
-        tail_comp = entry_map[MANIFEST_NAME].comp_size
-        if MARKDOWN_NAME in entry_map:
-            tail_comp += entry_map[MARKDOWN_NAME].comp_size
-        if tail_comp > limits.max_tail_compressed_bytes:
-            raise AuditumError(
-                AUDITUM_E_TAIL_TOO_LARGE,
-                f"Combined compressed tail size ({tail_comp} B) exceeds 1 MiB limit",
-                path=MANIFEST_NAME,
-            )
-        if tail_comp > limits.recommended_tail_compressed_bytes:
-            warnings.append(
-                VerificationIssue(
-                    code=AUDITUM_E_TAIL_TOO_LARGE,
-                    severity="warning",
-                    path=MANIFEST_NAME,
-                    message=f"Combined compressed tail size ({tail_comp} B) exceeds 32 KiB 1-RTT recommendation",
-                )
-            )
-
-        # Read and verify canonical manifest.json
-        manifest_raw = _read_entry_bytes_bounded(fp, entry_map[MANIFEST_NAME], limits)
-        is_jcs, manifest = verify_canonical_jcs(
-            manifest_raw,
-            path=MANIFEST_NAME,
-            max_depth=limits.max_json_depth,
-        )
-        if not is_jcs:
-            raise AuditumError(
-                AUDITUM_E_NON_CANONICAL_JCS,
-                "manifest.json is not canonical RFC 8785 JCS",
-                path=MANIFEST_NAME,
-            )
-        if not isinstance(manifest, dict) or not isinstance(manifest.get("entries"), dict):
-            raise AuditumError(
-                AUDITUM_E_INVALID_ZIP,
-                "manifest.json must be a JSON object with an 'entries' object",
-                path=MANIFEST_NAME,
-            )
-
-        # Verify exact manifest coverage (reject undeclared files such as .DS_Store / __MACOSX)
-        actual_paths = set(entry_map.keys()) - {MIMETYPE_NAME, MANIFEST_NAME}
-        declared_paths = set(manifest["entries"].keys())
-        undeclared = sorted(actual_paths - declared_paths)
-        if undeclared:
-            raise AuditumError(
-                AUDITUM_E_UNDECLARED_ENTRY,
-                f"Undeclared archive entry not in manifest.entries: {undeclared[0]}",
-                path=undeclared[0],
-            )
-        missing = sorted(declared_paths - actual_paths)
-        if missing:
-            raise AuditumError(
-                AUDITUM_E_MISSING_DECLARED_ENTRY,
-                f"Entry declared in manifest.entries is missing from archive: {missing[0]}",
-                path=missing[0],
-            )
-
-        _require(list(entry_map) == sorted(entry_map, key=section_order_key), "Section order")
-        payloads: dict[str, bytes] = {}
-        entry_digests: dict[str, tuple[int, str]] = {}
-
-        for entry in entries:
-            if entry.name in (MIMETYPE_NAME, MANIFEST_NAME):
-                continue
-            declared_meta = manifest["entries"][entry.name]
-            if entry.name.startswith("media/"):
-                if not entry.aligned_64:
-                    warnings.append(
-                        VerificationIssue(
-                            code="AUDITUM_W_MEDIA_UNALIGNED",
-                            severity="warning",
-                            path=entry.name,
-                            message=f"Media entry payload at offset {entry.data_offset} is not 64-byte aligned",
-                        )
-                    )
-                byte_len, digest_hex = _stream_stored_entry_digest(fp, entry)
-            else:
-                raw_payload = _read_entry_bytes_bounded(fp, entry, limits)
-                byte_len = len(raw_payload)
-                digest_hex = hashlib.sha256(raw_payload).hexdigest()
-                payloads[entry.name] = raw_payload
-
-            entry_digests[entry.name] = (byte_len, digest_hex)
-
-            if isinstance(declared_meta, dict):
-                if declared_meta.get("sha256") != digest_hex:
-                    raise AuditumError(
-                        AUDITUM_E_DIGEST_MISMATCH,
-                        f"Entry SHA-256 {digest_hex} != manifest.entries sha256 {declared_meta.get('sha256')}",
-                        path=entry.name,
-                    )
-                if declared_meta.get("bytes") != byte_len:
-                    raise AuditumError(
-                        AUDITUM_E_ENTRY_SIZE_MISMATCH,
-                        f"Entry byte size {byte_len} != manifest.entries bytes {declared_meta.get('bytes')}",
-                        path=entry.name,
-                    )
-
-        return ContainerData(
+        return _read_auditum_zip_stream(
+            fp,
+            os.fstat(fp.fileno()).st_size,
             source_path=path,
-            is_packed=True,
-            manifest=manifest,
-            manifest_raw=manifest_raw,
-            payloads=payloads,
-            entry_digests=entry_digests,
-            zip_entries=entry_map,
-            warnings=warnings,
+            limits=limits,
         )
+
+
+def read_auditum_zip_bytes(
+    data: bytes | bytearray | memoryview,
+    *,
+    limits: ContainerLimits = DEFAULT_LIMITS,
+) -> ContainerData:
+    """Preflight and structurally verify a packed .auditum archive from an in-memory buffer."""
+    raw = bytes(data)
+    with io.BytesIO(raw) as fp:
+        return _read_auditum_zip_stream(fp, len(raw), source_path=None, limits=limits)
 
 
 def read_auditum_dir(
@@ -1388,8 +1413,14 @@ def read_auditum_dir(
     )
 
 
-def load_container(path: Path | str, *, limits: ContainerLimits = DEFAULT_LIMITS) -> ContainerData:
-    """Load either a packed .auditum archive or an unpacked .auditum.d/ bundle."""
+def load_container(
+    path: Path | str | bytes | bytearray | memoryview,
+    *,
+    limits: ContainerLimits = DEFAULT_LIMITS,
+) -> ContainerData:
+    """Load a packed .auditum archive (path or bytes) or an unpacked .auditum.d/ bundle."""
+    if isinstance(path, (bytes, bytearray, memoryview)):
+        return read_auditum_zip_bytes(path, limits=limits)
     p = Path(path)
     if p.is_dir():
         return read_auditum_dir(p, limits=limits)

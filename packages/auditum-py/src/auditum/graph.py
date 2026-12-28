@@ -249,14 +249,58 @@ def check_graph(m, layers, disclosures, signatures, *, registry=None, approved_p
                 if p == f.get("path", p) and entries[p]["media_type"] == f["mime"]
             ]
             require(not features[h] or len(matches) == 1, BAD, "Feature reference mismatch")
-            if matches and isinstance(f.get("embedding_space"), dict):
+            dtype = f.get("dtype")
+            space = f.get("embedding_space")
+            declared_path = f.get("path")
+            target_path = matches[0] if matches else declared_path
+            if target_path and target_path.endswith(".f32"):
+                require(
+                    dtype is None or dtype == "float32",
+                    BAD,
+                    "Feature .f32 path contradicts declared dtype",
+                )
+                require(
+                    f["mime"] == "application/octet-stream",
+                    BAD,
+                    "Feature .f32 requires application/octet-stream MIME",
+                )
+            if dtype == "float32":
+                require(
+                    f["mime"] == "application/octet-stream",
+                    BAD,
+                    "Feature dtype float32 requires application/octet-stream MIME",
+                )
+                require(
+                    not (target_path and target_path.endswith(".json")),
+                    BAD,
+                    "Feature dtype float32 contradicts .json path",
+                )
+            elif dtype in ("float16", "int16", "uint8"):
+                require(
+                    not (target_path and (target_path.endswith(".f32") or target_path.endswith(".json"))),
+                    BAD,
+                    f"Feature dtype {dtype} contradicts path extension",
+                )
+            elif dtype == "json":
+                require(
+                    not (target_path and target_path.endswith(".f32")),
+                    BAD,
+                    "Feature dtype json contradicts .f32 path",
+                )
+            if matches:
                 mp = matches[0]
-                if f.get("dtype") == "float32" or mp.endswith(".f32"):
-                    require(
-                        entries[mp]["bytes"] == f["embedding_space"]["dimensions"] * 4,
-                        BAD,
-                        "Embedding float32 byte length mismatch",
-                    )
+                nbytes = entries[mp]["bytes"]
+                if isinstance(space, dict):
+                    dims = space["dimensions"]
+                    effective_dtype = dtype or ("float32" if mp.endswith(".f32") else None)
+                    if effective_dtype == "float32":
+                        require(nbytes == dims * 4, BAD, "Embedding float32 byte length mismatch")
+                    elif effective_dtype in ("float16", "int16"):
+                        require(nbytes == dims * 2, BAD, f"Embedding {effective_dtype} byte length mismatch")
+                    elif effective_dtype == "uint8":
+                        require(nbytes == dims, BAD, "Embedding uint8 byte length mismatch")
+                elif dtype == "float32" or mp.endswith(".f32"):
+                    require(nbytes >= 8 and nbytes % 4 == 0, BAD, "Feature float32 byte length invalid")
             used.update(matches)
         for b in l.get("media_bindings", []):
             mid = b["media_id"]

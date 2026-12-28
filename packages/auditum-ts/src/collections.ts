@@ -99,12 +99,17 @@ export interface ActiveScoreCue extends ScoreCue {
   track_id: string;
 }
 
+export interface AbsentScoreCue extends ActiveScoreCue {
+  member_status: Exclude<CollectionMemberStatus, "present">;
+}
+
 export interface ScoreEvaluation {
   time_ms: number;
   coded_silence_active: boolean;
   sound_overridden_by_coded_silence: boolean;
   audible_sound_cues: ActiveScoreCue[];
   suppressed_sound_cues: ActiveScoreCue[];
+  absent_sound_cues: AbsentScoreCue[];
   listening_cues: ActiveScoreCue[];
   text_cues: ActiveScoreCue[];
   coded_silence_cues: ActiveScoreCue[];
@@ -115,9 +120,18 @@ export function validateCollection(doc: unknown): AuditumCollection {
   const col = doc as AuditumCollection;
   const policy = col.missing_member_policy ?? "surface_absence";
   const memberIds = new Set<Sha256Ref>();
+  const memberStatuses = new Map<Sha256Ref, CollectionMemberStatus>();
   for (const m of col.members) {
+    const st: CollectionMemberStatus = m.status ?? "present";
+    const prior = memberStatuses.get(m.genesis_id);
+    if (prior !== undefined && prior !== st) {
+      throw new AuditumError(
+        E.INVALID_MANIFEST,
+        `Member ${m.genesis_id} declares conflicting statuses`,
+      );
+    }
+    memberStatuses.set(m.genesis_id, st);
     memberIds.add(m.genesis_id);
-    const st = m.status ?? "present";
     if (policy === "fail_closed" && st !== "present") {
       throw new AuditumError(
         E.INVALID_MANIFEST,
@@ -192,10 +206,15 @@ export function evaluateScoreAtTime(
   timeMs: number,
 ): ScoreEvaluation {
   validateCollection(collection);
+  const membersByGid = new Map<Sha256Ref, CollectionMember>();
+  for (const m of collection.members) {
+    membersByGid.set(m.genesis_id, m);
+  }
   const tracks = collection.score_tracks ?? [];
   const hasSoloSound = tracks.some((t) => t.kind === "sound" && t.solo);
   const activeCodedSilence: ActiveScoreCue[] = [];
-  const activeSoundAll: ActiveScoreCue[] = [];
+  const activeSoundPresent: ActiveScoreCue[] = [];
+  const activeSoundAbsent: AbsentScoreCue[] = [];
   const activeListening: ActiveScoreCue[] = [];
   const activeText: ActiveScoreCue[] = [];
 
@@ -207,7 +226,18 @@ export function evaluateScoreAtTime(
         if (!track.mute) activeCodedSilence.push(item);
       } else if (track.kind === "sound") {
         if (track.mute || (hasSoloSound && !track.solo)) continue;
-        activeSoundAll.push(item);
+        const member = cue.member_genesis_id ? membersByGid.get(cue.member_genesis_id) : undefined;
+        const status: CollectionMemberStatus = member?.status ?? "present";
+        if (status !== "present") {
+          const reason = cue.absence_reason ?? member?.absence_reason;
+          activeSoundAbsent.push({
+            ...item,
+            member_status: status,
+            ...(reason ? { absence_reason: reason } : {}),
+          });
+        } else {
+          activeSoundPresent.push(item);
+        }
       } else if (track.kind === "listening") {
         if (!track.mute) activeListening.push(item);
       } else if (track.kind === "text") {
@@ -221,8 +251,9 @@ export function evaluateScoreAtTime(
     time_ms: timeMs,
     coded_silence_active: activeCodedSilence.length > 0,
     sound_overridden_by_coded_silence: soundOverridden,
-    audible_sound_cues: soundOverridden ? [] : activeSoundAll,
-    suppressed_sound_cues: soundOverridden ? activeSoundAll : [],
+    audible_sound_cues: soundOverridden ? [] : activeSoundPresent,
+    suppressed_sound_cues: soundOverridden ? activeSoundPresent : [],
+    absent_sound_cues: activeSoundAbsent,
     listening_cues: activeListening,
     text_cues: activeText,
     coded_silence_cues: activeCodedSilence,

@@ -1,7 +1,7 @@
 # Auditum Record Specification (`auditum/1`)
 
-- **Document Status**: Draft Specification (`1.0.0-draft`)
-- **Date**: 2026-12-27
+- **Document Status**: Draft Specification (`1.0.0-draft2`)
+- **Date**: 2026-12-28
 - **Format Identifier**: `auditum/1`
 - **Canonical Extension**: `.auditum` (packed snapshot) / `.auditum.d/` (unpacked directory bundle)
 - **Media Type**: `application/vnd.auditum+zip` (planned IANA Vendor Tree registration)
@@ -25,7 +25,8 @@ The specification is partitioned into modular tiers so minimal producers remain 
 | :--- | :--- | :--- | :--- |
 | **Tier 0** | `auditum.core/1` | **Normative (Draft 1.0)** | Dual-form ZIP container with ZIP64 support (`.auditum` ↔ `.auditum.d/`), magic bytes, ZIP safety rules, `manifest.json`, RFC 8785 JCS hashing, append-only `layers/` DAG (`encounter`, `observation`, `annotation`, `derivation`, `dispute`, `governance`, `forgetting`), 5-state `media[]`, optional `AUDITUM.md`, reverse-DNS `ext` preservation. |
 | **Tier 1** | `auditum.governance/1` | **Normative (Draft 1.0)** | Merkle-isolated `disclosures/`, `content_included: false` policy references, decoupled `media_releases[]` authority, `ephemeral_local` fail-closed packing, pruned-ancestor `forgetting` validation, projection-safe deterministic `AUDITUM.md`, detached Ed25519 `signatures/`. |
-| **Tier 2** | `auditum.acoulogy/1`, `auditum.collection/1` | **Planned / Draft** | Composable multi-encounter collection weaves (`schemas/v1/collection.schema.json`), dense binary `features/` conventions, ADM spatial trajectories, choreographed 4-mode playback cues. |
+| **Tier 2** | `auditum.collection/1` | **Normative (Draft 1.0-draft2)** | Composable multi-encounter collections (`schemas/v1/collection.schema.json`: `corpus`, `constellation`, `session_weave`, `listening_score` with coded silence and honest absent members), plus standardized `features/sha256/*.f32` embedding conventions (§9). |
+| **Tier 2 (ext)** | `auditum.acoulogy/1` | **Planned / Draft** | ADM ITU-R BS.2076 spatial object trajectories and dense multi-band spectral descriptors. |
 | **Tier 3** | `auditum.sync/1` | **Planned / Draft** | Networked `thin` lazy resolution, HTTP Range + CAS object replication, optional CARv2 bulk graph transport, catalog indexing, and read-only MCP query bindings. |
 
 Core Tier 0 conformance `MUST NOT` depend on any specific organization, database engine, audio codec toolchain, or external vocabulary.
@@ -219,7 +220,7 @@ Optional universal fields:
 ### 6.2 The Seven Orthogonal Core Kinds
 
 1. **`encounter`** *(genesis root; `parent_ids: []`)*: Anchors the bounded listening encounter (`subject`, optional `occurred_at`, `time_zone`, `media_refs[]`, `media_absence`, `capture_apparatus`, `environment`). Every valid archive `MUST` contain exactly one genesis `encounter` (unless pruned by a `forgetting` receipt under Tier 1) matching `manifest.genesis_id`.
-2. **`observation`** *(any listening or re-listening pass)*: Records an attributable account by a `listener` (`{type: "human"|"model"|"sensor"|"ensemble", id, label?}`), `time_basis` (`"media_offset_ms"|"utc_iso"|"unanchored"`), optional `media_ref` (required for `media_offset_ms`), `apparatus` (sensor/model/weights SHA-256/input SHA-256/aperture), multi-tier `tiers[]` (events carrying `label`, optional `start_ms`/`end_ms`, `value`, `confidence` `[0,1]`, `uncertainty`, `basis`: `"observed"|"measured"|"inferred"|"interpreted"|"uncertain"`, `notes`), optional `feature_refs[]`, `summary`, and `limits[]`. A re-listening pass is simply a new `observation` layer whose `parent_ids` cites earlier layer(s).
+2. **`observation`** *(any listening or re-listening pass)*: Records an attributable account by a `listener` (`{type: "human"|"model"|"sensor"|"ensemble", id, label?}`), `time_basis` (`"media_offset_ms"|"utc_iso"|"unanchored"`), optional `media_ref` (required for `media_offset_ms`), `apparatus` (sensor/model/provider/weights SHA-256/input SHA-256/aperture), multi-tier `tiers[]` (events carrying `label`, optional `start_ms`/`end_ms`, `value`, `value_status`, `unit`, `absence_reason`, `confidence` `[0,1]`, `confidence_kind`, `uncertainty`, `basis`: `"observed"|"measured"|"inferred"|"interpreted"|"speculative"|"undetermined"|"uncertain"`, `notes`), optional `feature_refs[]`, `summary`, `limits[]`, and optional `v1.0-draft2` model-native provenance (`listening_mode`, `reading_convention`, `orientation_sha256`, `target_kind`, `report_of_layer_ids`, `context_policy`, `context_layer_ids`, `input_rendition`, `claim_permissions`, `telemetry`; see §9.1). A re-listening pass is simply a new `observation` layer whose `parent_ids` cites earlier layer(s).
 3. **`annotation`** *(additive overlays)*: Curatorial edits, titles, tags, evaluations, cross-record `relations[]`, or post-hoc attestations targeting `target_layer_ids[]` (`annotation_type`: `"curatorial"|"evaluation"|"relation"|"attestation"|"other"`). Eliminates in-place overwrites of prior receipts.
 4. **`derivation`** *(non-destructive transforms)*: Records DSP, filtering, extraction, or generative recipes (`operation`, `parameters`, `input_media_refs[]`, `output_media_refs[]`, `reversibility`: `"reversible"|"lossy"|"irreversible"|"unknown"`, `new_subject: boolean`). Setting `new_subject: true` prevents derived outputs from masquerading as independent corroboration.
 5. **`dispute`** *(preserved disagreement)*: Links `target_layer_ids[]` (`>= 1`) with `status` (`"open"|"resolved"|"undetermined"`), `actor`, `note`, optional `subject`/`time_range_ms`. If `status == "resolved"`, a non-empty attributable `resolution_note` `MUST` be present. Neither competing layer is ever erased.
@@ -380,13 +381,13 @@ All fields below are optional on Core `observation` layers so minimal Tier 0 arc
 
 ### 9.2 Standardized Dense Float32 Embeddings (`features/sha256/*.f32`)
 
-An `observation` layer MAY attach dense numeric vectors as little-endian IEEE-754 `float32` blobs under `features/sha256/<sha256>.f32` (`mime: "application/octet-stream"`, `dtype: "float32"`) paired with `embedding_space` (`model`, `revision`, `preprocessing_sha256`, `dimensions`, `pooling`, `metric`) and optional `window_ms` / `reidentification_risk`. Validators `MUST` verify `entry.bytes == embedding_space.dimensions * 4` when the binary entry is present and `MUST` reject cross-space similarity comparisons unless the JCS SHA-256 of `embedding_space` matches exactly.
+An `observation` layer MAY attach dense numeric vectors as little-endian IEEE-754 `float32` blobs under `features/sha256/<sha256>.f32` (`mime: "application/octet-stream"`, `dtype: "float32"`) paired with `embedding_space` (`model`, `revision`, `preprocessing_sha256`, `dimensions`, `pooling`, `metric`) and optional `window_ms` / `reidentification_risk`. Validators `MUST` enforce consistency across declared `dtype`, `.f32` extension, MIME (`application/octet-stream`), and `embedding_space.dimensions` (`entry.bytes == dimensions * 4` for `float32`, `dimensions * 2` for `float16`/`int16`, `dimensions` for `uint8`), and `MUST` reject cross-space similarity comparisons unless the validated canonical `embedding_space` metadata and its JCS SHA-256 identity match exactly.
 
 ### 9.3 Sub-Clip Relations, Conditioning Provenance, and Sidecars
 
 - `annotation.relations[]` MAY include `target_layer_id`, `source_time_range_ms`, and `target_time_range_ms` (each `start <= end`) to link bounded moments across encounters while keeping causal lineage (`derivation` / `parent_ids`) separate from kinship.
 - `derivation` layers MAY include `source_genesis_ids[]`, `conditioning_layer_ids[]` (each resolving to a present or pruned layer other than itself), and `prompt_sha256`.
-- **Sidecar mode**: A lightweight `.auditum` sidecar binds sibling audio via `status: "external"`, `sha256`, `bytes`, `mime`, and `resolvers: ["cas:sha256:<hex>"]` with zero audio duplication and zero local path leakage. Materializing a verified sidecar embeds the audio `STORED` (64B-aligned) while preserving every existing layer digest.
+- **Sidecar mode**: A lightweight `.auditum` sidecar binds sibling audio via `status: "external"`, `sha256`, `bytes`, `mime`, and `resolvers: ["cas:sha256:<hex>"]` with zero audio duplication and zero local path leakage. Materialization upgrades an initially authored external sidecar (without a conflicting `forgetting` receipt or non-`full` maximal `projection_receipt`) into a self-contained archive by embedding the verified audio `STORED` (64B-aligned) while preserving `spec_revision` and every existing immutable layer byte-for-byte.
 
 ### 9.4 Tier 2 Composable Collections (`auditum.collection/1`)
 
@@ -395,7 +396,7 @@ An `observation` layer MAY attach dense numeric vectors as little-endian IEEE-75
 - **`corpus`**: General multi-encounter index with optional `ties[]` (including sub-clip time ranges).
 - **`constellation`**: Curated ordered walks; under `missing_member_policy: "surface_absence"`, forgotten, withheld, or unavailable members remain visible with `status` and `absence_reason` rather than vanishing silently (`"fail_closed"` rejects non-present members).
 - **`session_weave`**: Multi-role runs recording ordered `moves[]` across `listening`, `reasoning`, `sounding`, `decision`, and `evaluation`.
-- **`listening_score`**: Multi-track time-based scores (`score_tracks[]` with `sound`, `listening`, `text`, and `coded_silence` tracks, cues, and gain/pan automation). Active `coded_silence` cues with `overrides_sound !== false` suppress overlapping sound cues on the continuous playhead without skipping time.
+- **`listening_score`**: Multi-track time-based scores (`score_tracks[]` with `sound`, `listening`, `text`, and `coded_silence` tracks, cues, and gain/pan automation). Active `coded_silence` cues with `overrides_sound !== false` suppress overlapping sound cues on the continuous playhead without skipping time. Sound cues referencing non-present (`forgotten`, `withheld`, or `unavailable`) members `MUST NOT` be returned as audible and `MUST` be surfaced separately with their recorded absence status and reason. Offline collection validation checks collection metadata and declared statuses only; it does not resolve or verify referenced member archives.
 
 ### 9.5 Planned Higher Tiers (Non-Normative Draft)
 

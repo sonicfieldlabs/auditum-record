@@ -10,8 +10,10 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from . import errors as E
-from .dag import init_bundle, pack, unpack, verify
+from .container import load_container
+from .dag import _extract_layers, init_bundle, pack, unpack, verify
 from .errors import AuditumError
+from .graph import ancestors
 from .jcs import canonicalize_bytes
 from .markdown import render_auditum_md
 
@@ -41,7 +43,7 @@ def _probe_audio_meta(audio_path: Path, mime: str) -> dict[str, Any]:
                     meta["duration_ms"] = round((nf / sr) * 1000.0, 3)
                 if ch > 0:
                     meta["channels"] = ch
-        except (wave.Error, OSError):
+        except (wave.Error, OSError, EOFError):
             pass
     return meta
 
@@ -161,15 +163,44 @@ def materialize_sidecar(
     media_id: str = "m0",
     overwrite: bool = False,
 ) -> tuple[Path, dict[str, Any]]:
-    """Upgrade a verified sidecar .auditum into a self-contained packed .auditum.
+    """Upgrade a verified, initially authored external sidecar .auditum into a packed archive.
 
     Embeds the verified audio payload STORED + 64B-aligned while preserving every
-    existing immutable layer byte-for-byte.
+    existing immutable layer byte-for-byte and keeping ``spec_revision`` intact.
+    Refuses archives whose media was pruned by a ``forgetting`` receipt or stripped
+    by a ``projection_receipt``, or whose maximal ``projection_receipt`` pins a
+    non-``full`` target projection.
     """
     verified = verify_sidecar_media(auditum_path, audio_path, media_id=media_id)
     out = Path(output_path)
     if out.exists() and not overwrite:
         raise AuditumError(E.AUDITUM_E_TARGET_EXISTS, f"Output already exists: {out}")
+
+    container = load_container(auditum_path)
+    layers = _extract_layers(container)
+    receipts: dict[str, dict[str, Any]] = {}
+    for lid, layer in layers.items():
+        if layer.get("kind") == "forgetting" and verified["sha256"] in layer.get("pruned_media_sha256", []):
+            raise AuditumError(
+                E.AUDITUM_E_FORGETTING_INVALID,
+                f"Cannot materialize media {verified['sha256']} pruned by forgetting receipt {lid}",
+            )
+        if layer.get("kind") == "governance" and layer.get("subtype") == "projection_receipt":
+            if verified["sha256"] in layer.get("stripped_media_sha256", []):
+                raise AuditumError(
+                    E.AUDITUM_E_DISCLOSURE_INVALID,
+                    f"Cannot materialize media {verified['sha256']} stripped by projection receipt {lid}",
+                )
+            receipts[lid] = layer
+    if receipts:
+        maximal = set(receipts)
+        for lid in receipts:
+            maximal.difference_update(ancestors(layers, lid))
+        if any(receipts[k].get("target_projection") != "full" for k in maximal):
+            raise AuditumError(
+                E.AUDITUM_E_DISCLOSURE_INVALID,
+                "Cannot materialize sidecar carrying a non-full maximal projection_receipt",
+            )
 
     src = Path(audio_path)
     ext = src.suffix.lstrip(".").lower() or "bin"
@@ -234,3 +265,6 @@ def materialize_sidecar(
     if not report.ok or not report.manifest:
         raise AuditumError(E.AUDITUM_E_INVALID_MANIFEST, "Materialized archive failed verification")
     return out, report.manifest
+
+
+export_sidecar = create_sidecar

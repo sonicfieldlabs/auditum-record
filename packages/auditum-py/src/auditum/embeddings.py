@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import math
 import struct
 from dataclasses import dataclass
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, Mapping, Sequence
 
 from . import errors as E
@@ -18,13 +20,21 @@ from .schema import validate
 EMBEDDING_MIME = "application/octet-stream"
 
 
+def _freeze_value(val: Any) -> Any:
+    if isinstance(val, Mapping):
+        return MappingProxyType({k: _freeze_value(v) for k, v in val.items()})
+    if isinstance(val, list):
+        return tuple(_freeze_value(v) for v in val)
+    return val
+
+
 @dataclass(frozen=True)
 class ExtractedEmbedding:
     layer_id: str
-    feature_ref: dict[str, Any]
-    space: dict[str, Any]
+    feature_ref: Mapping[str, Any]
+    space: Mapping[str, Any]
     space_id: str
-    vector: list[float]
+    vector: tuple[float, ...]
     path: str
 
 
@@ -52,7 +62,10 @@ def encode_embedding_f32(vector: Sequence[float]) -> bytes:
         if isinstance(item, bool) or not isinstance(item, (int, float)) or not math.isfinite(item):
             raise AuditumError(E.AUDITUM_E_INVALID_LAYER, "Embedding vector must contain finite numbers")
         f = float(item)
-        packed = struct.pack("<f", f)
+        try:
+            packed = struct.pack("<f", f)
+        except OverflowError as exc:
+            raise AuditumError(E.AUDITUM_E_INVALID_LAYER, "Embedding value overflows float32") from exc
         unpacked = struct.unpack("<f", packed)[0]
         if not math.isfinite(unpacked):
             raise AuditumError(E.AUDITUM_E_INVALID_LAYER, "Embedding value overflows float32")
@@ -111,7 +124,9 @@ def build_embedding_feature(
     return ref, rel_path, raw
 
 
-def extract_embeddings(source: Path | str | bytes | ContainerData) -> list[ExtractedEmbedding]:
+def extract_embeddings(
+    source: Path | str | bytes | bytearray | memoryview | ContainerData,
+) -> list[ExtractedEmbedding]:
     """Verify an archive and return all decoded float32 embeddings with space IDs."""
     from .dag import _extract_layers, verify_container
 
@@ -120,9 +135,10 @@ def extract_embeddings(source: Path | str | bytes | ContainerData) -> list[Extra
     if not report.ok or not report.manifest:
         raise AuditumError(E.AUDITUM_E_INVALID_LAYER, "Cannot extract embeddings from invalid archive")
     layers = _extract_layers(container)
+    entries = report.manifest["entries"]
     out: list[ExtractedEmbedding] = []
     entries_by_sha: dict[str, list[str]] = {}
-    for p, meta in report.manifest["entries"].items():
+    for p, meta in entries.items():
         if meta.get("role") == "feature":
             entries_by_sha.setdefault(meta["sha256"], []).append(p)
     for lid in sorted(layers):
@@ -134,21 +150,28 @@ def extract_embeddings(source: Path | str | bytes | ContainerData) -> list[Extra
             if not isinstance(space, dict):
                 continue
             candidates = entries_by_sha.get(ref["sha256"], [])
-            matched = [p for p in candidates if p == ref.get("path", p)]
+            matched = [
+                p
+                for p in candidates
+                if p == ref.get("path", p) and entries[p]["media_type"] == ref["mime"]
+            ]
             if len(matched) != 1:
                 continue
             fpath = matched[0]
-            if ref.get("dtype") != "float32" and not fpath.endswith(".f32"):
+            dtype = ref.get("dtype")
+            effective_dtype = dtype if dtype is not None else ("float32" if fpath.endswith(".f32") else None)
+            if effective_dtype != "float32" or ref.get("mime") != EMBEDDING_MIME:
                 continue
             raw = container.payloads[fpath]
             vec = decode_embedding_f32(raw, space["dimensions"])
+            clean_space = copy.deepcopy(space)
             out.append(
                 ExtractedEmbedding(
                     layer_id=lid,
-                    feature_ref=dict(ref),
-                    space=dict(space),
-                    space_id=embedding_space_id(space),
-                    vector=vec,
+                    feature_ref=_freeze_value(copy.deepcopy(ref)),
+                    space=_freeze_value(clean_space),
+                    space_id=embedding_space_id(clean_space),
+                    vector=tuple(vec),
                     path=fpath,
                 )
             )
@@ -173,7 +196,12 @@ def cosine_similarity(vec_a: Sequence[float], vec_b: Sequence[float]) -> float |
 
 
 def compare_embeddings(a: ExtractedEmbedding, b: ExtractedEmbedding) -> float | None:
-    """Return cosine similarity only when both embeddings share the exact same space."""
-    if a.space_id != b.space_id or a.space.get("metric") != "cosine":
+    """Return cosine similarity only when both embeddings share the exact verified space."""
+    try:
+        id_a = embedding_space_id(a.space)
+        id_b = embedding_space_id(b.space)
+    except AuditumError:
+        return None
+    if a.space_id != id_a or b.space_id != id_b or id_a != id_b or a.space.get("metric") != "cosine":
         return None
     return cosine_similarity(a.vector, b.vector)

@@ -21,10 +21,18 @@ def validate_collection(doc: Mapping[str, Any]) -> dict[str, Any]:
 
     policy = obj.get("missing_member_policy", "surface_absence")
     member_ids: set[str] = set()
+    member_statuses: dict[str, str] = {}
     for member in obj["members"]:
         gid = member["genesis_id"]
-        member_ids.add(gid)
         status = member.get("status", "present")
+        if gid in member_statuses:
+            require(
+                member_statuses[gid] == status,
+                E.AUDITUM_E_INVALID_MANIFEST,
+                f"Member {gid} declares conflicting statuses",
+            )
+        member_statuses[gid] = status
+        member_ids.add(gid)
         if policy == "fail_closed":
             require(
                 status == "present",
@@ -101,13 +109,19 @@ def evaluate_score_at_time(collection: Mapping[str, Any], time_ms: float) -> dic
 
     Coded-silence intervals with ``overrides_sound`` (default ``True``) suppress
     overlapping sound cues without skipping continuous playhead time.
+    Sound cues referencing forgotten, withheld, or unavailable members are never
+    returned as audible and are surfaced separately in ``absent_sound_cues``.
     """
     validate_collection(collection)
+    members_by_gid: dict[str, Mapping[str, Any]] = {
+        m["genesis_id"]: m for m in collection.get("members", [])
+    }
     tracks = collection.get("score_tracks", [])
     has_solo_sound = any(t.get("kind") == "sound" and t.get("solo") for t in tracks)
 
     active_coded_silence: list[dict[str, Any]] = []
-    active_sound_all: list[dict[str, Any]] = []
+    active_sound_present: list[dict[str, Any]] = []
+    active_sound_absent: list[dict[str, Any]] = []
     active_listening: list[dict[str, Any]] = []
     active_text: list[dict[str, Any]] = []
 
@@ -126,7 +140,18 @@ def evaluate_score_at_time(collection: Mapping[str, Any], time_ms: float) -> dic
             elif kind == "sound":
                 if muted or (has_solo_sound and not solo):
                     continue
-                active_sound_all.append(item)
+                mgid = cue.get("member_genesis_id")
+                member = members_by_gid.get(mgid) if mgid is not None else None
+                status = member.get("status", "present") if member is not None else "present"
+                if status in ABSENT_MEMBER_STATUSES:
+                    absent_item = {
+                        **item,
+                        "member_status": status,
+                        "absence_reason": cue.get("absence_reason") or member.get("absence_reason"),
+                    }
+                    active_sound_absent.append(absent_item)
+                else:
+                    active_sound_present.append(item)
             elif kind == "listening":
                 if not muted:
                     active_listening.append(item)
@@ -135,13 +160,14 @@ def evaluate_score_at_time(collection: Mapping[str, Any], time_ms: float) -> dic
                     active_text.append(item)
 
     sound_overridden = any(c.get("overrides_sound", True) for c in active_coded_silence)
-    audible_sound = [] if sound_overridden else active_sound_all
+    audible_sound = [] if sound_overridden else active_sound_present
     return {
         "time_ms": time_ms,
         "coded_silence_active": bool(active_coded_silence),
         "sound_overridden_by_coded_silence": sound_overridden,
         "audible_sound_cues": audible_sound,
-        "suppressed_sound_cues": active_sound_all if sound_overridden else [],
+        "suppressed_sound_cues": active_sound_present if sound_overridden else [],
+        "absent_sound_cues": active_sound_absent,
         "listening_cues": active_listening,
         "text_cues": active_text,
         "coded_silence_cues": active_coded_silence,

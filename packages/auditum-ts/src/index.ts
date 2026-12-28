@@ -104,6 +104,7 @@ export {
   validateCollection,
 } from "./collections.ts";
 export type {
+  AbsentScoreCue,
   ActiveScoreCue,
   AuditumCollection,
   CollectionKind,
@@ -118,7 +119,7 @@ export type {
   ScoreTrackKind,
 } from "./collections.ts";
 
-export { createSidecar, materializeSidecar, verifySidecarMedia } from "./sidecar.ts";
+export { createSidecar, exportSidecar, materializeSidecar, verifySidecarMedia } from "./sidecar.ts";
 export type { CreateSidecarOptions, VerifiedSidecarMedia } from "./sidecar.ts";
 
 export { DEFAULT_PARSER_LIMITS } from "./types.ts";

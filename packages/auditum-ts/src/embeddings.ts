@@ -3,7 +3,7 @@
  */
 
 import { AUDITUM_ERRORS as E, AuditumError } from "./errors.ts";
-import { sha256Hex, sha256Jcs } from "./jcs.ts";
+import { canonicalizeJcs, sha256Hex, sha256Jcs } from "./jcs.ts";
 import { validate } from "./schema.ts";
 import type {
   AuditumManifest,
@@ -25,12 +25,12 @@ export interface BuiltEmbeddingFeature {
 }
 
 export interface ExtractedEmbedding {
-  layerId: Sha256Ref;
-  featureRef: FeatureRef;
-  space: EmbeddingSpace;
-  spaceId: string;
-  vector: number[];
-  path: string;
+  readonly layerId: Sha256Ref;
+  readonly featureRef: Readonly<FeatureRef>;
+  readonly space: Readonly<EmbeddingSpace>;
+  readonly spaceId: string;
+  readonly vector: readonly number[];
+  readonly path: string;
 }
 
 export function validateEmbeddingSpace(space: EmbeddingSpace): EmbeddingSpace {
@@ -159,21 +159,32 @@ export async function extractEmbeddingsFromVerified(
     for (const ref of obs.feature_refs ?? []) {
       if (!ref.embedding_space) continue;
       const candidates = entriesBySha.get(ref.sha256) ?? [];
-      const matched = candidates.filter((p) => !ref.path || ref.path === p);
+      const matched = candidates.filter(
+        (p) => (!ref.path || ref.path === p) && manifest.entries[p]?.media_type === ref.mime,
+      );
       if (matched.length !== 1) continue;
       const fpath = matched[0]!;
-      if (ref.dtype !== "float32" && !fpath.endsWith(".f32")) continue;
+      const effectiveDtype = ref.dtype ?? (fpath.endsWith(".f32") ? "float32" : undefined);
+      if (effectiveDtype !== "float32" || ref.mime !== EMBEDDING_MIME) continue;
       const raw = entries.get(fpath);
       if (!raw) continue;
       const vector = decodeEmbeddingF32(raw, ref.embedding_space.dimensions);
-      out.push({
-        layerId: lid,
-        featureRef: { ...ref },
-        space: { ...ref.embedding_space },
-        spaceId: await embeddingSpaceId(ref.embedding_space),
-        vector,
-        path: fpath,
+      const frozenSpace = Object.freeze({ ...ref.embedding_space });
+      const frozenRef = Object.freeze({
+        ...ref,
+        embedding_space: frozenSpace,
+        ...(ref.window_ms ? { window_ms: Object.freeze([...ref.window_ms]) as [number, number] } : {}),
       });
+      out.push(
+        Object.freeze({
+          layerId: lid,
+          featureRef: frozenRef,
+          space: frozenSpace,
+          spaceId: await embeddingSpaceId(frozenSpace),
+          vector: Object.freeze(vector),
+          path: fpath,
+        }),
+      );
     }
   }
   return out;
@@ -203,6 +214,13 @@ export function cosineSimilarity(vecA: readonly number[], vecB: readonly number[
 }
 
 export function compareEmbeddings(a: ExtractedEmbedding, b: ExtractedEmbedding): number | null {
+  try {
+    validateEmbeddingSpace(a.space);
+    validateEmbeddingSpace(b.space);
+  } catch {
+    return null;
+  }
   if (a.spaceId !== b.spaceId || a.space.metric !== "cosine") return null;
+  if (canonicalizeJcs(a.space) !== canonicalizeJcs(b.space)) return null;
   return cosineSimilarity(a.vector, b.vector);
 }

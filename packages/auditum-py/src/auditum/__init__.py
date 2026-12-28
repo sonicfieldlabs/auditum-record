@@ -15,6 +15,7 @@ from .container import (
     MediaSlice,
     load_container,
     locate_media_slice,
+    read_auditum_zip_bytes,
     validate_archive_path,
     write_auditum_zip,
 )
@@ -100,6 +101,7 @@ from .jcs import (
 )
 from .sidecar import (
     create_sidecar,
+    export_sidecar,
     materialize_sidecar,
     verify_sidecar_media,
 )
@@ -148,6 +150,7 @@ __all__ = [
     "encode_embedding_f32",
     "encode_public_key_b64url",
     "evaluate_score_at_time",
+    "export_sidecar",
     "extract_embeddings",
     "forget_items",
     "fork_branch",
@@ -163,6 +166,7 @@ __all__ = [
     "parse_json_strict",
     "project",
     "public_key_from_private",
+    "read_auditum_zip_bytes",
     "render_auditum_md",
     "score_duration_ms",
     "sha256_jcs",

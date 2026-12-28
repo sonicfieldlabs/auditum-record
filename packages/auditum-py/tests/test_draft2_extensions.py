@@ -364,3 +364,144 @@ def test_collection_constellation_and_coded_silence_score(tmp_path: Path) -> Non
     strict_col = {**score_collection, "missing_member_policy": "fail_closed"}
     with pytest.raises(a.AuditumError):
         a.validate_collection(strict_col)
+
+
+def test_draft2_conformance_regressions(tmp_path: Path) -> None:
+    # A3: sound cue referencing forgotten/withheld/unavailable member is surfaced as absent, never audible
+    g_forgotten = "sha256:" + ("3" * 64)
+    g_withheld = "sha256:" + ("4" * 64)
+    col = {
+        "schema": "auditum.collection/1",
+        "collection_id": "absent-cues-01",
+        "collection_kind": "listening_score",
+        "missing_member_policy": "surface_absence",
+        "title": "All-absent score",
+        "created_at": "2026-12-28T14:00:00Z",
+        "members": [
+            {"genesis_id": g_forgotten, "status": "forgotten", "absence_reason": "Deleted by owner"},
+            {"genesis_id": g_withheld, "status": "withheld", "absence_reason": "Policy withheld"},
+        ],
+        "score_tracks": [
+            {
+                "track_id": "snd-1",
+                "kind": "sound",
+                "cues": [
+                    {"cue_id": "c-f", "start_ms": 0, "end_ms": 1000, "member_genesis_id": g_forgotten},
+                    {"cue_id": "c-w", "start_ms": 0, "end_ms": 1000, "member_genesis_id": g_withheld},
+                ],
+            }
+        ],
+    }
+    ev = a.evaluate_score_at_time(col, 500)
+    assert ev["audible_sound_cues"] == []
+    assert ev["suppressed_sound_cues"] == []
+    assert len(ev["absent_sound_cues"]) == 2
+    assert {c["member_status"] for c in ev["absent_sound_cues"]} == {"forgotten", "withheld"}
+    assert {c["absence_reason"] for c in ev["absent_sound_cues"]} == {"Deleted by owner", "Policy withheld"}
+
+    # A7: float32 overflow normalizes to AuditumError
+    with pytest.raises(a.AuditumError) as exc_ovf:
+        a.encode_embedding_f32([1e39, 0.5])
+    assert exc_ovf.value.code == a.AUDITUM_E_INVALID_LAYER
+
+    # A4: .f32 path declaring dtype float16 or uint8 fails verification
+    bad_dir, _, bad_gid = a.init_bundle(tmp_path / "bad-dtype.auditum.d", subject="Bad dtype", projection="absent")
+    raw_f32 = a.encode_embedding_f32([1.0, 0.0, 0.0, 0.0])
+    fsha = hashlib.sha256(raw_f32).hexdigest()
+    frel = f"features/sha256/{fsha}.f32"
+    with pytest.raises(a.AuditumError) as exc_bad_dtype:
+        a.append_layer(
+            bad_dir,
+            {
+                "kind": "observation",
+                "listener": {"type": "model", "id": "m"},
+                "time_basis": "unanchored",
+                "feature_refs": [
+                    {
+                        "sha256": fsha,
+                        "mime": "application/octet-stream",
+                        "kind": "embedding",
+                        "path": frel,
+                        "dtype": "float16",
+                        "embedding_space": _CLAP_SPACE,
+                    }
+                ],
+                "tiers": [],
+            },
+            parent_ids=[bad_gid],
+            features=[(raw_f32, "f32", "application/octet-stream")],
+        )
+    assert exc_bad_dtype.value.code == a.AUDITUM_E_INVALID_LAYER
+
+    # A5, A6, A7: extract_embeddings accepts bytes, matches MIME when two entries share SHA-256,
+    # freezes space metadata, and compare_embeddings refuses mutated/mismatched space metadata
+    dup_dir, _, dup_gid = a.init_bundle(tmp_path / "dup-mime.auditum.d", subject="Dup MIME", projection="absent")
+    ref_ok, fpath_ok, fbytes_ok = a.build_embedding_feature([0.5, 0.5, 0.5, 0.5], _CLAP_SPACE)
+    a.append_layer(
+        dup_dir,
+        {
+            "kind": "observation",
+            "listener": {"type": "model", "id": "m"},
+            "time_basis": "unanchored",
+            "feature_refs": [
+                {k: v for k, v in ref_ok.items() if k != "path"},
+                {"sha256": ref_ok["sha256"], "mime": "application/x-raw-mirror", "kind": "raw_mirror"},
+            ],
+            "tiers": [],
+        },
+        parent_ids=[dup_gid],
+        features=[
+            (fbytes_ok, "f32", "application/octet-stream"),
+            (fbytes_ok, "bin", "application/x-raw-mirror"),
+        ],
+    )
+    dup_arc = tmp_path / "dup-mime.auditum"
+    a.pack(dup_dir, dup_arc)
+    extracted = a.extract_embeddings(dup_arc.read_bytes())
+    assert len(extracted) == 1
+    assert extracted[0].path == fpath_ok
+    with pytest.raises(TypeError):
+        extracted[0].space["revision"] = "tampered"  # type: ignore[index]
+    forged = a.ExtractedEmbedding(
+        layer_id=extracted[0].layer_id,
+        feature_ref=extracted[0].feature_ref,
+        space={**_CLAP_SPACE, "revision": "tampered"},
+        space_id=extracted[0].space_id,
+        vector=extracted[0].vector,
+        path=extracted[0].path,
+    )
+    assert a.compare_embeddings(extracted[0], forged) is None
+
+    # A8 & A12: export_sidecar alias works; materialize_sidecar refuses thin archive with projection_receipt
+    assert a.export_sidecar is a.create_sidecar
+    wav_path = tmp_path / "sample.wav"
+    wav_bytes = b"RIFF" + (44).to_bytes(4, "little") + b"WAVEfmt " + b"\x00" * 36
+    wav_path.write_bytes(wav_bytes)
+    sc_path = tmp_path / "sample.auditum"
+    a.export_sidecar(
+        wav_path,
+        sc_path,
+        subject="Sidecar receipt test",
+        profiles=["auditum.governance/1"],
+    )
+    sc_dir = tmp_path / "sc-work.auditum.d"
+    a.unpack(sc_path, sc_dir)
+    mf_sc = json.loads((sc_dir / "manifest.json").read_text())
+    a.append_layer(
+        sc_dir,
+        {
+            "kind": "governance",
+            "subtype": "projection_receipt",
+            "authority": "host:test",
+            "target_projection": "thin",
+            "stripped_disclosure_ids": [],
+            "stripped_media_sha256": [],
+            "absences": [],
+        },
+        parent_ids=[mf_sc["genesis_id"]],
+    )
+    sc_with_rcpt = tmp_path / "sample-receipt.auditum"
+    a.pack(sc_dir, sc_with_rcpt)
+    with pytest.raises(a.AuditumError) as exc_mat:
+        a.materialize_sidecar(sc_with_rcpt, wav_path, tmp_path / "should-fail.auditum")
+    assert exc_mat.value.code == a.AUDITUM_E_DISCLOSURE_INVALID

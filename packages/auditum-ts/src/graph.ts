@@ -52,7 +52,7 @@ export function heads(layers: Layers) {
   for (const l of layers.values()) for (const p of l.parent_ids) tips.delete(p);
   return [...tips].sort();
 }
-function ancestors(layers: Layers, lid: Sha256Ref) {
+export function ancestors(layers: Layers, lid: Sha256Ref) {
   const stack = [...layers.get(lid)!.parent_ids],
     seen = new Set<Sha256Ref>();
   while (stack.length) {
@@ -349,14 +349,50 @@ export async function checkGraph(
           (p) => (!f.path || f.path === p) && m.entries[p]!.media_type === f.mime,
         );
         check(!paths.length || matches.length === 1, bad, "Feature reference mismatch");
-        if (matches.length === 1 && f.embedding_space) {
+        const targetPath = matches.length === 1 ? matches[0]! : f.path;
+        if (targetPath?.endsWith(".f32")) {
+          check(
+            f.dtype === undefined || f.dtype === "float32",
+            bad,
+            "Feature .f32 path contradicts declared dtype",
+          );
+          check(
+            f.mime === "application/octet-stream",
+            bad,
+            "Feature .f32 requires application/octet-stream MIME",
+          );
+        }
+        if (f.dtype === "float32") {
+          check(
+            f.mime === "application/octet-stream",
+            bad,
+            "Feature dtype float32 requires application/octet-stream MIME",
+          );
+          check(!targetPath?.endsWith(".json"), bad, "Feature dtype float32 contradicts .json path");
+        } else if (f.dtype === "float16" || f.dtype === "int16" || f.dtype === "uint8") {
+          check(
+            !targetPath?.endsWith(".f32") && !targetPath?.endsWith(".json"),
+            bad,
+            `Feature dtype ${f.dtype} contradicts path extension`,
+          );
+        } else if (f.dtype === "json") {
+          check(!targetPath?.endsWith(".f32"), bad, "Feature dtype json contradicts .f32 path");
+        }
+        if (matches.length === 1) {
           const mp = matches[0]!;
-          if (f.dtype === "float32" || mp.endsWith(".f32")) {
-            check(
-              m.entries[mp]!.bytes === f.embedding_space.dimensions * 4,
-              bad,
-              "Embedding float32 byte length mismatch",
-            );
+          const nbytes = m.entries[mp]!.bytes;
+          if (f.embedding_space) {
+            const dims = f.embedding_space.dimensions;
+            const effectiveDtype = f.dtype ?? (mp.endsWith(".f32") ? "float32" : undefined);
+            if (effectiveDtype === "float32") {
+              check(nbytes === dims * 4, bad, "Embedding float32 byte length mismatch");
+            } else if (effectiveDtype === "float16" || effectiveDtype === "int16") {
+              check(nbytes === dims * 2, bad, `Embedding ${effectiveDtype} byte length mismatch`);
+            } else if (effectiveDtype === "uint8") {
+              check(nbytes === dims, bad, "Embedding uint8 byte length mismatch");
+            }
+          } else if (f.dtype === "float32" || mp.endsWith(".f32")) {
+            check(nbytes >= 8 && nbytes % 4 === 0, bad, "Feature float32 byte length invalid");
           }
         }
         for (const path of matches) used.add(path);
