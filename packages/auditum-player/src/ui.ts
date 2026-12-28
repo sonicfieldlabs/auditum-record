@@ -358,9 +358,10 @@ export function mountAuditumPlayer(): void {
         el(
           "p",
           "callout-body",
-          s.tracks.length === 0
-            ? "This archive declares zero audio tracks (non-audio inscription, bare encounter, or refusal)."
-            : "Every declared media slot is withheld, ephemeral, absent, or external. External resolver URIs are never fetched automatically without explicit review.",
+          s.emptyMediaFallback ??
+            (s.tracks.length === 0
+              ? "This archive declares zero audio tracks (see 04 · Playing Absence for attributed reasons)."
+              : "Every declared media slot is withheld, ephemeral, absent, or external. External resolver URIs are never fetched automatically without explicit review."),
         ),
       );
       if (s.tracks.length > 0) {
@@ -876,6 +877,10 @@ export function mountAuditumPlayer(): void {
       ),
     );
 
+    if (s.emptyMediaFallback) {
+      score.appendChild(el("p", "mono-muted empty-media-fallback", s.emptyMediaFallback));
+    }
+
     const timedAbsenceCues = s.apertures.filter((c) => c.tStartMs !== null);
     if (s.durationMs > 0) {
       const scoreDur = s.durationMs;
@@ -971,8 +976,7 @@ export function mountAuditumPlayer(): void {
         el(
           "p",
           "mono-muted",
-          s.emptyMediaFallback ??
-            "No temporal media or observation duration is recorded for this archive.",
+          "No temporal media or observation duration is recorded for this archive.",
         ),
       );
       score.appendChild(unanchored);
@@ -992,8 +996,7 @@ export function mountAuditumPlayer(): void {
         el(
           "p",
           "mono-muted",
-          s.emptyMediaFallback ??
-            "No refusals, withheld media, suppressed prose, or pruned ancestors are declared in this archive.",
+          "No refusals, withheld media, suppressed prose, or pruned ancestors are declared in this archive.",
         ),
       );
     } else {

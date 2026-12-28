@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import {
   AUDITUM_ERRORS,
   AuditumError,
+  computeLayerId,
   locateMediaSlice,
   packAuditum,
   sha256Hex,
@@ -25,6 +26,7 @@ import {
   openRemoteAuditumSession,
   parseContentRange,
 } from "../src/index.ts";
+import { mountAuditumPlayer } from "../src/ui.ts";
 import { createPlayerServer, parseHttpRangeHeader } from "../scripts/serve.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -623,4 +625,261 @@ test("Phase 3 audit regressions: skipped signatures, ETag mismatch, honest absen
   const swText = fs.readFileSync(path.join(REPO_ROOT, "packages/auditum-player/public/sw.js"), "utf8");
   assert.ok(swText.includes('const CACHE_PREFIX = "auditum-player-shell-";'));
   assert.ok(swText.includes("k.startsWith(CACHE_PREFIX)"));
+});
+
+test("P3-3 §8 neutral fallback: timed dispute with prose suppression, annotation-only pruning, and ASCII governance refusals", async () => {
+  // Minimal DOM harness to verify renderAbsenceMode output directly
+  class FakeEl {
+    tagName: string;
+    className = "";
+    dataset: Record<string, string> = {};
+    style: Record<string, string> = {};
+    hidden = false;
+    value = "";
+    type = "";
+    children: FakeEl[] = [];
+    private _text = "";
+    constructor(tag: string) {
+      this.tagName = tag.toUpperCase();
+    }
+    get firstChild(): FakeEl | null {
+      return this.children[0] ?? null;
+    }
+    get textContent(): string {
+      return this._text + this.children.map((c) => c.textContent).join("\n");
+    }
+    set textContent(v: string | null) {
+      this._text = v ?? "";
+      this.children = [];
+    }
+    appendChild(child: FakeEl): FakeEl {
+      this.children.push(child);
+      return child;
+    }
+    removeChild(child: FakeEl): FakeEl {
+      const idx = this.children.indexOf(child);
+      if (idx >= 0) this.children.splice(idx, 1);
+      return child;
+    }
+    setAttribute(): void {}
+    removeAttribute(): void {}
+    addEventListener(): void {}
+    pause(): void {}
+    load(): void {}
+  }
+
+  const ids = [
+    "player-root",
+    "status-pill",
+    "projection-pill",
+    "transport-pill",
+    "specimen-title",
+    "specimen-meta",
+    "mode-bar",
+    "stage",
+    "file-input",
+    "remote-form",
+    "remote-url",
+    "sample-tray",
+    "drop-overlay",
+  ];
+  const byId = new Map<string, FakeEl>(ids.map((id) => [id, new FakeEl("div")]));
+  const prevDoc = (globalThis as Record<string, unknown>).document;
+  const prevWin = (globalThis as Record<string, unknown>).window;
+  const prevNav = (globalThis as Record<string, unknown>).navigator;
+
+  (globalThis as Record<string, unknown>).document = {
+    readyState: "complete",
+    getElementById: (id: string) => byId.get(id) ?? null,
+    createElement: (tag: string) => new FakeEl(tag),
+    createElementNS: (_ns: string, tag: string) => new FakeEl(tag),
+    addEventListener: () => {},
+  };
+  const fakeWindow: Record<string, unknown> = {
+    location: { protocol: "file:", hostname: "", href: "file:///index.html", search: "" },
+    addEventListener: () => {},
+    setInterval: () => 1,
+    clearInterval: () => {},
+  };
+  (globalThis as Record<string, unknown>).window = fakeWindow;
+  Object.defineProperty(globalThis, "navigator", { value: {}, configurable: true });
+
+  try {
+    mountAuditumPlayer();
+    const api = fakeWindow.__auditumPlayer as {
+      openBytes(bytes: Uint8Array, name?: string): Promise<Awaited<ReturnType<typeof openAuditumSession>>>;
+      setMode(mode: "audio" | "trajectory" | "inscription" | "absence"): void;
+    };
+    assert.ok(api);
+    const stage = byId.get("stage")!;
+
+    // 1. Timed dispute + prose suppression, empty media -> §8 fallback MUST compute AND render
+    const enc1: AuditumLayer = {
+      schema: "auditum.layer/1",
+      kind: "encounter",
+      parent_ids: [],
+      created_at: "2026-12-28T12:00:00Z",
+      subject: "Timed dispute with suppressed prose",
+      media_refs: [],
+    };
+    const g1 = (await computeLayerId(enc1)).id;
+    const govSuppress: AuditumLayer = {
+      schema: "auditum.layer/1",
+      kind: "governance",
+      parent_ids: [g1],
+      created_at: "2026-12-28T12:00:01Z",
+      subtype: "policy_ref",
+      authority: "host:policy",
+      content_included: false,
+      policy_id: "privacy",
+      policy_sha256: "d".repeat(64),
+      rules_applied: ["no-untyped-prose"],
+    };
+    const supId = (await computeLayerId(govSuppress)).id;
+    const timedDispute: AuditumLayer = {
+      schema: "auditum.layer/1",
+      kind: "dispute",
+      parent_ids: [supId],
+      created_at: "2026-12-28T12:00:02Z",
+      actor: { type: "human", id: "reviewer-1", label: "Reviewer" },
+      target_layer_ids: [g1],
+      status: "open",
+      subject: "Timing disagreement",
+      time_range_ms: [320, 3890],
+      note: "Observed window boundary differs across transcripts.",
+    };
+    const archive1 = await packAuditum({
+      projection: "full",
+      profiles: ["auditum.governance/1"],
+      layers: [enc1, govSuppress, timedDispute],
+      media: [],
+    });
+    const sess1 = await api.openBytes(archive1, "timed-dispute-suppressed.auditum");
+    assert.equal(sess1.valid, true);
+    assert.equal(sess1.assurance, "complete");
+    assert.equal(sess1.durationMs, 3890);
+    assert.equal(sess1.proseSuppressed, true);
+    assert.ok(sess1.absences.length > 0);
+    assert.equal(sess1.emptyMediaFallback, EMPTY_MEDIA_NEUTRAL_FALLBACK);
+    api.setMode("absence");
+    assert.ok(
+      stage.textContent.includes(EMPTY_MEDIA_NEUTRAL_FALLBACK),
+      "Rendered absence mode must display §8 neutral fallback even with timed dispute + suppressed prose",
+    );
+    assert.ok(stage.textContent.includes("00:00.320–00:03.890"));
+    assert.ok(stage.textContent.includes("Prose suppression active"));
+
+    // 2. Annotation-only forgetting receipt, empty media -> §8 fallback MUST compute AND render
+    const enc2: AuditumLayer = {
+      schema: "auditum.layer/1",
+      kind: "encounter",
+      parent_ids: [],
+      created_at: "2026-12-28T12:10:00Z",
+      subject: "Annotation-only pruning",
+      media_refs: [],
+    };
+    const g2 = (await computeLayerId(enc2)).id;
+    const prunedAnn: AuditumLayer = {
+      schema: "auditum.layer/1",
+      kind: "annotation",
+      parent_ids: [g2],
+      created_at: "2026-12-28T12:10:01Z",
+      annotation_type: "curatorial",
+      target_layer_ids: [g2],
+      title: "Temporary note",
+      note: "Removed later",
+    };
+    const annId = (await computeLayerId(prunedAnn)).id;
+    const forgettingOnlyAnn: AuditumLayer = {
+      schema: "auditum.layer/1",
+      kind: "forgetting",
+      parent_ids: [annId],
+      created_at: "2026-12-28T12:10:02Z",
+      authority: "owner:steward",
+      content_included: false,
+      reason: "Annotation withdrawn by author",
+      pruned_layer_ids: [annId],
+      pruned_media_sha256: [],
+      pruned_disclosure_ids: [],
+    };
+    const archive2 = await packAuditum({
+      projection: "full",
+      profiles: ["auditum.governance/1"],
+      layers: [enc2, forgettingOnlyAnn],
+      media: [],
+      allowPrunedParents: true,
+    });
+    const sess2 = await api.openBytes(archive2, "annotation-only-pruned.auditum");
+    assert.equal(sess2.valid, true);
+    assert.equal(sess2.assurance, "complete");
+    assert.ok(sess2.absences.some((a) => a.category === "pruned_ancestor"));
+    assert.equal(sess2.emptyMediaFallback, EMPTY_MEDIA_NEUTRAL_FALLBACK);
+    api.setMode("absence");
+    assert.ok(
+      stage.textContent.includes(EMPTY_MEDIA_NEUTRAL_FALLBACK),
+      "Rendered absence mode must display §8 neutral fallback when pruning removes only an annotation",
+    );
+    assert.ok(stage.textContent.includes("Pruned ancestor layer"));
+
+    // 3. Empty media + two governance refusals (no encounter media_absence) -> no neutral fallback, ASCII layer-ID order
+    const enc3: AuditumLayer = {
+      schema: "auditum.layer/1",
+      kind: "encounter",
+      parent_ids: [],
+      created_at: "2026-12-28T12:20:00Z",
+      subject: "Dual governance refusal",
+      media_refs: [],
+    };
+    const g3 = (await computeLayerId(enc3)).id;
+    const refA: AuditumLayer = {
+      schema: "auditum.layer/1",
+      kind: "governance",
+      parent_ids: [g3],
+      created_at: "2026-12-28T12:20:01Z",
+      subtype: "refusal",
+      authority: "host:policy-a",
+      content_included: false,
+      policy_sha256: "e".repeat(64),
+      rules_applied: ["explicit-prior-consent"],
+      absence_kind: "refused",
+      attributed_to: "host:policy-a",
+      reason: "First refusal",
+    };
+    const refB: AuditumLayer = {
+      schema: "auditum.layer/1",
+      kind: "governance",
+      parent_ids: [g3],
+      created_at: "2026-12-28T12:20:02Z",
+      subtype: "refusal",
+      authority: "host:policy-b",
+      content_included: false,
+      policy_sha256: "f".repeat(64),
+      rules_applied: ["explicit-prior-consent"],
+      absence_kind: "refused",
+      attributed_to: "host:policy-b",
+      reason: "Second refusal",
+    };
+    const idA = (await computeLayerId(refA)).id;
+    const idB = (await computeLayerId(refB)).id;
+    const expectedOrder = [idA, idB].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    const archive3 = await packAuditum({
+      projection: "full",
+      profiles: ["auditum.governance/1"],
+      layers: [enc3, refB, refA],
+      media: [],
+    });
+    const sess3 = await api.openBytes(archive3, "dual-refusal.auditum");
+    assert.equal(sess3.valid, true);
+    assert.equal(sess3.emptyMediaFallback, null);
+    const refusalRefs = sess3.absences.filter((a) => a.category === "refusal").map((a) => a.targetRef);
+    assert.deepEqual(refusalRefs, expectedOrder);
+    api.setMode("absence");
+    assert.equal(stage.textContent.includes(EMPTY_MEDIA_NEUTRAL_FALLBACK), false);
+  } finally {
+    if (prevDoc === undefined) delete (globalThis as Record<string, unknown>).document;
+    else (globalThis as Record<string, unknown>).document = prevDoc;
+    if (prevWin === undefined) delete (globalThis as Record<string, unknown>).window;
+    else (globalThis as Record<string, unknown>).window = prevWin;
+    Object.defineProperty(globalThis, "navigator", { value: prevNav, configurable: true });
+  }
 });

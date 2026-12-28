@@ -781,7 +781,11 @@ export async function openAuditumSession(
   const featureMetaByPath = new Map<string, string>();
   const featureMetaBySha = new Map<string, string>();
 
-  for (const [layerId, layer] of layers.entries()) {
+  const sortedLayerEntries = [...layers.entries()].sort(([a], [b]) =>
+    a < b ? -1 : a > b ? 1 : 0,
+  );
+
+  for (const [layerId, layer] of sortedLayerEntries) {
     const actor = layerActor(layer);
 
     if (layer.ext && typeof layer.ext === "object") {
@@ -1193,16 +1197,17 @@ export async function openAuditumSession(
       });
 
   const hasPlayableAudio = tracks.some((t) => t.playableLocal);
-  const hasMediaAbsenceRecord = absences.some(
-    (a) =>
-      a.category === "refusal" ||
-      a.category === "withheld_media" ||
-      a.category === "ephemeral_media" ||
-      a.category === "absent_media" ||
-      a.category === "pruned_ancestor",
+  // Spec §8 Mode 3: with empty `media`, use the encounter's `media_absence` if
+  // present, otherwise show all governance refusals in ASCII layer-ID order.
+  // If neither exists, expose the verbatim neutral fallback unconditionally.
+  const hasEncounterMediaAbsence = Boolean(genesisLayer?.media_absence);
+  const hasGovernanceRefusal = sortedLayerEntries.some(
+    ([, layer]) => layer.kind === "governance" && (layer as GovernanceLayer).subtype === "refusal",
   );
   const emptyMediaFallback =
-    tracks.length === 0 && !hasMediaAbsenceRecord ? EMPTY_MEDIA_NEUTRAL_FALLBACK : null;
+    manifest.media.length === 0 && !hasEncounterMediaAbsence && !hasGovernanceRefusal
+      ? EMPTY_MEDIA_NEUTRAL_FALLBACK
+      : null;
 
   const recommendedMode: PlayerMode = hasPlayableAudio
     ? "audio"
