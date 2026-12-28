@@ -1,0 +1,17 @@
+# Auditum Record (.auditum) container — application/vnd.auditum+zip
+# Specification: auditum/1 (§2.3 Fixed Offset Magic Bytes)
+#
+# Checks ZIP Local File Header at offset 0, GPBF 0 at offset 6, STORED method (0)
+# at offset 8, compressed and uncompressed size 27 at offsets 18 and 22,
+# filename length 8 ("mimetype") at offset 26, zero extra field length at
+# offset 28, and exact ASCII "mimetypeapplication/vnd.auditum+zip" at offset 30.
+0	string		PK\x03\x04
+>6	leshort		0
+>>8	leshort		0
+>>>18	lelong		27
+>>>>22	lelong		27
+>>>>>26	leshort		8
+>>>>>>28	leshort		0
+>>>>>>>30	string		mimetypeapplication/vnd.auditum+zip	Auditum Record archive (auditum/1)
+!:mime	application/vnd.auditum+zip
+!:ext	auditum

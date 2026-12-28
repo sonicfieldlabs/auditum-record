@@ -643,12 +643,26 @@ export async function writeZipArchive(
   return concatUint8Arrays([...localParts, ...cdParts, ...tailParts], offset);
 }
 
-interface RandomAccessSource {
+export interface RandomAccessSource {
   readonly size: number;
   readRange(start: number, end: number): Promise<Uint8Array>;
 }
 
-function createSource(input: Uint8Array | ArrayBuffer | Blob): RandomAccessSource {
+export type ArchiveInput = Uint8Array | ArrayBuffer | Blob | RandomAccessSource;
+
+function isRandomAccessSource(input: ArchiveInput): input is RandomAccessSource {
+  return (
+    !(input instanceof Uint8Array) &&
+    !(input instanceof ArrayBuffer) &&
+    !(input instanceof Blob) &&
+    typeof input === "object" &&
+    input !== null &&
+    typeof input.size === "number" &&
+    typeof input.readRange === "function"
+  );
+}
+
+function createSource(input: ArchiveInput): RandomAccessSource {
   if (input instanceof Blob) {
     return {
       size: input.size,
@@ -657,6 +671,30 @@ function createSource(input: Uint8Array | ArrayBuffer | Blob): RandomAccessSourc
         const clampedEnd = Math.min(input.size, end);
         const buf = await input.slice(clampedStart, clampedEnd).arrayBuffer();
         return new Uint8Array(buf);
+      },
+    };
+  }
+  if (isRandomAccessSource(input)) {
+    if (!Number.isSafeInteger(input.size) || input.size < 0) {
+      throw new AuditumError(AUDITUM_ERRORS.INVALID_ZIP, "Invalid random-access source size");
+    }
+    return {
+      size: input.size,
+      async readRange(start: number, end: number): Promise<Uint8Array> {
+        const clampedStart = Math.max(0, Math.min(input.size, start));
+        const clampedEnd = Math.max(clampedStart, Math.min(input.size, end));
+        const expected = clampedEnd - clampedStart;
+        if (expected === 0) {
+          return new Uint8Array(0);
+        }
+        const chunk = await input.readRange(clampedStart, clampedEnd);
+        if (!(chunk instanceof Uint8Array) || chunk.byteLength !== expected) {
+          throw new AuditumError(
+            AUDITUM_ERRORS.INVALID_ZIP,
+            `Range read returned ${chunk instanceof Uint8Array ? chunk.byteLength : "invalid"} bytes, expected ${expected}`,
+          );
+        }
+        return chunk;
       },
     };
   }
@@ -1049,7 +1087,7 @@ async function index(source: RandomAccessSource, l: ParserLimits, playback = fal
   return { records, entryOrder, cdOffset, cdSize, eocdOffset };
 }
 export async function readZipArchive(
-  input: Uint8Array | ArrayBuffer | Blob,
+  input: ArchiveInput,
   limits?: Partial<ParserLimits>,
 ): Promise<ParsedZipArchive> {
   const source = createSource(input),
@@ -1078,7 +1116,7 @@ export async function readZipArchive(
 }
 /** Bounded header, directory and manifest reads. A slice is not a payload integrity check. */
 export async function locateMediaSlice(
-  archive: Uint8Array | ArrayBuffer | Blob,
+  archive: ArchiveInput,
   mediaSha256: string,
   limits?: Partial<ParserLimits>,
   supportedProfiles?: Iterable<string>,

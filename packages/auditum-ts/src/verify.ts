@@ -9,6 +9,7 @@ import {
 import { AUDITUM_ERRORS as E, AuditumError, type VerificationDiagnostic } from "./errors.ts";
 import { bytesEqual, sha256Hex, verifyCanonicalJcsBytes } from "./jcs.ts";
 import {
+  type ArchiveInput,
   AUDITUM_MIMETYPE,
   checkLogicalLimits,
   defaultCompressionForPath,
@@ -56,7 +57,7 @@ function failed(err: unknown): VerificationResult {
   };
 }
 export async function verifyAuditumBytes(
-  input: Uint8Array | ArrayBuffer,
+  input: ArchiveInput,
   options?: VerifyOptions,
 ): Promise<VerificationResult> {
   try {

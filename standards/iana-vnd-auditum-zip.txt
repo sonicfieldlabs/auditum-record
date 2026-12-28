@@ -1,0 +1,136 @@
+=======================================================================
+DRAFT MEDIA TYPE REGISTRATION TEMPLATE (RFC 6838 / RFC 6839)
+Status: DRAFT — Prepared for future IANA Vendor Tree submission.
+        Not yet submitted to or registered by IANA.
+=======================================================================
+
+Type name: application
+
+Subtype name: vnd.auditum+zip
+
+Required parameters: N/A
+
+Optional parameters: N/A
+
+Encoding considerations: binary
+
+   Auditum Record archives are ZIP / ZIP64 containers (APPNOTE 6.3.10)
+   beginning with an uncompressed (Method 0 / STORED) ASCII entry named
+   "mimetype" containing the exact 27 bytes "application/vnd.auditum+zip",
+   followed by canonical RFC 8785 (JCS) JSON layers, optional STORED
+   media payloads, optional feature artifacts, optional detached
+   signatures and disclosures, an optional AUDITUM.md summary, and a
+   trailing canonical manifest.json entry.
+
+Security considerations:
+
+   Because application/vnd.auditum+zip uses the +zip structured syntax
+   suffix (RFC 6839), all ZIP container security considerations apply,
+   including decompression-ratio exhaustion, overlapping local/central
+   directory entries, path traversal, symlinks, encrypted entries, and
+   excessively large central directories.
+
+   The Auditum Record specification (auditum/1) mitigates these risks
+   through mandatory container and parser constraints:
+   - Only compression methods 0 (STORED) and 8 (DEFLATE) are permitted;
+     encrypted entries, symlinks, non-NFC paths, backslashes, leading
+     slashes, "." and ".." path segments, duplicate entries, archive
+     comments, and undeclared ZIP entries MUST be rejected.
+   - Structural parsers MUST enforce bounded archive size, central
+     directory size, tail-span budget, decompressed entry limits,
+     decompression ratio limits, JSON nesting depth, and entry counts
+     (see SECURITY.md).
+   - Cryptographic verification (optional Ed25519 detached signatures)
+     authenticates layer canonical bytes; media digests and snapshot
+     bindings require explicit signed attestations.
+   - Active content and executable code are not part of the format.
+     Optional AUDITUM.md summaries are static UTF-8 Markdown and MUST
+     be rendered without script execution.
+   - External media resolver URIs (when present in thin projections)
+     MUST NOT be fetched automatically without host policy review and
+     MUST NOT reference loopback, link-local, RFC 1918 private, or
+     local filesystem targets.
+   - Export privacy, audience authorization, and persistent forgetting
+     decisions are host responsibilities; untrusted imported forgetting
+     tombstones MUST NOT be applied automatically to a host store.
+
+Interoperability considerations:
+
+   An Auditum Record archive is a constrained ZIP / ZIP64 container
+   (analogous to EPUB application/epub+zip and ODF containers) whose
+   first entry "mimetype" is STORED with zero extra-field bytes and
+   general-purpose bit flag 0x0000, placing the 35-byte ASCII sequence
+   "mimetypeapplication/vnd.auditum+zip" at fixed byte offset 30.
+
+   Audio is optional: valid archives may carry embedded STORED audio
+   (optionally 64-byte aligned for zero-copy Blob.slice() / HTTP Range
+   playback), external reviewed media references, non-audio feature
+   inscriptions, or explicit absence/refusal declarations.
+
+   All JSON layers, disclosures, signatures, and manifest.json MUST use
+   RFC 8785 JSON Canonicalization Scheme (JCS) UTF-8 bytes without BOM,
+   addressed by lowercase SHA-256 hex digests. Two compliant encoders may
+   produce different DEFLATE bitstreams while preserving identical
+   uncompressed logical entry bytes and layer/manifest digests.
+
+Published specification:
+
+   Auditum Record 1.0 Draft Specification (spec/auditum-1.0-draft.md),
+   JSON Schema Draft 2020-12 definitions (schemas/v1/), and conformance
+   suite (conformance/matrix.json).
+   Note: Final persistent publication URL to be populated prior to IANA
+   submission.
+
+Applications that use this media type:
+
+   Field-recording and bioacoustics pipelines, listening archives,
+   speech and machine-listening research tools, browser/PWA listening
+   players, and archival exchange tools that record bounded listening
+   events with provenance, plural annotations, and privacy projections.
+
+Fragment identifier considerations:
+
+   Not formally defined in auditum/1 draft. Future revisions may define
+   fragment syntax referencing layer content digests (sha256:<hex>) or
+   media temporal apertures; until then, generic +zip fragment handling
+   applies and unrecognized fragments MUST be ignored cleanly.
+
+Additional information:
+
+   Deprecated alias names for this type: N/A
+   Magic number(s):
+      Offset 0:  50 4B 03 04 ("PK\x03\x04", ZIP Local File Header)
+      Offset 6:  00 00 (General Purpose Bit Flag 0x0000, little-endian uint16)
+      Offset 8:  00 00 (Method 0 / STORED, little-endian uint16)
+      Offset 18: 1B 00 00 00 (Compressed size 27, little-endian uint32)
+      Offset 22: 1B 00 00 00 (Uncompressed size 27, little-endian uint32)
+      Offset 26: 08 00 (Filename length 8, little-endian uint16)
+      Offset 28: 00 00 (Extra field length 0, little-endian uint16)
+      Offset 30: 6D 69 6D 65 74 79 70 65 61 70 70 6C 69 63 61 74 69 6F
+                 6E 2F 76 6E 64 2E 61 75 64 69 74 75 6D 2B 7A 69 70
+                 ("mimetypeapplication/vnd.auditum+zip")
+   File extension(s): .auditum
+   Macintosh file type code(s): N/A
+   Object Identifiers (OIDs): N/A
+   Uniform Type Identifier (macOS/iOS): org.auditum.archive
+      (conforms to com.pkware.zip-archive, public.composite-content)
+
+Person & email address to contact for further information:
+
+   Sonic Field Labs (Auditum Record Maintainers)
+   Note: Fill final designated public contact email prior to IANA
+   submission.
+
+Intended usage: COMMON
+
+Restrictions on usage: None
+
+Author:
+
+   Sonic Field Labs (Auditum Record Specification Authors)
+
+Change controller:
+
+   Sonic Field Labs (Auditum Record Maintainers)
+
+Provisional registration? (standards tree only): N/A (Vendor Tree)

@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/vnd.auditum+zip">
+    <comment>Auditum Record archive</comment>
+    <comment xml:lang="es">Archivo Auditum Record</comment>
+    <acronym>Auditum</acronym>
+    <expanded-acronym>Auditum Record</expanded-acronym>
+    <sub-class-of type="application/zip"/>
+    <generic-icon name="package-x-generic"/>
+    <magic priority="80">
+      <match type="string" value="PK\x03\x04" offset="0">
+        <match type="little16" value="0" offset="6">
+          <match type="little16" value="0" offset="8">
+            <match type="little32" value="27" offset="18">
+              <match type="little32" value="27" offset="22">
+                <match type="little16" value="8" offset="26">
+                  <match type="little16" value="0" offset="28">
+                    <match type="string" value="mimetypeapplication/vnd.auditum+zip" offset="30"/>
+                  </match>
+                </match>
+              </match>
+            </match>
+          </match>
+        </match>
+      </match>
+    </magic>
+    <glob pattern="*.auditum"/>
+  </mime-type>
+</mime-info>

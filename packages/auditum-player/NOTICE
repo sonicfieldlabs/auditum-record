@@ -1,0 +1,14 @@
+Auditum Record
+Copyright 2026 Sonic Field Labs
+
+The specification in spec/ and prose documentation in docs/ are available
+under either the Apache License, Version 2.0 or the Creative Commons
+Attribution 4.0 International license, at your option.
+
+SPDX-License-Identifier: Apache-2.0 OR CC-BY-4.0
+Apache License 2.0: see LICENSE
+Creative Commons Attribution 4.0 International:
+https://creativecommons.org/licenses/by/4.0/legalcode
+
+The dual license applies only to the prose described above. Code, JSON
+Schemas and conformance vectors are distributed under Apache-2.0.

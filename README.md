@@ -42,18 +42,20 @@ Tier 1 (`auditum.governance/1`) adds disclosure, release, removal and signature 
 | [Shared validation cases](conformance/validation-cases.json) | Public text, media isolation, URI syntax and canonical signature encoding |
 | [Fixture index](conformance/vectors/vectors-index.json) | Materialized files, sizes and SHA-256 digests |
 | [Python](packages/auditum-py/) | Reference source and CLI, optional `cryptography` for Ed25519 |
-| [TypeScript](packages/auditum-ts/) | Reference source using Web Standards APIs and WebCrypto |
+| [TypeScript](packages/auditum-ts/) | Reference source using Web Standards APIs, `RandomAccessSource` and WebCrypto |
+| [Player](packages/auditum-player/) | Zero-dependency four-mode browser/PWA player and HTTP 206 Range inspector built on `@auditum/core` |
+| [Standards](standards/) | Draft IANA RFC 6838 template, `libmagic` rules, Freedesktop MIME XML and macOS UTI snippet |
 
 ## Status and what does not exist yet
 
-`[draft-spec]` `[source]` `[unit-tested]` apply to the draft and the tested source paths. The [matrix](conformance/matrix.json) separates offline validity, host decisions and runtime qualification. Both suites require the exact inventory of 19 positives, 40 negatives and one companion with byte lengths and digests from the [index](conformance/vectors/vectors-index.json). Each suite evaluates all nine host cases.
+`[draft-spec]` `[source]` `[unit-tested]` apply to the draft, codecs, four-mode player and OS MIME definitions. Local loopback runtime qualification (`[runtime-qualified]` for the exercised loopback scope only) verified `@auditum/player` in headless Google Chrome over HTTP `206 Partial Content` Range requests (zero-copy `Blob.slice()` playback, WebCrypto Ed25519 verification, SVG Merkle DAG rendering, feature inspection and absence modes) and verified `libmagic`, `xmllint` and `plutil` against the conformance fixtures. The [matrix](conformance/matrix.json) separates offline validity, host decisions and runtime qualification. Both codec suites require the exact inventory of 19 positives, 40 negatives and one companion with byte lengths and digests from the [index](conformance/vectors/vectors-index.json). Each suite evaluates all nine host cases.
 
 TypeScript verifies Python-generated fixtures and compares uncompressed entries after repacking. Python verifies independently signed, projected and ZIP64 archives produced by the [TypeScript harness](packages/auditum-ts/test/emit-interop.ts). Both readers check the standalone emitter. See [CONTRIBUTING.md](CONTRIBUTING.md) for verification commands and [the Python guide](packages/auditum-py/README.md) for the host policy inputs.
 
 The following remain planned or unqualified.
 
-- A frozen v1.0.0, published PyPI/npm releases and IANA registration for `application/vnd.auditum+zip`.
-- A four-mode reference player, OS integration, cross-browser and live HTTP Range qualification.
+- A frozen v1.0.0, published PyPI/npm releases and formal IANA, Freedesktop and `file(1)` upstream registration submissions for `application/vnd.auditum+zip`.
+- Cross-browser qualification in Safari and Firefox, mobile PWA install verification and physical archives exceeding 4 GiB.
 - Production archive qualification, operational third-party pipelines and ecosystem-specific adapters.
 - Normative Tier 2 collection/acoulogy and Tier 3 synchronization profiles.
 

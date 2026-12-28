@@ -48,7 +48,13 @@ export {
   verifyMimetypeHeader,
   writeZipArchive,
 } from "./zip.ts";
-export type { ParsedZipArchive, ZipWriteEntry, ZipWriteOptions } from "./zip.ts";
+export type {
+  ArchiveInput,
+  ParsedZipArchive,
+  RandomAccessSource,
+  ZipWriteEntry,
+  ZipWriteOptions,
+} from "./zip.ts";
 
 export { authorizeExport, verifyAuditumBytes, verifyAuditumEntries } from "./verify.ts";
 export type { TombstoneLedger, ExportContext, HostEvidence } from "./graph.ts";

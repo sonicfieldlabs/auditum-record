@@ -1,0 +1,43 @@
+{
+  "name": "@auditum/player",
+  "version": "0.1.0",
+  "description": "Zero-install browser and PWA four-mode player and inspector for Auditum Record (.auditum) archives.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "sideEffects": false,
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/player/index.d.ts",
+      "import": "./dist/player/index.js",
+      "default": "./src/index.ts"
+    }
+  },
+  "files": [
+    "dist",
+    "public",
+    "src",
+    "scripts",
+    "README.md",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "serve": "node scripts/serve.mjs",
+    "test": "node --test test/*.test.ts"
+  },
+  "keywords": [
+    "auditum",
+    "listening",
+    "audio",
+    "player",
+    "pwa",
+    "http-range",
+    "merkle-dag",
+    "provenance"
+  ],
+  "dependencies": {}
+}

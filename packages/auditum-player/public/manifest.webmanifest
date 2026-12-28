@@ -1,0 +1,27 @@
+{
+  "name": "Auditum Record Listening Instrument",
+  "short_name": "Auditum",
+  "description": "Zero-install four-mode browser player and inspector for Auditum Record (.auditum) archives.",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#0c0f0e",
+  "theme_color": "#0c0f0e",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ],
+  "file_handlers": [
+    {
+      "action": "./index.html",
+      "accept": {
+        "application/vnd.auditum+zip": [
+          ".auditum"
+        ]
+      }
+    }
+  ]
+}
