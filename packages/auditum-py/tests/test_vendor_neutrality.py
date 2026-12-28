@@ -21,3 +21,11 @@ def test_zero_vendor_lock_in_tokens_in_src_and_schemas() -> None:
                 if token in text:
                     hits.append(f"{path}: found forbidden token {token!r}")
     assert not hits, "Vendor lock-in tokens detected:\n" + "\n".join(hits)
+
+
+def test_package_license_and_notice_match_root() -> None:
+    root_license = (REPO_ROOT / "LICENSE").read_bytes()
+    root_notice = (REPO_ROOT / "NOTICE").read_bytes()
+    for pkg_dir in (REPO_ROOT / "packages" / "auditum-py", REPO_ROOT / "packages" / "auditum-ts"):
+        assert (pkg_dir / "LICENSE").read_bytes() == root_license
+        assert (pkg_dir / "NOTICE").read_bytes() == root_notice
