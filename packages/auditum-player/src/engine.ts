@@ -53,6 +53,9 @@ import {
 
 export type PlayerMode = "audio" | "trajectory" | "inscription" | "absence";
 
+export const EMPTY_MEDIA_NEUTRAL_FALLBACK =
+  "No media attached — metadata and timeline available.";
+
 export interface ApertureCue {
   readonly id: string;
   readonly layerId: Sha256Ref;
@@ -62,12 +65,27 @@ export interface ApertureCue {
   readonly tStartMs: number | null;
   readonly tEndMs: number | null;
   readonly label: string;
-  readonly basis: ClaimBasis | "annotation" | "dispute" | "governance" | "encounter" | "derivation" | "refused";
+  readonly basis:
+    | ClaimBasis
+    | "annotation"
+    | "dispute"
+    | "governance"
+    | "encounter"
+    | "derivation"
+    | "refused";
   readonly confidence: number | null;
   readonly mediaId: string | null;
   readonly detail: string;
   readonly tier: string | null;
   readonly createdAt: string;
+}
+
+export interface MediaReleaseDeclaration {
+  readonly audience: string;
+  readonly authorizedBy: string;
+  readonly basis: string;
+  readonly revoked: boolean;
+  readonly expiresAt: string | null;
 }
 
 export interface MediaTrackModel {
@@ -88,7 +106,8 @@ export interface MediaTrackModel {
   readonly resolvers: readonly string[];
   readonly playableLocal: boolean;
   readonly playableRemote: boolean;
-  readonly releaseSummary: "none" | "released" | "revoked" | "local_only";
+  readonly releaseDeclarations: readonly MediaReleaseDeclaration[];
+  readonly releaseDeclarationSummary: string;
 }
 
 export interface DagNodeModel {
@@ -186,6 +205,7 @@ export interface PlayerSession {
   readonly createdAt: string | null;
   readonly recommendedMode: PlayerMode;
   readonly durationMs: number;
+  readonly emptyMediaFallback: string | null;
   readonly tracks: readonly MediaTrackModel[];
   readonly apertures: readonly ApertureCue[];
   readonly dagNodes: readonly DagNodeModel[];
@@ -222,10 +242,11 @@ function shortRef(ref: string): string {
   return hex.slice(0, 12);
 }
 
-function formatActor(actor: Actor | undefined, fallbackName = "unspecified", fallbackType = "system"): {
-  name: string;
-  type: string;
-} {
+function formatActor(
+  actor: Actor | undefined,
+  fallbackName = "unspecified",
+  fallbackType = "system",
+): { name: string; type: string } {
   if (!actor) {
     return { name: fallbackName, type: fallbackType };
   }
@@ -240,7 +261,11 @@ function layerActor(layer: AuditumLayer): { name: string; type: string } {
     case "annotation":
       return formatActor((layer as AnnotationLayer).actor);
     case "derivation":
-      return formatActor((layer as DerivationLayer).actor, (layer as DerivationLayer).software?.name ?? "derivation", "model");
+      return formatActor(
+        (layer as DerivationLayer).actor,
+        (layer as DerivationLayer).software?.name ?? "derivation",
+        "model",
+      );
     case "dispute":
       return formatActor((layer as DisputeLayer).actor);
     case "governance":
@@ -306,7 +331,7 @@ function describeLayer(layer: AuditumLayer): string {
       if (gov.media_releases?.length) {
         const rev = gov.media_releases.filter((r) => r.revoked).length;
         const grants = gov.media_releases.length - rev;
-        return `Media release (${grants} grant${grants === 1 ? "" : "s"}, ${rev} revocation${rev === 1 ? "" : "s"})`;
+        return `Media release declarations (${grants} grant${grants === 1 ? "" : "s"}, ${rev} revocation${rev === 1 ? "" : "s"})`;
       }
       if (gov.snapshot_sha256) {
         return `Snapshot attestation (${shortRef(gov.snapshot_sha256)})`;
@@ -327,6 +352,43 @@ function describeLayer(layer: AuditumLayer): string {
     default:
       return `${layer.kind} extension layer`;
   }
+}
+
+function summarizeReleaseDeclarations(
+  declarations: readonly MediaReleaseDeclaration[],
+  projection: Projection,
+): string {
+  if (declarations.length === 0) {
+    return projection === "full"
+      ? "No embedded release declarations (full local projection; host authorization required for sharing)"
+      : "No embedded release declarations (host authorization required)";
+  }
+  const byAudience = new Map<string, { grants: number; revocations: number; expiring: boolean }>();
+  for (const d of declarations) {
+    const cur = byAudience.get(d.audience) ?? { grants: 0, revocations: 0, expiring: false };
+    if (d.revoked) {
+      cur.revocations += 1;
+    } else {
+      cur.grants += 1;
+      if (d.expiresAt) {
+        cur.expiring = true;
+      }
+    }
+    byAudience.set(d.audience, cur);
+  }
+  const parts = [...byAudience.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([aud, info]) => {
+      const tags: string[] = [];
+      if (info.grants > 0) {
+        tags.push(info.expiring ? `${info.grants} expiring grant` : `${info.grants} grant`);
+      }
+      if (info.revocations > 0) {
+        tags.push(`${info.revocations} revocation`);
+      }
+      return `${aud} [${tags.join(", ")}]`;
+    });
+  return `Declared (unassessed without host policy): ${parts.join("; ")}`;
 }
 
 function extractNumericPreview(value: unknown, limit = 64): number[] {
@@ -577,6 +639,7 @@ function buildErrorSession(
     createdAt: null,
     recommendedMode: "absence",
     durationMs: 0,
+    emptyMediaFallback: null,
     tracks: [],
     apertures: [],
     dagNodes: [],
@@ -674,6 +737,7 @@ export async function openAuditumSession(
 
   const manifest = verification.manifest;
   const layers = verification.layers;
+  const playbackVerified = verification.assurance === "complete";
   const disclosureMap = verification.disclosures ?? new Map<Sha256Ref, AuditumDisclosure>();
   const disclosures: DisclosureCardModel[] = [...disclosureMap.entries()].map(([id, disc]) => ({
     id,
@@ -689,7 +753,7 @@ export async function openAuditumSession(
   const disputes: DisputeModel[] = [];
   const extensions: Array<{ layerId: Sha256Ref; namespace: string; payload: unknown }> = [];
   const basisCounts: Record<string, number> = {};
-  const releaseByMedia = new Map<string, { grants: number; revocations: number }>();
+  const releasesByMedia = new Map<string, MediaReleaseDeclaration[]>();
 
   function countBasis(basis: string): void {
     basisCounts[basis] = (basisCounts[basis] ?? 0) + 1;
@@ -707,19 +771,6 @@ export async function openAuditumSession(
       title: "Prose suppression active",
       detail:
         "A governance rule suppresses free-text prose in AUDITUM.md summaries for this archive.",
-      authority: null,
-      timestamp: createdAt,
-      targetRef: manifest.genesis_id,
-      basis: "not_retained",
-    });
-  }
-
-  if (manifest.projection !== "full" && disclosures.length === 0) {
-    absences.push({
-      category: "stripped_disclosure",
-      title: `Non-local projection (${manifest.projection})`,
-      detail:
-        "Merkle-isolated disclosures are absent from this projection while public ancestor digests remain intact.",
       authority: null,
       timestamp: createdAt,
       targetRef: manifest.genesis_id,
@@ -763,12 +814,12 @@ export async function openAuditumSession(
         layerKind: "encounter",
         actorName: actor.name,
         actorType: actor.type,
-        tStartMs: 0,
+        tStartMs: null,
         tEndMs: null,
         label: enc.subject,
         basis: enc.media_absence?.absence_kind === "refused" ? "refused" : "encounter",
         confidence: null,
-        mediaId: enc.media_refs?.[0] ?? null,
+        mediaId: null,
         detail: describeLayer(layer),
         tier: null,
         createdAt: enc.created_at,
@@ -895,13 +946,15 @@ export async function openAuditumSession(
     } else if (layer.kind === "governance") {
       const gov = layer as GovernanceLayer;
       for (const rel of gov.media_releases ?? []) {
-        const entry = releaseByMedia.get(rel.media_sha256) ?? { grants: 0, revocations: 0 };
-        if (rel.revoked) {
-          entry.revocations += 1;
-        } else {
-          entry.grants += 1;
-        }
-        releaseByMedia.set(rel.media_sha256, entry);
+        const list = releasesByMedia.get(rel.media_sha256) ?? [];
+        list.push({
+          audience: rel.audience,
+          authorizedBy: rel.authorized_by,
+          basis: rel.basis,
+          revoked: Boolean(rel.revoked),
+          expiresAt: rel.expires_at ?? null,
+        });
+        releasesByMedia.set(rel.media_sha256, list);
       }
       if (gov.subtype === "refusal") {
         countBasis("refused");
@@ -915,16 +968,43 @@ export async function openAuditumSession(
           basis: gov.absence_kind ?? "refused",
         });
       }
-      if (gov.content_included === false) {
-        absences.push({
-          category: "withheld_media",
-          title: `Content not included (${gov.subtype})`,
-          detail: gov.reason ?? gov.note ?? "Governance record attests that source content was omitted (content_included: false).",
-          authority: gov.authority,
-          timestamp: gov.created_at,
-          targetRef: layerId,
-          basis: "not_retained",
-        });
+      if (gov.subtype === "projection_receipt") {
+        const strippedDisclosures = gov.stripped_disclosure_ids ?? [];
+        const strippedMedia = gov.stripped_media_sha256 ?? [];
+        const strippedFeatures = gov.stripped_feature_sha256 ?? [];
+        if (strippedDisclosures.length > 0) {
+          absences.push({
+            category: "stripped_disclosure",
+            title: `Projection stripped ${strippedDisclosures.length} disclosure${strippedDisclosures.length === 1 ? "" : "s"}`,
+            detail: `Projection receipt (${gov.target_projection ?? manifest.projection}) records stripped disclosure digest(s): ${strippedDisclosures.map(shortRef).join(", ")}.`,
+            authority: gov.authority,
+            timestamp: gov.created_at,
+            targetRef: layerId,
+            basis: "not_retained",
+          });
+        }
+        if (strippedMedia.length > 0) {
+          absences.push({
+            category: "withheld_media",
+            title: `Projection stripped ${strippedMedia.length} media payload${strippedMedia.length === 1 ? "" : "s"}`,
+            detail: `Projection receipt records omitted media digest(s): ${strippedMedia.map(shortRef).join(", ")}.`,
+            authority: gov.authority,
+            timestamp: gov.created_at,
+            targetRef: layerId,
+            basis: "not_retained",
+          });
+        }
+        if (strippedFeatures.length > 0) {
+          absences.push({
+            category: "stripped_disclosure",
+            title: `Projection stripped ${strippedFeatures.length} feature artifact${strippedFeatures.length === 1 ? "" : "s"}`,
+            detail: `Projection receipt records omitted feature digest(s): ${strippedFeatures.map(shortRef).join(", ")}.`,
+            authority: gov.authority,
+            timestamp: gov.created_at,
+            targetRef: layerId,
+            basis: "not_retained",
+          });
+        }
       }
       for (const w of [...(gov.withheld ?? []), ...(gov.absences ?? [])]) {
         absences.push({
@@ -1013,15 +1093,11 @@ export async function openAuditumSession(
           }
         : null;
 
-    const relInfo = m.sha256 ? releaseByMedia.get(m.sha256) : undefined;
-    const releaseSummary: MediaTrackModel["releaseSummary"] =
-      manifest.projection === "full" && !relInfo
-        ? "local_only"
-        : !relInfo
-          ? "none"
-          : relInfo.revocations > 0 && relInfo.revocations >= relInfo.grants
-            ? "revoked"
-            : "released";
+    const releaseDeclarations = m.sha256 ? (releasesByMedia.get(m.sha256) ?? []) : [];
+    const releaseDeclarationSummary = summarizeReleaseDeclarations(
+      releaseDeclarations,
+      manifest.projection,
+    );
 
     const absenceKind = m.status === "embedded" || m.status === "external" ? null : m.absence_kind;
     const attributedTo = m.status === "embedded" || m.status === "external" ? null : m.attributed_to;
@@ -1046,8 +1122,9 @@ export async function openAuditumSession(
     }
 
     const resolvers = m.status === "external" ? [...m.resolvers] : [];
-    const playableLocal = m.status === "embedded" && slice !== null;
-    const playableRemote = m.status === "embedded" && slice !== null && maybeRange !== null;
+    const playableLocal = playbackVerified && m.status === "embedded" && slice !== null;
+    const playableRemote =
+      playbackVerified && m.status === "embedded" && slice !== null && maybeRange !== null;
 
     return {
       id: m.id,
@@ -1067,7 +1144,8 @@ export async function openAuditumSession(
       resolvers,
       playableLocal,
       playableRemote,
-      releaseSummary,
+      releaseDeclarations,
+      releaseDeclarationSummary,
     };
   });
 
@@ -1115,6 +1193,9 @@ export async function openAuditumSession(
       });
 
   const hasPlayableAudio = tracks.some((t) => t.playableLocal);
+  const emptyMediaFallback =
+    tracks.length === 0 && absences.length === 0 ? EMPTY_MEDIA_NEUTRAL_FALLBACK : null;
+
   const recommendedMode: PlayerMode = hasPlayableAudio
     ? "audio"
     : mediaAbsenceKind === "non_audio" || features.length > 0
@@ -1149,6 +1230,7 @@ export async function openAuditumSession(
     createdAt,
     recommendedMode,
     durationMs: maxDurationMs,
+    emptyMediaFallback,
     tracks,
     apertures,
     dagNodes,
@@ -1185,17 +1267,19 @@ export async function openRemoteAuditumSession(
 
 /**
  * Produce a browser-ready audio Blob for an embedded STORED media track.
+ * Requires complete verification (`valid && assurance === "complete"`): skipped
+ * or incomplete signature verification never yields playable media.
  * Uses zero-copy `Blob.slice()` when opened from a local File/Blob, verified
- * HTTP Range reads when opened from a Range source, or verified entry bytes.
+ * HTTP Range reads when opened from a Range source, or copied verified entry bytes.
  */
 export async function getPlayableMediaBlob(
   session: PlayerSession,
   mediaId: string,
 ): Promise<Blob> {
-  if (!session.valid) {
+  if (!session.valid || session.assurance !== "complete") {
     throw new AuditumError(
-      AUDITUM_ERRORS.INVALID_MANIFEST,
-      "Cannot play media from an unverified or invalid archive",
+      AUDITUM_ERRORS.INVALID_SIGNATURE,
+      `Cannot play media unless archive verification is complete (valid=${session.valid}, assurance=${session.assurance})`,
     );
   }
   const track = session.tracks.find((t) => t.id === mediaId);
@@ -1227,10 +1311,29 @@ export async function getPlayableMediaBlob(
 }
 
 /**
- * Return observation/annotation cues active at a given playback timestamp (ms).
+ * Return cues scoped to a specific media track (plus archive-wide cues where `mediaId === null`).
  */
-export function getActiveCuesAtTime(session: PlayerSession, currentTimeMs: number): ApertureCue[] {
-  return session.apertures.filter((cue) => {
+export function getCuesForTrack(
+  session: PlayerSession,
+  mediaId: string | null,
+): ApertureCue[] {
+  if (mediaId === null) {
+    return [...session.apertures];
+  }
+  return session.apertures.filter((cue) => cue.mediaId === null || cue.mediaId === mediaId);
+}
+
+/**
+ * Return observation/annotation cues active at a given playback timestamp (ms),
+ * optionally scoped to a specific media track ID.
+ */
+export function getActiveCuesAtTime(
+  session: PlayerSession,
+  currentTimeMs: number,
+  mediaId?: string | null,
+): ApertureCue[] {
+  const pool = mediaId !== undefined ? getCuesForTrack(session, mediaId) : session.apertures;
+  return pool.filter((cue) => {
     if (cue.tStartMs === null) {
       return false;
     }

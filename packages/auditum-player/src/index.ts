@@ -10,7 +10,9 @@ export type {
 } from "./range-reader.ts";
 
 export {
+  EMPTY_MEDIA_NEUTRAL_FALLBACK,
   getActiveCuesAtTime,
+  getCuesForTrack,
   getPlayableMediaBlob,
   openAuditumSession,
   openRemoteAuditumSession,
@@ -22,6 +24,7 @@ export type {
   DisclosureCardModel,
   DisputeModel,
   FeatureArtifactModel,
+  MediaReleaseDeclaration,
   MediaTrackModel,
   OpenSessionOptions,
   PlayerMode,

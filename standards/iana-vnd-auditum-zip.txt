@@ -123,7 +123,7 @@ Person & email address to contact for further information:
 
 Intended usage: COMMON
 
-Restrictions on usage: None
+Restrictions on usage: N/A
 
 Author:
 

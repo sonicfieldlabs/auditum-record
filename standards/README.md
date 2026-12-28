@@ -4,7 +4,7 @@ This directory collects ready-to-validate registration and operating-system inte
 
 ## Current status
 
-All files in this directory are **`[draft-spec]`** and **`[unit-tested]`** locally against the conformance fixtures. None of them has been submitted to IANA, the `file(1)` upstream repository, Freedesktop `shared-mime-info`, or Apple's system registry yet.
+All files in this directory are **`[draft-spec]`** artifacts. `libmagic/auditum.magic` is locally verified with `file(1)` against the conformance fixtures; the Freedesktop XML and macOS plist snippets are syntax-validated (`xmllint`, `plutil`) and have not yet been installed into desktop OS registries. None of them has been submitted to IANA, the `file(1)` upstream repository, Freedesktop `shared-mime-info`, or Apple's system registry yet.
 
 | Artifact | Purpose | Local validation |
 |---|---|---|

@@ -10,8 +10,8 @@
   },
   "exports": {
     ".": {
-      "types": "./dist/player/index.d.ts",
-      "import": "./dist/player/index.js",
+      "types": "./dist/auditum-player/src/index.d.ts",
+      "import": "./dist/auditum-player/src/index.js",
       "default": "./src/index.ts"
     }
   },

@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 /**
  * Build @auditum/player browser/PWA bundle using tsc with zero external bundlers.
+ * Populates dist/web/sw.js with the complete compiled JS module shell list so
+ * offline PWA launches work without network access.
  */
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -35,6 +37,23 @@ function findTsc() {
   );
 }
 
+function collectJsAssets(rootDir, baseRel) {
+  const out = [];
+  if (!fs.existsSync(rootDir)) {
+    return out;
+  }
+  for (const entry of fs.readdirSync(rootDir, { withFileTypes: true })) {
+    const full = path.join(rootDir, entry.name);
+    const rel = `${baseRel}/${entry.name}`;
+    if (entry.isDirectory()) {
+      out.push(...collectJsAssets(full, rel));
+    } else if (entry.isFile() && entry.name.endsWith(".js")) {
+      out.push(rel);
+    }
+  }
+  return out.sort();
+}
+
 const tscBin = findTsc();
 fs.rmSync(distDir, { recursive: true, force: true });
 execFileSync(tscBin, ["-p", path.join(pkgDir, "tsconfig.json")], { stdio: "inherit" });
@@ -49,5 +68,23 @@ fs.cpSync(path.join(distDir, "auditum-ts"), path.join(webDir, "dist/auditum-ts")
 fs.cpSync(path.join(distDir, "auditum-player"), path.join(webDir, "dist/auditum-player"), {
   recursive: true,
 });
-// Keep top-level dist/web self-contained for static hosting and PWA deployment.
-console.log(`Built @auditum/player PWA bundle in ${webDir}`);
+
+// Populate dist/web/sw.js with all compiled executable JS modules for full offline PWA boot.
+const shellAssets = [
+  "./",
+  "./index.html",
+  "./styles.css",
+  "./manifest.webmanifest",
+  "./icon.svg",
+  ...collectJsAssets(path.join(webDir, "dist/auditum-ts/src"), "./dist/auditum-ts/src"),
+  ...collectJsAssets(path.join(webDir, "dist/auditum-player/src"), "./dist/auditum-player/src"),
+];
+const swPath = path.join(webDir, "sw.js");
+const swSource = fs.readFileSync(swPath, "utf8");
+const replacedSw = swSource.replace(
+  /const SHELL_ASSETS = \[[\s\S]*?\];/,
+  `const SHELL_ASSETS = ${JSON.stringify(shellAssets, null, 2)};`,
+);
+fs.writeFileSync(swPath, replacedSw);
+
+console.log(`Built @auditum/player PWA bundle in ${webDir} (${shellAssets.length} offline shell assets)`);

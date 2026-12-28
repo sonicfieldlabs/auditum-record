@@ -16,8 +16,10 @@ import {
 } from "../../auditum-ts/src/index.ts";
 import {
   createHttpRangeSource,
+  EMPTY_MEDIA_NEUTRAL_FALLBACK,
   fetchVerifiedMediaSlice,
   getActiveCuesAtTime,
+  getCuesForTrack,
   getPlayableMediaBlob,
   openAuditumSession,
   openRemoteAuditumSession,
@@ -347,4 +349,248 @@ test("vendor-neutrality, license parity, and OS standards validation", () => {
     },
   ).trim();
   assert.equal(mimeOut, "application/vnd.auditum+zip");
+
+  const ianaText = fs.readFileSync(path.join(STANDARDS_DIR, "iana-vnd-auditum-zip.txt"), "utf8");
+  assert.ok(ianaText.includes("Restrictions on usage: N/A"));
+});
+
+test("Phase 3 audit regressions: skipped signatures, ETag mismatch, honest absence, release declarations, coalesced Range, and server hardening", async () => {
+  // P3-1: Skipped signature verification MUST NOT allow playback of neg-06
+  const neg06Skipped = await openAuditumSession(readVector("neg-06-invalid-ed25519-signature.auditum"), {
+    verifySignatures: false,
+  });
+  assert.equal(neg06Skipped.assurance, "skipped");
+  assert.equal(neg06Skipped.tracks.every((t) => !t.playableLocal), true);
+  await assert.rejects(() => getPlayableMediaBlob(neg06Skipped, "m0"), AuditumError);
+
+  // P3-3: Honest absence duration & attribution across pos-03, pos-04, pos-12, pos-19
+  const pos03 = await openAuditumSession(readVector("pos-03-whisper-asr-redacted-speech.auditum"));
+  assert.equal(pos03.durationMs, 3890);
+  assert.ok(pos03.apertures.some((c) => c.tStartMs === 320 && c.tEndMs === 3890));
+
+  const pos04 = await openAuditumSession(readVector("pos-04-decision-only-refusal.auditum"));
+  assert.equal(pos04.durationMs, 0);
+
+  const pos12 = await openAuditumSession(readVector("pos-12-markdown-suppressed.auditum"));
+  assert.equal(pos12.proseSuppressed, true);
+  assert.equal(pos12.absences.some((a) => a.category === "withheld_media"), false);
+
+  const pos19 = await openAuditumSession(readVector("pos-19-markdown-escaped.auditum"));
+  assert.equal(pos19.durationMs, 0);
+  assert.equal(pos19.absences.length, 0);
+  assert.equal(pos19.emptyMediaFallback, EMPTY_MEDIA_NEUTRAL_FALLBACK);
+
+  // P3-4: Release declarations stay unassessed without claiming host authorization
+  const pos14 = await openAuditumSession(readVector("pos-14-concurrent-revocation.auditum"));
+  assert.ok(pos14.tracks[0]?.releaseDeclarations.some((d) => d.audience === "research" && d.revoked));
+  assert.ok(pos14.tracks[0]?.releaseDeclarationSummary.includes("unassessed without host policy"));
+
+  // P3-9: Per-track cue filtering in multi-track archive
+  const wavA = new Uint8Array(64);
+  wavA.set(new TextEncoder().encode("RIFF\x38\x00\x00\x00WAVEfmt "), 0);
+  const wavB = new Uint8Array(64);
+  wavB.set(new TextEncoder().encode("RIFF\x38\x00\x00\x00WAVEdata"), 0);
+  const shaA = await sha256Hex(wavA);
+  const shaB = await sha256Hex(wavB);
+  const encLayer: AuditumLayer = {
+    schema: "auditum.layer/1",
+    kind: "encounter",
+    parent_ids: [],
+    created_at: "2026-12-28T12:00:00Z",
+    subject: "Two-track fixture",
+    media_refs: ["m0", "m1"],
+  };
+  const encBytes = await packAuditum({
+    projection: "full",
+    layers: [encLayer],
+    media: [
+      { id: "m0", status: "embedded", sha256: shaA, bytes: wavA.byteLength, mime: "audio/wav", path: `media/sha256/${shaA}.wav`, duration_ms: 2000 },
+      { id: "m1", status: "embedded", sha256: shaB, bytes: wavB.byteLength, mime: "audio/wav", path: `media/sha256/${shaB}.wav`, duration_ms: 2000 },
+    ],
+    mediaFiles: { [`media/sha256/${shaA}.wav`]: wavA, [`media/sha256/${shaB}.wav`]: wavB },
+  });
+  const baseSess = await openAuditumSession(encBytes);
+  const gId = baseSess.genesisId!;
+  const twoTrackArchive = await packAuditum({
+    projection: "full",
+    layers: [
+      encLayer,
+      {
+        schema: "auditum.layer/1",
+        kind: "observation",
+        parent_ids: [gId],
+        created_at: "2026-12-28T12:00:01Z",
+        listener: { type: "human", id: "l1", label: "Listener A" },
+        time_basis: "media_offset_ms",
+        media_ref: "m0",
+        tiers: [{ name: "events", events: [{ label: "Cue M0", start_ms: 100, end_ms: 500, basis: "observed" }] }],
+      },
+      {
+        schema: "auditum.layer/1",
+        kind: "observation",
+        parent_ids: [gId],
+        created_at: "2026-12-28T12:00:02Z",
+        listener: { type: "human", id: "l2", label: "Listener B" },
+        time_basis: "media_offset_ms",
+        media_ref: "m1",
+        tiers: [{ name: "events", events: [{ label: "Cue M1", start_ms: 100, end_ms: 500, basis: "observed" }] }],
+      },
+    ],
+    media: [
+      { id: "m0", status: "embedded", sha256: shaA, bytes: wavA.byteLength, mime: "audio/wav", path: `media/sha256/${shaA}.wav`, duration_ms: 2000 },
+      { id: "m1", status: "embedded", sha256: shaB, bytes: wavB.byteLength, mime: "audio/wav", path: `media/sha256/${shaB}.wav`, duration_ms: 2000 },
+    ],
+    mediaFiles: { [`media/sha256/${shaA}.wav`]: wavA, [`media/sha256/${shaB}.wav`]: wavB },
+  });
+  const twoTrack = await openAuditumSession(twoTrackArchive);
+  const m0Active = getActiveCuesAtTime(twoTrack, 250, "m0");
+  assert.deepEqual(m0Active.map((c) => c.label), ["Cue M0"]);
+  assert.equal(getCuesForTrack(twoTrack, "m1").some((c) => c.label === "Cue M0"), false);
+
+  // P3-2: Strong ETag change mid-session fails closed
+  const pos02 = readVector("pos-02-bioacoustics-audiomoth-birdnet-redacted.auditum");
+  let callNum = 0;
+  const mutatingEtagServer = http.createServer((req, res) => {
+    callNum += 1;
+    const range = req.headers.range;
+    const parsed = parseHttpRangeHeader(range, pos02.byteLength);
+    if (!parsed || "invalid" in parsed) {
+      res.writeHead(416);
+      res.end();
+      return;
+    }
+    const chunk = pos02.subarray(parsed.start, parsed.end + 1);
+    res.writeHead(206, {
+      "Content-Type": "application/vnd.auditum+zip",
+      "Content-Range": `bytes ${parsed.start}-${parsed.end}/${pos02.byteLength}`,
+      "Content-Length": String(chunk.byteLength),
+      ETag: callNum === 1 ? '"etag-version-1"' : '"etag-version-2"',
+    });
+    res.end(chunk);
+  });
+  await new Promise<void>((r) => mutatingEtagServer.listen(0, "127.0.0.1", () => r()));
+  const eAddr = mutatingEtagServer.address();
+  assert.ok(eAddr && typeof eAddr === "object");
+  try {
+    const src = await createHttpRangeSource(`http://127.0.0.1:${eAddr.port}/pos02.auditum`);
+    await assert.rejects(
+      () => src.readRange(4500, pos02.byteLength),
+      (err: unknown) => err instanceof AuditumError && err.code === AUDITUM_ERRORS.INVALID_ZIP,
+    );
+  } finally {
+    mutatingEtagServer.close();
+  }
+
+  // P3-7: HTTP 200 fallback larger than maxCachedBytes succeeds (dedicated fullBody)
+  const fullServer = http.createServer((_req, res) => {
+    res.writeHead(200, {
+      "Content-Type": "application/vnd.auditum+zip",
+      "Content-Length": String(pos02.byteLength),
+    });
+    res.end(pos02);
+  });
+  await new Promise<void>((r) => fullServer.listen(0, "127.0.0.1", () => r()));
+  const fAddr = fullServer.address();
+  assert.ok(fAddr && typeof fAddr === "object");
+  try {
+    const sess = await openRemoteAuditumSession(`http://127.0.0.1:${fAddr.port}/pos02.auditum`, {
+      maxCachedBytes: 1024,
+    });
+    assert.equal(sess.valid, true);
+  } finally {
+    fullServer.close();
+  }
+
+  // P3-8: Coalesced window reads on large multi-entry archives pos-16 and pos-17 (<= 10 requests!)
+  //       + P3-10 server edge cases (bad % encoding, symlink escape, 0-byte Range, huge end Range)
+  const tmpDir = fs.mkdtempSync("/tmp/auditum-p3-serve-");
+  const outsideFile = path.join("/tmp", `auditum-outside-${Date.now()}.txt`);
+  fs.writeFileSync(outsideFile, "secret");
+  fs.symlinkSync(outsideFile, path.join(tmpDir, "escape.txt"));
+  fs.writeFileSync(path.join(tmpDir, "empty.auditum"), new Uint8Array(0));
+
+  const serveInst = createPlayerServer({ staticDir: tmpDir, vectorsRoot: VECTORS_DIR });
+  await new Promise<void>((r) => serveInst.listen(0, "127.0.0.1", () => r()));
+  const sAddr = serveInst.address();
+  assert.ok(sAddr && typeof sAddr === "object");
+  const sBase = `http://127.0.0.1:${sAddr.port}`;
+  try {
+    const p16 = await openRemoteAuditumSession(`${sBase}/vectors/pos-16-tail-boundary.auditum`);
+    assert.equal(p16.valid, true);
+    assert.ok(
+      (p16.transport.rangeStats?.requestsIssued ?? 999) <= 10,
+      `pos-16 should coalesce into <=10 requests, got ${p16.transport.rangeStats?.requestsIssued}`,
+    );
+
+    const p17 = await openRemoteAuditumSession(`${sBase}/vectors/pos-17-zip64-large-directory.auditum`);
+    assert.equal(p17.valid, true);
+    assert.ok(
+      (p17.transport.rangeStats?.requestsIssued ?? 999) <= 10,
+      `pos-17 should coalesce into <=10 requests, got ${p17.transport.rangeStats?.requestsIssued}`,
+    );
+
+    // Server emits strong ETag & honors If-Range mismatch (returns 200)
+    const etagResp = await fetch(`${sBase}/vectors/pos-02-bioacoustics-audiomoth-birdnet-redacted.auditum`, {
+      headers: { Range: "bytes=0-15", "If-Range": '"wrong-etag"' },
+    });
+    assert.equal(etagResp.status, 200);
+    assert.ok(etagResp.headers.get("etag")?.startsWith('"'));
+
+    // Malformed percent-encoding -> 400; symlink escape -> 404; 0-byte Range -> 416; huge end -> 416
+    assert.equal((await fetch(`${sBase}/%ZZ`)).status, 400);
+    assert.equal((await fetch(`${sBase}/escape.txt`)).status, 404);
+    assert.equal((await fetch(`${sBase}/empty.auditum`, { headers: { Range: "bytes=-5" } })).status, 416);
+    assert.deepEqual(parseHttpRangeHeader("bytes=0-999999999999999999999999", 100), { invalid: true });
+    assert.deepEqual(parseHttpRangeHeader("bytes=-5", 0), { invalid: true });
+  } finally {
+    serveInst.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(outsideFile, { force: true });
+  }
+
+  // P3-8: Probe rejects out-of-bounds Content-Range, mismatched 206 Content-Length, malformed 200 Content-Length
+  const badProbeServer = http.createServer((req, res) => {
+    if (req.url === "/overshoot") {
+      const body = new Uint8Array(5000);
+      res.writeHead(206, {
+        "Content-Range": `bytes 0-4999/${body.byteLength}`,
+        "Content-Length": String(body.byteLength),
+      });
+      res.end(body);
+    } else if (req.url === "/bad-cl-206") {
+      res.writeHead(206, {
+        "Content-Range": "bytes 0-63/1000",
+        "Content-Length": "12",
+      });
+      res.end(new Uint8Array(64));
+    } else {
+      res.writeHead(200, { "Content-Length": "not-a-number" });
+      res.end("abc");
+    }
+  });
+  await new Promise<void>((r) => badProbeServer.listen(0, "127.0.0.1", () => r()));
+  const bpAddr = badProbeServer.address();
+  assert.ok(bpAddr && typeof bpAddr === "object");
+  try {
+    await assert.rejects(() => createHttpRangeSource(`http://127.0.0.1:${bpAddr.port}/overshoot`), AuditumError);
+    await assert.rejects(() => createHttpRangeSource(`http://127.0.0.1:${bpAddr.port}/bad-cl-206`), AuditumError);
+    await assert.rejects(
+      () =>
+        createHttpRangeSource("https://archive.example.org/bad-cl.auditum", {
+          fetchImpl: async () =>
+            new Response(new Uint8Array(64), {
+              status: 200,
+              headers: { "Content-Length": "not-a-number" },
+            }),
+        }),
+      AuditumError,
+    );
+  } finally {
+    badProbeServer.close();
+  }
+
+  // P3-5: Service worker cache cleanup only touches auditum-player-shell-* prefix
+  const swText = fs.readFileSync(path.join(REPO_ROOT, "packages/auditum-player/public/sw.js"), "utf8");
+  assert.ok(swText.includes('const CACHE_PREFIX = "auditum-player-shell-";'));
+  assert.ok(swText.includes("k.startsWith(CACHE_PREFIX)"));
 });

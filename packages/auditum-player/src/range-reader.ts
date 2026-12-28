@@ -1,9 +1,10 @@
 /**
  * Bounded HTTP Range random-access reader for remote `.auditum` archives.
  *
- * Uses RFC 9110 Range requests (`206 Partial Content` + `Content-Range`) with
- * fixed-head and tail prefetch caching so manifest/layer inspection and STORED
- * media slicing avoid downloading entire archives when supported by the server.
+ * Uses RFC 9110 Range requests (`206 Partial Content`, `Content-Range`, and strong
+ * `ETag` / `If-Range` representation validation) with bounded head/tail/window
+ * caching so manifest/layer inspection stays progressive and multi-entry reads
+ * coalesce cleanly into minimal HTTP requests.
  */
 
 import {
@@ -21,6 +22,7 @@ export interface HttpRangeOptions {
   headers?: Record<string, string>;
   limits?: Partial<ParserLimits>;
   tailPrefetchBytes?: number;
+  windowBytes?: number;
   maxCachedBytes?: number;
 }
 
@@ -28,6 +30,8 @@ export interface HttpRangeStats {
   readonly url: string;
   readonly totalSize: number;
   readonly rangeSupported: boolean;
+  readonly strongEtag: string | null;
+  readonly lastModified: string | null;
   requestsIssued: number;
   bytesTransferred: number;
   cacheHits: number;
@@ -46,6 +50,7 @@ interface CachedBlock {
 }
 
 const CONTENT_RANGE_RE = /^bytes\s+(\d+)-(\d+)\/(\d+)$/i;
+const STRICT_DEC_RE = /^\d+$/;
 
 function assertAllowedHttpUrl(rawUrl: string | URL): URL {
   let parsed: URL;
@@ -89,12 +94,39 @@ export function parseContentRange(
   return { start, endInclusive, total };
 }
 
-function parseContentLength(headerValue: string | null): number | null {
-  if (!headerValue || !/^\d+$/.test(headerValue.trim())) {
+function parseStrictContentLength(headerValue: string | null): number | null {
+  if (headerValue === null) {
     return null;
   }
-  const value = Number(headerValue.trim());
-  return Number.isSafeInteger(value) && value >= 0 ? value : null;
+  const trimmed = headerValue.trim();
+  if (!STRICT_DEC_RE.test(trimmed)) {
+    throw new AuditumError(
+      AUDITUM_ERRORS.INVALID_ZIP,
+      `Malformed Content-Length header: ${headerValue}`,
+    );
+  }
+  const value = Number(trimmed);
+  if (!Number.isSafeInteger(value) || value < 0) {
+    throw new AuditumError(
+      AUDITUM_ERRORS.INVALID_ZIP,
+      `Out-of-range Content-Length header: ${headerValue}`,
+    );
+  }
+  return value;
+}
+
+function parseStrongEtag(headerValue: string | null): string | null {
+  if (!headerValue) {
+    return null;
+  }
+  const trimmed = headerValue.trim();
+  if (trimmed.startsWith("W/") || trimmed.startsWith("w/")) {
+    return null;
+  }
+  if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) {
+    return trimmed;
+  }
+  return null;
 }
 
 async function readResponseBounded(
@@ -102,6 +134,9 @@ async function readResponseBounded(
   maxBytes: number,
   expectedLength?: number,
 ): Promise<Uint8Array> {
+  const effectiveCap =
+    expectedLength !== undefined ? Math.min(maxBytes, expectedLength) : maxBytes;
+
   if (response.body && typeof response.body.getReader === "function") {
     const reader = response.body.getReader();
     const chunks: Uint8Array[] = [];
@@ -114,8 +149,14 @@ async function readResponseBounded(
         }
         if (value) {
           total += value.byteLength;
-          if (total > maxBytes) {
+          if (total > effectiveCap) {
             await reader.cancel();
+            if (expectedLength !== undefined && total <= maxBytes) {
+              throw new AuditumError(
+                AUDITUM_ERRORS.INVALID_ZIP,
+                `Remote range exceeded expected length (${expectedLength} bytes)`,
+              );
+            }
             throw new AuditumError(
               AUDITUM_ERRORS.LIMIT_EXCEEDED,
               `Remote response exceeded byte budget (${maxBytes} bytes)`,
@@ -141,6 +182,7 @@ async function readResponseBounded(
     }
     return merged;
   }
+
   const buf = new Uint8Array(await response.arrayBuffer());
   if (buf.byteLength > maxBytes) {
     throw new AuditumError(
@@ -173,18 +215,17 @@ export async function createHttpRangeSource(
     options.tailPrefetchBytes ?? 65536,
     DEFAULT_PARSER_LIMITS.maxTailCompressedBytes,
   );
+  const windowBytes = Math.max(4096, Math.min(options.windowBytes ?? 65536, maxCachedBytes));
   const baseHeaders = { ...(options.headers ?? {}) };
 
-  const stats: {
-    requestsIssued: number;
-    bytesTransferred: number;
-    cacheHits: number;
-  } = {
+  const stats = {
     requestsIssued: 0,
     bytesTransferred: 0,
     cacheHits: 0,
   };
 
+  // Dedicated non-evictable buffer for full 200 OK fallback responses (up to maxMemoryBytes).
+  let fullBody: Uint8Array | null = null;
   const blocks: CachedBlock[] = [];
   let cachedByteTotal = 0;
 
@@ -203,6 +244,10 @@ export async function createHttpRangeSource(
   }
 
   function readFromCache(start: number, end: number): Uint8Array | null {
+    if (fullBody !== null) {
+      stats.cacheHits += 1;
+      return fullBody.slice(start, end);
+    }
     for (const block of blocks) {
       if (start >= block.start && end <= block.end) {
         stats.cacheHits += 1;
@@ -213,24 +258,30 @@ export async function createHttpRangeSource(
   }
 
   // Probe up to the first 4 KiB with Range: bytes=0-4095.
-  // This simultaneously validates Range support, discovers total size via
-  // Content-Range, caches the fixed mimetype header plus early local headers,
-  // and satisfies small (<4 KiB) archives in a single round-trip.
   const headProbeEnd = 4095;
-  const probeHeaders = { ...baseHeaders, Range: `bytes=0-${headProbeEnd}` };
   stats.requestsIssued += 1;
-  const probe = await fetchFn(url.toString(), { method: "GET", headers: probeHeaders });
+  const probe = await fetchFn(url.toString(), {
+    method: "GET",
+    headers: { ...baseHeaders, Range: `bytes=0-${headProbeEnd}` },
+  });
 
   let totalSize: number;
   let rangeSupported: boolean;
   let probeBytesLen = 0;
+  let strongEtag = parseStrongEtag(probe.headers.get("etag"));
+  let rawEtag = probe.headers.get("etag")?.trim() || null;
+  let lastModified = probe.headers.get("last-modified")?.trim() || null;
 
   if (probe.status === 206) {
     const parsed = parseContentRange(probe.headers.get("content-range"));
-    if (!parsed || parsed.start !== 0) {
+    if (
+      !parsed ||
+      parsed.start !== 0 ||
+      parsed.endInclusive > Math.min(headProbeEnd, parsed.total - 1)
+    ) {
       throw new AuditumError(
         AUDITUM_ERRORS.INVALID_ZIP,
-        "Server returned 206 without a valid Content-Range header",
+        "Server returned 206 with an invalid or out-of-bounds Content-Range header",
       );
     }
     totalSize = parsed.total;
@@ -241,25 +292,36 @@ export async function createHttpRangeSource(
       );
     }
     const expectedLen = parsed.endInclusive - parsed.start + 1;
+    const declaredLen = parseStrictContentLength(probe.headers.get("content-length"));
+    if (declaredLen !== null && declaredLen !== expectedLen) {
+      throw new AuditumError(
+        AUDITUM_ERRORS.INVALID_ZIP,
+        `206 Content-Length (${declaredLen}) disagrees with Content-Range (${expectedLen})`,
+      );
+    }
     const bytes = await readResponseBounded(probe, maxMemoryBytes, expectedLen);
     stats.bytesTransferred += bytes.byteLength;
     probeBytesLen = bytes.byteLength;
     rangeSupported = true;
-    cacheBlock(0, bytes);
+    if (probeBytesLen === totalSize) {
+      fullBody = bytes;
+    } else {
+      cacheBlock(0, bytes);
+    }
   } else if (probe.status === 200) {
-    const declaredLen = parseContentLength(probe.headers.get("content-length"));
+    const declaredLen = parseStrictContentLength(probe.headers.get("content-length"));
     if (declaredLen !== null && declaredLen > maxMemoryBytes) {
       throw new AuditumError(
         AUDITUM_ERRORS.LIMIT_EXCEEDED,
         `Remote archive size ${declaredLen} exceeds limit ${maxMemoryBytes}`,
       );
     }
-    const fullBytes = await readResponseBounded(probe, maxMemoryBytes, declaredLen ?? undefined);
-    stats.bytesTransferred += fullBytes.byteLength;
-    probeBytesLen = fullBytes.byteLength;
-    totalSize = fullBytes.byteLength;
+    const bodyBytes = await readResponseBounded(probe, maxMemoryBytes, declaredLen ?? undefined);
+    stats.bytesTransferred += bodyBytes.byteLength;
+    probeBytesLen = bodyBytes.byteLength;
+    totalSize = bodyBytes.byteLength;
     rangeSupported = false;
-    cacheBlock(0, fullBytes);
+    fullBody = bodyBytes;
   } else {
     throw new AuditumError(
       AUDITUM_ERRORS.INVALID_ZIP,
@@ -267,10 +329,41 @@ export async function createHttpRangeSource(
     );
   }
 
-  // For Range-capable servers larger than the initial probe, prefetch the tail
-  // window once so EOCD + ZIP64 locator + Central Directory + manifest.json
-  // resolve in a single extra round-trip.
-  let tailPrefetched = !rangeSupported || totalSize <= probeBytesLen;
+  let tailPrefetched = !rangeSupported || fullBody !== null || totalSize <= probeBytesLen;
+
+  function validateRepresentationHeaders(response: Response): void {
+    const nextRawEtag = response.headers.get("etag")?.trim() || null;
+    const nextStrongEtag = parseStrongEtag(nextRawEtag);
+    const nextLastModified = response.headers.get("last-modified")?.trim() || null;
+
+    if (strongEtag !== null) {
+      if (nextStrongEtag !== strongEtag) {
+        throw new AuditumError(
+          AUDITUM_ERRORS.INVALID_ZIP,
+          "Remote archive ETag changed or disappeared between Range requests",
+        );
+      }
+    } else if (rawEtag !== null) {
+      if (nextRawEtag !== rawEtag) {
+        throw new AuditumError(
+          AUDITUM_ERRORS.INVALID_ZIP,
+          "Remote archive ETag validator changed between Range requests",
+        );
+      }
+    } else if (nextRawEtag !== null) {
+      throw new AuditumError(
+        AUDITUM_ERRORS.INVALID_ZIP,
+        "Remote archive validator appeared inconsistently across Range requests",
+      );
+    }
+
+    if (lastModified !== null && nextLastModified !== lastModified) {
+      throw new AuditumError(
+        AUDITUM_ERRORS.INVALID_ZIP,
+        "Remote archive Last-Modified changed between Range requests",
+      );
+    }
+  }
 
   async function fetchExactRange(start: number, end: number): Promise<Uint8Array> {
     const expected = end - start;
@@ -288,13 +381,16 @@ export async function createHttpRangeSource(
       );
     }
 
-    // Coalesce tail reads (EOCD/CD/manifest inspection) into one bounded tail request.
     let reqStart = start;
     let reqEnd = end;
     if (!tailPrefetched && start >= Math.max(0, totalSize - tailPrefetchBytes)) {
+      // Single tail fetch covering EOCD, ZIP64 locator, Central Directory, and manifest.json.
       reqStart = Math.max(0, totalSize - tailPrefetchBytes);
       reqEnd = totalSize;
       tailPrefetched = true;
+    } else if (expected < windowBytes) {
+      // Coalesce small sequential reads (such as multi-layer verification) into bounded windows.
+      reqEnd = Math.min(totalSize, Math.max(end, start + windowBytes));
     }
 
     const reqLen = reqEnd - reqStart;
@@ -305,16 +401,24 @@ export async function createHttpRangeSource(
       );
     }
 
+    const reqHeaders: Record<string, string> = {
+      ...baseHeaders,
+      Range: `bytes=${reqStart}-${reqEnd - 1}`,
+    };
+    if (strongEtag !== null) {
+      reqHeaders["If-Range"] = strongEtag;
+    } else if (lastModified !== null) {
+      reqHeaders["If-Range"] = lastModified;
+    }
+
     stats.requestsIssued += 1;
     const response = await fetchFn(url.toString(), {
       method: "GET",
-      headers: {
-        ...baseHeaders,
-        Range: `bytes=${reqStart}-${reqEnd - 1}`,
-      },
+      headers: reqHeaders,
     });
 
     if (response.status === 206) {
+      validateRepresentationHeaders(response);
       const parsed = parseContentRange(response.headers.get("content-range"));
       if (
         !parsed ||
@@ -327,6 +431,13 @@ export async function createHttpRangeSource(
           "Remote server returned mismatched Content-Range boundaries or archive size changed",
         );
       }
+      const declaredLen = parseStrictContentLength(response.headers.get("content-length"));
+      if (declaredLen !== null && declaredLen !== reqLen) {
+        throw new AuditumError(
+          AUDITUM_ERRORS.INVALID_ZIP,
+          `206 Content-Length (${declaredLen}) disagrees with Content-Range (${reqLen})`,
+        );
+      }
       const bytes = await readResponseBounded(response, maxMemoryBytes, reqLen);
       stats.bytesTransferred += bytes.byteLength;
       cacheBlock(reqStart, bytes);
@@ -334,10 +445,20 @@ export async function createHttpRangeSource(
     }
 
     if (response.status === 200) {
-      const fullBytes = await readResponseBounded(response, maxMemoryBytes, totalSize);
-      stats.bytesTransferred += fullBytes.byteLength;
-      cacheBlock(0, fullBytes);
-      return fullBytes.slice(start, end);
+      // If-Range mismatch or server switched to full representation: reject if
+      // validator changed from initial probe so mixed versions are never combined.
+      validateRepresentationHeaders(response);
+      const declaredLen = parseStrictContentLength(response.headers.get("content-length"));
+      if (declaredLen !== null && declaredLen !== totalSize) {
+        throw new AuditumError(
+          AUDITUM_ERRORS.INVALID_ZIP,
+          "Remote archive size changed during fallback response",
+        );
+      }
+      const bodyBytes = await readResponseBounded(response, maxMemoryBytes, totalSize);
+      stats.bytesTransferred += bodyBytes.byteLength;
+      fullBody = bodyBytes;
+      return bodyBytes.slice(start, end);
     }
 
     throw new AuditumError(
@@ -360,6 +481,8 @@ export async function createHttpRangeSource(
         url: url.toString(),
         totalSize,
         rangeSupported,
+        strongEtag,
+        lastModified,
         requestsIssued: stats.requestsIssued,
         bytesTransferred: stats.bytesTransferred,
         cacheHits: stats.cacheHits,

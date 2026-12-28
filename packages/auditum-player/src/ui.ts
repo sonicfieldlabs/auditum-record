@@ -7,14 +7,12 @@
 
 import {
   getActiveCuesAtTime,
+  getCuesForTrack,
   getPlayableMediaBlob,
   openAuditumSession,
   openRemoteAuditumSession,
-  type AbsenceItemModel,
   type ApertureCue,
   type DagNodeModel,
-  type FeatureArtifactModel,
-  type MediaTrackModel,
   type PlayerMode,
   type PlayerSession,
 } from "./engine.ts";
@@ -55,12 +53,13 @@ const SVG_NS = "http://www.w3.org/2000/svg";
 const SAMPLE_SPECIMENS: ReadonlyArray<{ id: string; label: string; file: string; hint: string }> = [
   { id: "pos-01", label: "01 Bare Tier 0", file: "pos-01-minimal-tier0-bare.auditum", hint: "984 B" },
   { id: "pos-02", label: "02 Bioacoustics", file: "pos-02-bioacoustics-audiomoth-birdnet-redacted.auditum", hint: "64B WAV + Birds" },
-  { id: "pos-03", label: "03 Withheld Speech", file: "pos-03-whisper-asr-redacted-speech.auditum", hint: "Prose Suppressed" },
+  { id: "pos-03", label: "03 Withheld Speech", file: "pos-03-whisper-asr-redacted-speech.auditum", hint: "Withheld Speech" },
   { id: "pos-04", label: "04 Refusal", file: "pos-04-decision-only-refusal.auditum", hint: "Playing Absence" },
   { id: "pos-05", label: "05 Non-Audio", file: "pos-05-non-audio-inscription.auditum", hint: "Features" },
   { id: "pos-06", label: "06 Plural Fork", file: "pos-06-plural-disagreement-fork.auditum", hint: "Disputes + Thin" },
   { id: "pos-07", label: "07 Pruned", file: "pos-07-pruned-ancestor-forgetting.auditum", hint: "Tombstone" },
   { id: "pos-08", label: "08 Signed Chain", file: "pos-08-ed25519-signed-chain.auditum", hint: "Ed25519 + WAV" },
+  { id: "pos-12", label: "12 Suppressed MD", file: "pos-12-markdown-suppressed.auditum", hint: "Prose Suppressed" },
 ];
 
 function el<K extends keyof HTMLElementTagNameMap>(
@@ -135,6 +134,7 @@ export function mountAuditumPlayer(): void {
   let absencePlaying = false;
   let absenceTimerId: number | null = null;
   let absenceLastTick = 0;
+  let loadGeneration = 0;
 
   const statusPill = document.getElementById("status-pill")!;
   const projectionPill = document.getElementById("projection-pill")!;
@@ -158,6 +158,7 @@ export function mountAuditumPlayer(): void {
       audioEl.pause();
       audioEl.removeAttribute("src");
       audioEl.load();
+      audioEl = null;
     }
   }
 
@@ -167,6 +168,20 @@ export function mountAuditumPlayer(): void {
       window.clearInterval(absenceTimerId);
       absenceTimerId = null;
     }
+  }
+
+  function switchMode(nextMode: PlayerMode): void {
+    if (activeMode !== nextMode) {
+      if (activeMode === "audio") {
+        revokeMediaUrl();
+      }
+      if (activeMode === "absence") {
+        stopAbsenceClock();
+      }
+      activeMode = nextMode;
+    }
+    renderModeBar();
+    void renderStage();
   }
 
   function setStatus(label: string, tone: "idle" | "ok" | "signed" | "warn" | "error"): void {
@@ -276,9 +291,7 @@ export function mountAuditumPlayer(): void {
       btn.appendChild(el("span", "mode-label", def.label));
       btn.appendChild(el("span", "mode-count", def.count));
       btn.addEventListener("click", () => {
-        activeMode = def.mode;
-        renderModeBar();
-        void renderStage();
+        switchMode(def.mode);
       });
       modeBar.appendChild(btn);
     }
@@ -369,16 +382,12 @@ export function mountAuditumPlayer(): void {
       const toAbsence = el("button", "btn btn-accent", "Open 04 · Playing Absence");
       toAbsence.type = "button";
       toAbsence.addEventListener("click", () => {
-        activeMode = "absence";
-        renderModeBar();
-        void renderStage();
+        switchMode("absence");
       });
       const toInscription = el("button", "btn", "Open 03 · Trans-Register");
       toInscription.type = "button";
       toInscription.addEventListener("click", () => {
-        activeMode = "inscription";
-        renderModeBar();
-        void renderStage();
+        switchMode("inscription");
       });
       actions.appendChild(toAbsence);
       actions.appendChild(toInscription);
@@ -404,6 +413,9 @@ export function mountAuditumPlayer(): void {
     }
 
     const blob = await getPlayableMediaBlob(s, currentTrack.id);
+    if (session !== s || activeMode !== "audio") {
+      return;
+    }
     revokeMediaUrl();
     currentObjectUrl = URL.createObjectURL(blob);
 
@@ -453,7 +465,8 @@ export function mountAuditumPlayer(): void {
     const playheadBar = el("div", "timeline-playhead");
     timelineWrap.appendChild(playheadBar);
 
-    const timedCues = s.apertures.filter((c) => c.tStartMs !== null);
+    const trackCues = getCuesForTrack(s, currentTrack.id);
+    const timedCues = trackCues.filter((c) => c.tStartMs !== null);
     for (const cue of timedCues) {
       const start = cue.tStartMs ?? 0;
       const end = cue.tEndMs ?? Math.min(durMs, start + Math.max(200, durMs * 0.06));
@@ -498,7 +511,7 @@ export function mountAuditumPlayer(): void {
         }
       }
 
-      const active = getActiveCuesAtTime(s, currentTimeMs);
+      const active = getActiveCuesAtTime(s, currentTimeMs, currentTrack.id);
       if (active.length > 0) {
         liveCueText.textContent = active.map((c) => `${c.label} (${c.basis} · ${c.actorName})`).join("  |  ");
       } else {
@@ -515,7 +528,7 @@ export function mountAuditumPlayer(): void {
       ["Byte Slice", currentTrack.slice ? `${currentTrack.slice.dataStart}..${currentTrack.slice.dataEnd} (${formatBytes(currentTrack.byteLength)})` : "—"],
       ["64-Byte Aligned", currentTrack.aligned64 === null ? "—" : currentTrack.aligned64 ? "YES (zero-copy SIMD/slice ready)" : "NO"],
       ["Sample Rate / Ch", `${currentTrack.sampleRateHz ? `${currentTrack.sampleRateHz} Hz` : "—"} / ${currentTrack.channels ?? "—"}`],
-      ["Release Policy", currentTrack.releaseSummary],
+      ["Release Declarations", currentTrack.releaseDeclarationSummary],
       ["SHA-256", currentTrack.sha256 ? `${currentTrack.sha256.slice(0, 24)}…` : "—"],
     ];
     for (const [k, v] of metaPairs) {
@@ -524,11 +537,11 @@ export function mountAuditumPlayer(): void {
     }
     deck.appendChild(prov);
 
-    // Right rail: timed aperture list
+    // Right rail: timed aperture list scoped to the selected track
     const side = el("aside", "panel cue-rail");
-    side.appendChild(el("h2", "panel-title", `Listening Apertures (${s.apertures.length})`));
+    side.appendChild(el("h2", "panel-title", `Listening Apertures (${trackCues.length})`));
     const cueList = el("ul", "cue-list");
-    for (const cue of s.apertures) {
+    for (const cue of trackCues) {
       const li = el("li", `cue-item basis-${cue.basis}`);
       const head = el("div", "cue-head");
       head.appendChild(el("strong", undefined, cue.label));
@@ -852,60 +865,111 @@ export function mountAuditumPlayer(): void {
       el(
         "p",
         "absence-epigraph",
-        "Silence, refusal, non-retention, and forgetting are structural entries of the listening record. This player never synthesizes audio where audio was withheld or refused.",
+        "Silence, refusal, non-retention, and forgetting are structural entries of the listening record. This player never synthesizes audio or invents durations where none were recorded.",
       ),
     );
 
-    const scoreDur = Math.max(4000, s.durationMs || 10000);
-    const clockBox = el("div", "silence-clock");
-    const clockReadout = el("div", "clock-digits mono", `${formatMs(currentTimeMs)} / ${formatMs(scoreDur)}`);
-    const barWrap = el("div", "silence-bar");
-    const barFill = el("div", "silence-fill");
-    barFill.style.width = `${Math.min(100, (currentTimeMs / scoreDur) * 100)}%`;
-    barWrap.appendChild(barFill);
+    const timedAbsenceCues = s.apertures.filter((c) => c.tStartMs !== null);
+    if (s.durationMs > 0) {
+      const scoreDur = s.durationMs;
+      const clockBox = el("div", "silence-clock");
+      const clockReadout = el("div", "clock-digits mono", `${formatMs(currentTimeMs)} / ${formatMs(scoreDur)}`);
+      const barWrap = el("div", "silence-bar");
+      const barFill = el("div", "silence-fill");
+      barFill.style.width = `${Math.min(100, (currentTimeMs / scoreDur) * 100)}%`;
+      barWrap.appendChild(barFill);
 
-    const clockControls = el("div", "callout-actions");
-    const playBtn = el("button", "btn btn-accent", absencePlaying ? "Pause Silent Score" : "Play Silent Score");
-    playBtn.type = "button";
-    const resetBtn = el("button", "btn", "Reset");
-    resetBtn.type = "button";
+      const liveAbsenceCue = el(
+        "p",
+        "mono-muted",
+        timedAbsenceCues.length > 0
+          ? `${timedAbsenceCues.length} timed observation(s) recorded over ${formatMs(scoreDur)} without audio.`
+          : `Recorded duration: ${formatMs(scoreDur)} (no embedded audio).`,
+      );
 
-    playBtn.addEventListener("click", () => {
-      if (absencePlaying) {
-        stopAbsenceClock();
-        playBtn.textContent = "Play Silent Score";
-        return;
-      }
-      absencePlaying = true;
-      playBtn.textContent = "Pause Silent Score";
-      absenceLastTick = performance.now();
-      absenceTimerId = window.setInterval(() => {
-        const now = performance.now();
-        currentTimeMs = Math.min(scoreDur, currentTimeMs + (now - absenceLastTick));
-        absenceLastTick = now;
-        clockReadout.textContent = `${formatMs(currentTimeMs)} / ${formatMs(scoreDur)}`;
-        barFill.style.width = `${Math.min(100, (currentTimeMs / scoreDur) * 100)}%`;
-        if (currentTimeMs >= scoreDur) {
+      const clockControls = el("div", "callout-actions");
+      const playBtn = el("button", "btn btn-accent", absencePlaying ? "Pause Silent Score" : "Play Silent Score");
+      playBtn.type = "button";
+      const resetBtn = el("button", "btn", "Reset");
+      resetBtn.type = "button";
+
+      playBtn.addEventListener("click", () => {
+        if (absencePlaying) {
           stopAbsenceClock();
           playBtn.textContent = "Play Silent Score";
+          return;
         }
-      }, 100);
-    });
+        absencePlaying = true;
+        playBtn.textContent = "Pause Silent Score";
+        absenceLastTick = performance.now();
+        absenceTimerId = window.setInterval(() => {
+          const now = performance.now();
+          currentTimeMs = Math.min(scoreDur, currentTimeMs + (now - absenceLastTick));
+          absenceLastTick = now;
+          clockReadout.textContent = `${formatMs(currentTimeMs)} / ${formatMs(scoreDur)}`;
+          barFill.style.width = `${Math.min(100, (currentTimeMs / scoreDur) * 100)}%`;
+          const active = getActiveCuesAtTime(s, currentTimeMs);
+          if (active.length > 0) {
+            liveAbsenceCue.textContent = active
+              .map((c) => `${c.label} (${formatMs(c.tStartMs ?? 0)}–${formatMs(c.tEndMs ?? scoreDur)})`)
+              .join("  |  ");
+          }
+          if (currentTimeMs >= scoreDur) {
+            stopAbsenceClock();
+            playBtn.textContent = "Play Silent Score";
+          }
+        }, 100);
+      });
 
-    resetBtn.addEventListener("click", () => {
-      stopAbsenceClock();
-      currentTimeMs = 0;
-      playBtn.textContent = "Play Silent Score";
-      clockReadout.textContent = `${formatMs(0)} / ${formatMs(scoreDur)}`;
-      barFill.style.width = "0%";
-    });
+      resetBtn.addEventListener("click", () => {
+        stopAbsenceClock();
+        currentTimeMs = 0;
+        playBtn.textContent = "Play Silent Score";
+        clockReadout.textContent = `${formatMs(0)} / ${formatMs(scoreDur)}`;
+        barFill.style.width = "0%";
+      });
 
-    clockControls.appendChild(playBtn);
-    clockControls.appendChild(resetBtn);
-    clockBox.appendChild(clockReadout);
-    clockBox.appendChild(barWrap);
-    clockBox.appendChild(clockControls);
-    score.appendChild(clockBox);
+      clockControls.appendChild(playBtn);
+      clockControls.appendChild(resetBtn);
+      clockBox.appendChild(clockReadout);
+      clockBox.appendChild(barWrap);
+      clockBox.appendChild(liveAbsenceCue);
+      clockBox.appendChild(clockControls);
+      score.appendChild(clockBox);
+
+      if (timedAbsenceCues.length > 0) {
+        score.appendChild(el("h3", "sub-title", `Timed Observations Without Audio (${timedAbsenceCues.length})`));
+        const ul = el("ul", "cue-list");
+        for (const cue of timedAbsenceCues) {
+          const li = el("li", `cue-item basis-${cue.basis}`);
+          const head = el("div", "cue-head");
+          head.appendChild(el("strong", undefined, cue.label));
+          head.appendChild(
+            el(
+              "span",
+              "cue-badge",
+              `${formatMs(cue.tStartMs ?? 0)}${cue.tEndMs !== null ? `–${formatMs(cue.tEndMs)}` : ""}`,
+            ),
+          );
+          li.appendChild(head);
+          li.appendChild(el("p", "cue-detail", `${cue.actorName} (${cue.actorType}) · ${cue.detail}`));
+          ul.appendChild(li);
+        }
+        score.appendChild(ul);
+      }
+    } else {
+      const unanchored = el("div", "silence-clock");
+      unanchored.appendChild(el("div", "clock-digits mono", "UNANCHORED"));
+      unanchored.appendChild(
+        el(
+          "p",
+          "mono-muted",
+          s.emptyMediaFallback ??
+            "No temporal media or observation duration is recorded for this archive.",
+        ),
+      );
+      score.appendChild(unanchored);
+    }
 
     if (s.pruningState) {
       score.appendChild(
@@ -921,7 +985,8 @@ export function mountAuditumPlayer(): void {
         el(
           "p",
           "mono-muted",
-          "No refusals, withheld media, suppressed prose, or pruned ancestors are declared in this archive.",
+          s.emptyMediaFallback ??
+            "No refusals, withheld media, suppressed prose, or pruned ancestors are declared in this archive.",
         ),
       );
     } else {
@@ -971,15 +1036,23 @@ export function mountAuditumPlayer(): void {
   }
 
   async function openFile(file: File): Promise<void> {
+    const gen = ++loadGeneration;
     setStatus("VERIFYING…", "idle");
     const next = await openAuditumSession(file, { sourceName: file.name });
+    if (gen !== loadGeneration) {
+      return;
+    }
     await loadSession(next);
   }
 
   async function openRemote(url: string, label?: string): Promise<PlayerSession> {
+    const gen = ++loadGeneration;
     setStatus("FETCHING RANGE…", "idle");
     try {
       const next = await openRemoteAuditumSession(url, { sourceName: label ?? url });
+      if (gen !== loadGeneration) {
+        return next;
+      }
       await loadSession(next);
       return next;
     } catch (err) {
@@ -1001,6 +1074,9 @@ export function mountAuditumPlayer(): void {
           },
         ],
       };
+      if (gen !== loadGeneration) {
+        return patched;
+      }
       await loadSession(patched);
       return patched;
     }
@@ -1048,9 +1124,7 @@ export function mountAuditumPlayer(): void {
     const map: Record<string, PlayerMode> = { "1": "audio", "2": "trajectory", "3": "inscription", "4": "absence" };
     const mode = map[ev.key];
     if (mode && session) {
-      activeMode = mode;
-      renderModeBar();
-      void renderStage();
+      switchMode(mode);
     }
   });
 
@@ -1085,14 +1159,16 @@ export function mountAuditumPlayer(): void {
   window.__auditumPlayer = {
     openRemote,
     async openBytes(bytes: Uint8Array, name = "memory.auditum"): Promise<PlayerSession> {
+      const gen = ++loadGeneration;
       const next = await openAuditumSession(bytes, { sourceName: name });
+      if (gen !== loadGeneration) {
+        return next;
+      }
       await loadSession(next);
       return next;
     },
     setMode(mode: PlayerMode): void {
-      activeMode = mode;
-      renderModeBar();
-      void renderStage();
+      switchMode(mode);
     },
     getState() {
       return {
