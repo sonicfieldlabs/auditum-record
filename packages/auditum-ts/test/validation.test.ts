@@ -182,6 +182,26 @@ for (const value of cases.unsafe_public_text)
   });
 
 for (const status of cases.restricted_statuses)
+  for (const uri of cases.restricted_only_uris)
+    test(`restricted ${status} descriptor rejects ${uri}`, async () => {
+      const { entries, manifest } = await a.unpackAuditum(archive(1));
+      entries.set(
+        "manifest.json",
+        a.canonicalizeJcsBytes({
+          ...manifest,
+          media: [{ id: "m0", status, absence_kind: "unavailable", attributed_to: uri }],
+        }),
+      );
+      const issue = (await a.verifyAuditumEntries(entries)).errors[0]!;
+      assert.equal(
+        issue.code,
+        status === "ephemeral_local"
+          ? a.AUDITUM_ERRORS.EPHEMERAL_MEDIA_EXPORT
+          : a.AUDITUM_ERRORS.INVALID_MEDIA,
+      );
+    });
+
+for (const status of cases.restricted_statuses)
   test("binding-only alias of " + status + " payload", async () => {
     const r = await a.unpackAuditum(archive(15));
     const d = r.manifest.media[0]!;

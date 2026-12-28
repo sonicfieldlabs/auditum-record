@@ -80,37 +80,74 @@ def strings(obj):
 
 
 # Explicit ASCII identifier boundaries make punctuation, Unicode spaces and BOM
-# delimiters in both runtimes. Validated safe external/CAS URIs are scrubbed
-# before local-path scanning so URL path segments like "/-/" are not misread as
-# standalone filesystem paths.
+# delimiters in both runtimes. Only standalone whitespace-delimited validated
+# safe resolvers are scrubbed before local-path scanning so URL segments like
+# "/-/" or "O'Brien" are allowed without masking glued local paths or embedded
+# schemes.
+_WS = r"\x00-\x20\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
+_TOKEN = re.compile(rf"[^{_WS}]+")
+_FILE_REF = re.compile(r"(?:^|[^a-z0-9_])file:", re.I | re.ASCII)
+_RESTRICTED_SCHEME = re.compile(
+    rf"(?:^|[^a-z0-9_+.-])(?!(?:urn|doi|did):)[a-z][a-z0-9+.-]*:[^{_WS}]",
+    re.I | re.ASCII,
+)
 _LOCAL = re.compile(
-    r"(?:^|[^a-z0-9_/\\])(?:[a-z]:[\\/]|~[a-z0-9._-]*[\\/]|\.{1,2}[\\/]|\\\\|file:)"
-    r"|(?:^|[^a-z0-9_:/\\+.-])[a-z]:[^\x00-\x20\x85\xa0\u1680\u2000-\u200a"
-    r"\u2028\u2029\u202f\u205f\u3000\ufeff\"'<>()[\]{}:]"
-    r"|(?:^|[^a-z0-9_:/\\])[\\/]|:(?:/(?!/)|\\)|[a-z0-9_.-]\\[a-z0-9_.-]",
+    rf"\\|(?:^|[^a-z0-9_/])(?:~[^{_WS}\"'<>()\[\]{{}}/:]*/|\.\.?/|file:)"
+    rf"|(?:^|[^a-z0-9_/+.-])[a-z]:[^{_WS}\"'<>:]"
+    rf"|(?:^|[^a-z0-9_:/])/|:/(?!/)",
     re.I | re.ASCII,
 )
 _URI = re.compile(
-    r"(?<![a-z0-9_])(?:[a-z][a-z0-9+.-]*://|cas:)[^\x00-\x20\x85\xa0\u1680\u2000-\u200a"
-    r"\u2028\u2029\u202f\u205f\u3000\ufeff\"'<>]+",
+    rf"(?<![a-z0-9_])(?:[a-z][a-z0-9+.-]*://|cas:)[^{_WS}\"'<>]+",
     re.I | re.ASCII,
 )
 
 
+def _decode_ascii_pct(s):
+    return re.sub(
+        r"%([0-9a-fA-F]{2})",
+        lambda m: chr(int(m.group(1), 16)) if int(m.group(1), 16) < 128 else m.group(0),
+        s,
+    )
+
+
+def _safe_standalone_uri(uri):
+    if not (safe_resolver(uri) or re.fullmatch(r"cas:sha256:[0-9a-f]{64}", uri)):
+        return False
+    decoded = _decode_ascii_pct(uri)
+    if (
+        _FILE_REF.search(uri)
+        or _FILE_REF.search(decoded)
+        or "\\" in uri
+        or "\\" in decoded
+        or "://" in uri[8:]
+        or "://" in decoded[8:]
+    ):
+        return False
+    return True
+
+
 def unsafe_text(s, restricted=False):
+    if restricted and _RESTRICTED_SCHEME.search(s):
+        return True
     bad_uri = False
 
-    def _scrub_uri(match):
+    def _scrub_token(match):
         nonlocal bad_uri
-        uri = match.group(0)
-        if restricted or not (safe_resolver(uri) or re.fullmatch(r"cas:sha256:[0-9a-f]{64}", uri)):
-            bad_uri = True
-            return uri
-        return "URI"
+        tok = match.group(0)
+        if not restricted and (safe_resolver(tok) or re.fullmatch(r"cas:sha256:[0-9a-f]{64}", tok)):
+            if not _safe_standalone_uri(tok):
+                bad_uri = True
+                return tok
+            return "URI"
+        return tok
 
-    paths = _URI.sub(_scrub_uri, s)
+    paths = _TOKEN.sub(_scrub_token, s)
     if bad_uri or _LOCAL.search(paths):
         return True
+    for uri in _URI.findall(paths):
+        if restricted or not _safe_standalone_uri(uri):
+            return True
     return restricted and s.lower() in ("path", "resolvers", "resolver_uri", "url", "uri")
 
 

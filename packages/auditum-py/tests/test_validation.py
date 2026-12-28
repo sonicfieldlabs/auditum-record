@@ -135,6 +135,21 @@ def test_scan_whole_export(tmp_path, value):
 
 
 @pytest.mark.parametrize("status", CASES["restricted_statuses"])
+@pytest.mark.parametrize("uri", CASES["restricted_only_uris"])
+def test_restricted_descriptor_rejects_non_opaque_uri_schemes(tmp_path, status, uri):
+    root = tmp_path / "restricted"
+    m = unpack(1, root)
+    m["media"] = [dict(id="m0", status=status, absence_kind="unavailable", attributed_to=uri)]
+    sync(root, m)
+    error = a.verify(root).errors[0]
+    assert error.code == (
+        a.AUDITUM_E_EPHEMERAL_MEDIA_EXPORT
+        if status == "ephemeral_local"
+        else a.AUDITUM_E_INVALID_MEDIA_ENTRY
+    )
+
+
+@pytest.mark.parametrize("status", CASES["restricted_statuses"])
 def test_binding_alone_cannot_alias_accessible_payload(tmp_path, status):
     root = tmp_path / "source"
     m = unpack(15, root)

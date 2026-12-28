@@ -63,25 +63,58 @@ export function safeResolver(uri: string, digest?: string) {
     parts.every((s) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(s))
   );
 }
+const TOKEN_RE = /[^\x00-\x20\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+/g;
+const FILE_REF_RE = /(?:^|[^a-z0-9_])file:/i;
+const RESTRICTED_SCHEME_RE =
+  /(?:^|[^a-z0-9_+.-])(?!(?:urn|doi|did):)[a-z][a-z0-9+.-]*:[^\x00-\x20\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]/i;
 const LOCAL_RE =
-  /(?:^|[^a-z0-9_/\\])(?:[a-z]:[\\/]|~[a-z0-9._-]*[\\/]|\.{1,2}[\\/]|\\\\|file:)|(?:^|[^a-z0-9_:/\\+.-])[a-z]:[^\x00-\x20\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"'<>()[\]{}:]|(?:^|[^a-z0-9_:/\\])[\\/]|:(?:\/(?!\/)|\\)|[a-z0-9_.-]\\[a-z0-9_.-]/i;
+  /\\|(?:^|[^a-z0-9_/])(?:~[^\x00-\x20\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"'<>()[\]{}/:]*\/|\.\.?\/|file:)|(?:^|[^a-z0-9_/+.-])[a-z]:[^\x00-\x20\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"'<>:]|(?:^|[^a-z0-9_:/])\/|:\/(?!\/)/i;
 const URI_RE =
   /(?<![a-z0-9_])(?:[a-z][a-z0-9+.-]*:\/\/|cas:)[^\x00-\x20\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"'<>]+/gi;
+
+function decodeAsciiPct(s: string): string {
+  return s.replace(/%([0-9a-f]{2})/gi, (m, hex: string) => {
+    const code = parseInt(hex, 16);
+    return code < 128 ? String.fromCharCode(code) : m;
+  });
+}
+
+function safeStandaloneUri(uri: string): boolean {
+  if (!(safeResolver(uri) || /^cas:sha256:[0-9a-f]{64}$/.test(uri))) return false;
+  const decoded = decodeAsciiPct(uri);
+  if (
+    FILE_REF_RE.test(uri) ||
+    FILE_REF_RE.test(decoded) ||
+    uri.includes("\\") ||
+    decoded.includes("\\") ||
+    uri.slice(8).includes("://") ||
+    decoded.slice(8).includes("://")
+  )
+    return false;
+  return true;
+}
 
 export function unsafe(obj: unknown, restricted = false): boolean {
   if (typeof obj === "string") {
     // Mirror the ASCII identifier boundaries and Unicode separators in the Python codec.
-    // Scrub validated safe external/CAS URIs before local-path scanning so URL path
-    // segments such as "/-/" are not misread as standalone filesystem paths.
+    // Scrub only standalone whitespace-delimited validated safe resolvers before local-path
+    // scanning so URL path segments like "/-/" or "O'Brien" pass without masking glued
+    // local paths or embedded schemes.
+    if (restricted && RESTRICTED_SCHEME_RE.test(obj)) return true;
     let badUri = false;
-    const paths = obj.replace(URI_RE, (uri) => {
-      if (restricted || !(safeResolver(uri) || /^cas:sha256:[0-9a-f]{64}$/.test(uri))) {
-        badUri = true;
-        return uri;
+    const paths = obj.replace(TOKEN_RE, (tok) => {
+      if (!restricted && (safeResolver(tok) || /^cas:sha256:[0-9a-f]{64}$/.test(tok))) {
+        if (!safeStandaloneUri(tok)) {
+          badUri = true;
+          return tok;
+        }
+        return "URI";
       }
-      return "URI";
+      return tok;
     });
     if (badUri || LOCAL_RE.test(paths)) return true;
+    for (const uri of paths.match(URI_RE) ?? [])
+      if (restricted || !safeStandaloneUri(uri)) return true;
     return (
       restricted && ["path", "resolvers", "resolver_uri", "url", "uri"].includes(obj.toLowerCase())
     );
