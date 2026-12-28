@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import json
-import math
-import pytest
 
-from auditum.errors import AUDITUM_E_INVALID_JSON, AUDITUM_E_LIMIT_EXCEEDED, AuditumError
+import pytest
+from auditum.errors import (
+    AUDITUM_E_INVALID_JSON,
+    AUDITUM_E_LIMIT_EXCEEDED,
+    AuditumError,
+)
 from auditum.jcs import (
     canonicalize,
     canonicalize_bytes,
@@ -15,7 +18,6 @@ from auditum.jcs import (
     sha256_jcs_hex,
     verify_canonical_jcs,
 )
-
 from conftest import CONFORMANCE_DIR
 
 
@@ -69,7 +71,10 @@ def test_utf16_code_unit_ordering() -> None:
 
 def test_string_escaping_and_strict_rejections() -> None:
     assert canonicalize("a/b/c") == '"a/b/c"'
-    assert canonicalize("\x00\x01\x08\x09\x0a\x0b\x0c\x0d\x1f") == r'"\u0000\u0001\b\t\n\u000b\f\r\u001f"'
+    assert (
+        canonicalize("\x00\x01\x08\x09\x0a\x0b\x0c\x0d\x1f")
+        == r'"\u0000\u0001\b\t\n\u000b\f\r\u001f"'
+    )
 
     for bad in (float("nan"), float("inf"), float("-inf")):
         with pytest.raises(AuditumError) as ei:

@@ -2,7 +2,7 @@
   "schema": "auditum.conformance.jcs-vectors/1",
   "spec_revision": "1.0.0-draft",
   "rfc": "RFC 8785",
-  "note": "Conformant implementations MUST canonicalize each input (or input_json_raw where -0.0 appears in JSON text) to the exact UTF-8 byte sequence in canonical and match utf8_byte_length and sha256.",
+  "note": "Canonicalize each input and any input_json_raw independently. Compare exact UTF-8 bytes, length and lowercase SHA-256. For rejection_vectors, decode input_hex to bytes or encode input_json_raw as UTF-8, then require strict parse plus JCS processing to fail. A duplicate-name parser must not collapse keys before checking.",
   "vectors": [
     {
       "id": "jcs-01-ascii-key-sort",
@@ -186,6 +186,116 @@
       "canonical": "{\"apparatus\":{\"aperture_hz\":[0,15000],\"input_sha256\":\"9999999999999999999999999999999999999999999999999999999999999999\",\"name\":\"BirdNET-Analyzer\",\"version\":\"2.4.0\",\"weights_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"created_at\":\"2026-12-27T04:22:10Z\",\"kind\":\"observation\",\"limits\":[\"Model score is not a confirmed taxonomic identification\",\"Band-limited to 0-15 kHz by model frontend\"],\"listener\":{\"id\":\"birdnet-analyzer-2.4\",\"label\":\"BirdNET Analyzer v2.4\",\"type\":\"model\"},\"media_ref\":\"m0\",\"parent_ids\":[\"sha256:69f9bb556d4bd2f32db161b655c2474a95923c53348b35a9f26e79bac0829f1a\"],\"schema\":\"auditum.layer/1\",\"tiers\":[{\"events\":[{\"basis\":\"inferred\",\"confidence\":0.87,\"end_ms\":15000,\"label\":\"Grallaria urraoensis\",\"notes\":\"3-second analysis window\",\"start_ms\":12000,\"uncertainty\":\"top-1 softmax probability; unverified against juvenile call overlap\"}],\"name\":\"species_candidates\"}],\"time_basis\":\"media_offset_ms\"}",
       "utf8_byte_length": 944,
       "sha256": "0dff3698185b82914fe033d38904503db32715680f318f95763b5e4575d66eba"
+    },
+    {
+      "id": "jcs-08-smallest-subnormals",
+      "description": "Smallest nonzero binary64 subnormal in both signs",
+      "rfc8785_section": "Appendix B",
+      "input": [
+        5e-324,
+        -5e-324
+      ],
+      "canonical": "[5e-324,-5e-324]",
+      "utf8_byte_length": 16,
+      "sha256": "39cd7d1a8ced55e3c0f57779c09f31a0e7bf7f973e75e57b7b6bef623da6d2c2"
+    },
+    {
+      "id": "jcs-09-largest-finite",
+      "description": "Largest finite binary64 value in both signs",
+      "rfc8785_section": "Appendix B",
+      "input": [
+        1.7976931348623157e+308,
+        -1.7976931348623157e+308
+      ],
+      "canonical": "[1.7976931348623157e+308,-1.7976931348623157e+308]",
+      "utf8_byte_length": 50,
+      "sha256": "01363808d0e9540e9282e8ac90721d6c276df34fedfa70b6fe53e6412a50c372"
+    },
+    {
+      "id": "jcs-10-integer-like-property-names",
+      "description": "Integer-like keys sort lexically even where host object enumeration uses integer index order",
+      "rfc8785_section": "3.2.3",
+      "input_json_raw": "{\"20\":\"twenty\",\"2\":\"two\",\"1\":\"one\",\"01\":\"leading zero\",\"10\":\"ten\"}",
+      "input": {
+        "1": "one",
+        "2": "two",
+        "10": "ten",
+        "20": "twenty",
+        "01": "leading zero"
+      },
+      "canonical": "{\"01\":\"leading zero\",\"1\":\"one\",\"10\":\"ten\",\"2\":\"two\",\"20\":\"twenty\"}",
+      "utf8_byte_length": 66,
+      "sha256": "693a6d1206b8b4519170772ad95e1f31a67a5b3e773d35470718d83bce3b356e"
+    },
+    {
+      "id": "jcs-11-preserve-unicode-normalization",
+      "description": "Distinct precomposed and decomposed strings and keys must survive exactly",
+      "rfc8785_section": "3.1",
+      "input_json_raw": "{\"\\u00e9\":\"\\u00e9\",\"e\\u0301\":\"e\\u0301\"}",
+      "input": {
+        "é": "é",
+        "é": "é"
+      },
+      "canonical": "{\"é\":\"é\",\"é\":\"é\"}",
+      "utf8_byte_length": 23,
+      "sha256": "2b8599359615227d4bffe298511d6d9520d9cf98c59adf9541e6e023e41ffe7b"
+    }
+  ],
+  "rejection_vectors": [
+    {
+      "id": "reject-01-duplicate-key",
+      "description": "Duplicate decoded member names",
+      "input_json_raw": "{\"x\":1,\"\\u0078\":2}",
+      "expected_result": "reject"
+    },
+    {
+      "id": "reject-02-lone-high-surrogate",
+      "description": "Unpaired high surrogate in a value",
+      "input_json_raw": "\"\\ud800\"",
+      "expected_result": "reject"
+    },
+    {
+      "id": "reject-03-lone-low-surrogate",
+      "description": "Unpaired low surrogate in a property name",
+      "input_json_raw": "{\"\\udc00\":0}",
+      "expected_result": "reject"
+    },
+    {
+      "id": "reject-04-invalid-utf8",
+      "description": "Invalid UTF-8 continuation byte",
+      "input_hex": "22c32822",
+      "expected_result": "reject"
+    },
+    {
+      "id": "reject-05-nan",
+      "description": "Invalid numeric token",
+      "input_json_raw": "NaN",
+      "expected_result": "reject"
+    },
+    {
+      "id": "reject-06-infinity",
+      "description": "Invalid numeric token",
+      "input_json_raw": "Infinity",
+      "expected_result": "reject"
+    },
+    {
+      "id": "reject-07-negative-infinity",
+      "description": "Invalid numeric token",
+      "input_json_raw": "-Infinity",
+      "expected_result": "reject"
+    },
+    {
+      "id": "reject-08-binary64-overflow",
+      "description": "Finite lexical JSON number overflows binary64",
+      "input_json_raw": "1e309",
+      "expected_result": "reject"
+    },
+    {
+      "id": "reject-09-depth-limit",
+      "description": "Auditum default of 128 open containers exceeded (a host bound, not an RFC 8785 limit)",
+      "input_json_raw": "[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[0]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]",
+      "expected_result": "reject",
+      "max_depth": 128
     }
   ]
 }

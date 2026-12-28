@@ -51,7 +51,7 @@ from .errors import (
     AuditumError,
     VerificationIssue,
 )
-from .jcs import MAX_JSON_DEPTH, verify_canonical_jcs
+from .jcs import MAX_JSON_DEPTH, parse_json_strict, verify_canonical_jcs
 
 MIMETYPE_NAME = "mimetype"
 MIMETYPE_VALUE = b"application/vnd.auditum+zip"
@@ -92,6 +92,8 @@ _STREAM_CHUNK = 65536
 class ContainerLimits:
     """Default resource limits from SECURITY.md."""
 
+    max_directory_bytes: int = 16 * 1024 * 1024
+    max_media_bytes: int = 9007199254740991
     max_entries: int = 10_000
     max_metadata_bytes: int = 256 * 1024 * 1024  # 256 MiB
     max_single_json_bytes: int = 16 * 1024 * 1024  # 16 MiB
@@ -137,6 +139,7 @@ class MediaSlice:
     data_end: int
     bytes: int
     aligned_64: bool
+    integrity: str = "unverified"
 
 
 @dataclass
@@ -161,7 +164,7 @@ def validate_archive_path(
     *,
     limits: ContainerLimits = DEFAULT_LIMITS,
 ) -> str:
-    """Validate an archive entry path against MASA 0.2.0 / auditum/1 §3.4 path safety rules."""
+    """Validate an archive entry path against auditum/1 §3.4 path safety rules."""
     if isinstance(raw_name, bytes):
         raw_bytes = raw_name
         if len(raw_bytes) == 0:
@@ -180,7 +183,10 @@ def validate_archive_path(
             ) from exc
     else:
         name = raw_name
-        raw_bytes = name.encode("utf-8")
+        try:
+            raw_bytes = name.encode("utf-8")
+        except (AttributeError, UnicodeEncodeError) as exc:
+            raise AuditumError(AUDITUM_E_UNSAFE_PATH, "Invalid path encoding") from exc
         if len(raw_bytes) == 0:
             raise AuditumError(AUDITUM_E_UNSAFE_PATH, "Archive path must not be empty")
         if len(raw_bytes) > limits.max_path_bytes:
@@ -190,7 +196,7 @@ def validate_archive_path(
                 path=name,
             )
 
-    if any(ord(ch) < 0x20 for ch in name):
+    if any(ord(ch) < 0x20 or 127 <= ord(ch) <= 159 for ch in name):
         raise AuditumError(
             AUDITUM_E_UNSAFE_PATH,
             f"Archive path contains NUL or control character: {name!r}",
@@ -380,6 +386,8 @@ def write_auditum_zip(
     entries: dict[str, bytes | Path],
     output_path: Path | str,
     *,
+    force_zip64: bool = False,
+    verify_signatures: bool = True,
     compression_overrides: dict[str, int] | None = None,
     overwrite: bool = False,
     limits: ContainerLimits = DEFAULT_LIMITS,
@@ -398,6 +406,12 @@ def write_auditum_zip(
             path=str(out_path),
         )
 
+    if MIMETYPE_NAME in entries:
+        mt = entries[MIMETYPE_NAME]
+        if isinstance(mt, Path):
+            _require(not mt.is_symlink() and mt.is_file() and mt.stat().st_size == 27)
+            mt = mt.read_bytes()
+        _require(mt == MIMETYPE_VALUE, "Wrong mimetype", AUDITUM_E_MIMETYPE_INVALID)
     if MANIFEST_NAME not in entries:
         raise AuditumError(AUDITUM_E_MANIFEST_MISSING, "Cannot pack archive without manifest.json")
 
@@ -409,7 +423,9 @@ def write_auditum_zip(
             continue
         name = validate_archive_path(raw_name, limits=limits)
         if name in seen:
-            raise AuditumError(AUDITUM_E_DUPLICATE_ENTRY, f"Duplicate entry path: {name}", path=name)
+            raise AuditumError(
+                AUDITUM_E_DUPLICATE_ENTRY, f"Duplicate entry path: {name}", path=name
+            )
         seen.add(name)
         validated_names.append(name)
 
@@ -419,11 +435,50 @@ def write_auditum_zip(
             f"Entry count {len(validated_names) + 1} exceeds limit {limits.max_entries}",
         )
 
+    metadata, media = 27, 0
+    for name in validated_names:
+        data = entries[name]
+        if isinstance(data, Path):
+            _require(
+                stat.S_ISREG(data.lstat().st_mode),
+                "Nonregular source",
+                AUDITUM_E_PROHIBITED_ENTRY_TYPE,
+            )
+            size = data.stat().st_size
+        else:
+            size = len(data)
+        section = section_order_key(name)[0]
+        if section == 1:
+            media += size
+        else:
+            metadata += size
+        _require(
+            section not in (4, 5, 6, 9) or size <= limits.max_single_json_bytes,
+            "JSON budget",
+            AUDITUM_E_LIMIT_EXCEEDED,
+        )
+    _require(
+        metadata <= limits.max_metadata_bytes and media <= limits.max_media_bytes,
+        "Packing budget",
+        AUDITUM_E_LIMIT_EXCEEDED,
+    )
     ordered_names = [MIMETYPE_NAME] + sorted(validated_names, key=section_order_key)
     overrides = compression_overrides or {}
+    manifest = entries[MANIFEST_NAME]
+    if isinstance(manifest, Path):
+        manifest = manifest.read_bytes()
+    claims = parse_json_strict(manifest, max_depth=limits.max_json_depth)
+    declared = claims.get("entries") if isinstance(claims, dict) else None
+    unaligned = {
+        name
+        for name, meta in (declared.items() if isinstance(declared, dict) else ())
+        if name.startswith("media/") and isinstance(meta, dict) and meta.get("aligned_64") is False
+    }
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=".auditum-pack-", suffix=".tmp", dir=str(out_path.parent))
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=".auditum-pack-", suffix=".tmp", dir=str(out_path.parent)
+    )
     tmp_path = Path(tmp_name)
 
     try:
@@ -470,7 +525,11 @@ def write_auditum_zip(
                     comp_size = uncomp_size
                     comp_bytes: bytes | None = None
                 else:
-                    raw_data = payload_source.read_bytes() if isinstance(payload_source, Path) else payload_source
+                    raw_data = (
+                        payload_source.read_bytes()
+                        if isinstance(payload_source, Path)
+                        else payload_source
+                    )
                     uncomp_size = len(raw_data)
                     crc_val = zlib.crc32(raw_data) & 0xFFFFFFFF
                     if method == METHOD_STORED:
@@ -479,8 +538,18 @@ def write_auditum_zip(
                         comp_bytes = _deflate_deterministic(raw_data)
                     comp_size = len(comp_bytes)
 
-                need_z64_sizes = uncomp_size >= _ZIP64_LIMIT_32 or comp_size >= _ZIP64_LIMIT_32
-                need_z64_offset = lfh_offset >= _ZIP64_LIMIT_32
+                forced = force_zip64 and name != MIMETYPE_NAME
+                need_z64_sizes = (
+                    forced or uncomp_size >= _ZIP64_LIMIT_32 or comp_size >= _ZIP64_LIMIT_32
+                )
+                need_z64_offset = forced or lfh_offset >= _ZIP64_LIMIT_32
+                # A lossless repack preserves explicit false alignment claims. When
+                # the bare offset lands on a boundary, switch the optional LFH
+                # sizes block (20 bytes). CD replacements remain independent.
+                if name in unaligned and max(uncomp_size, comp_size) < _ZIP64_LIMIT_32:
+                    base = lfh_offset + 30 + len(name_bytes)
+                    if (base + (20 if need_z64_sizes else 0)) % MEDIA_ALIGNMENT == 0:
+                        need_z64_sizes = not need_z64_sizes
                 if need_z64_sizes or need_z64_offset:
                     used_zip64 = True
 
@@ -491,7 +560,7 @@ def write_auditum_zip(
                 )
 
                 align_extra = b""
-                if name.startswith("media/"):
+                if name.startswith("media/") and name not in unaligned:
                     base_data_offset = lfh_offset + 30 + len(name_bytes) + len(lfh_z64_extra)
                     align_extra = _compute_alignment_extra(base_data_offset, MEDIA_ALIGNMENT)
 
@@ -499,7 +568,7 @@ def write_auditum_zip(
                 if name == MIMETYPE_NAME:
                     lfh_extra = b""
 
-                version_needed = 45 if need_z64_sizes else 20
+                version_needed = 45 if need_z64_sizes or need_z64_offset else 20
                 lfh_comp = _ZIP64_LIMIT_32 if need_z64_sizes else comp_size
                 lfh_uncomp = _ZIP64_LIMIT_32 if need_z64_sizes else uncomp_size
 
@@ -534,15 +603,17 @@ def write_auditum_zip(
 
                 # Build Central Directory record (no alignment padding in CD to keep tail tiny)
                 cd_z64_extra = _build_zip64_extra(
-                    uncomp_size=uncomp_size if uncomp_size >= _ZIP64_LIMIT_32 else None,
-                    comp_size=comp_size if comp_size >= _ZIP64_LIMIT_32 else None,
-                    lfh_offset=lfh_offset if lfh_offset >= _ZIP64_LIMIT_32 else None,
+                    uncomp_size=uncomp_size if forced or uncomp_size >= _ZIP64_LIMIT_32 else None,
+                    comp_size=comp_size if forced or comp_size >= _ZIP64_LIMIT_32 else None,
+                    lfh_offset=lfh_offset if forced or lfh_offset >= _ZIP64_LIMIT_32 else None,
                 )
                 cd_ver_needed = 45 if (need_z64_sizes or need_z64_offset) else 20
                 cd_ver_made = (ZIP_SYSTEM_UNIX << 8) | cd_ver_needed
-                cd_comp = _ZIP64_LIMIT_32 if comp_size >= _ZIP64_LIMIT_32 else comp_size
-                cd_uncomp = _ZIP64_LIMIT_32 if uncomp_size >= _ZIP64_LIMIT_32 else uncomp_size
-                cd_off = _ZIP64_LIMIT_32 if lfh_offset >= _ZIP64_LIMIT_32 else lfh_offset
+                cd_comp = _ZIP64_LIMIT_32 if forced or comp_size >= _ZIP64_LIMIT_32 else comp_size
+                cd_uncomp = (
+                    _ZIP64_LIMIT_32 if forced or uncomp_size >= _ZIP64_LIMIT_32 else uncomp_size
+                )
+                cd_off = _ZIP64_LIMIT_32 if forced or lfh_offset >= _ZIP64_LIMIT_32 else lfh_offset
 
                 cdh = struct.pack(
                     "<4sHHHHHHIIIHHHHHII",
@@ -605,9 +676,13 @@ def write_auditum_zip(
                 )
                 fp.write(z64_loc)
 
-            eocd_entries = _ZIP64_LIMIT_16 if entry_count >= _ZIP64_LIMIT_16 else entry_count
+            eocd_entries = (
+                _ZIP64_LIMIT_16 if force_zip64 or entry_count >= _ZIP64_LIMIT_16 else entry_count
+            )
             eocd_cd_size = _ZIP64_LIMIT_32 if cd_size >= _ZIP64_LIMIT_32 else cd_size
-            eocd_cd_offset = _ZIP64_LIMIT_32 if cd_offset >= _ZIP64_LIMIT_32 else cd_offset
+            eocd_cd_offset = (
+                _ZIP64_LIMIT_32 if force_zip64 or cd_offset >= _ZIP64_LIMIT_32 else cd_offset
+            )
 
             eocd = struct.pack(
                 "<4sHHHHIIH",
@@ -623,8 +698,15 @@ def write_auditum_zip(
             fp.write(eocd)
             fp.flush()
 
+        from .dag import verify
+
+        verify(tmp_path, limits=limits, verify_signatures=verify_signatures).raise_if_invalid()
         os.chmod(tmp_path, 0o644)
-        os.replace(tmp_path, out_path)
+        if overwrite:
+            os.replace(tmp_path, out_path)
+        else:
+            os.link(tmp_path, out_path)
+            tmp_path.unlink()
         return out_path
     except Exception:
         try:
@@ -634,431 +716,182 @@ def write_auditum_zip(
         raise
 
 
-def _parse_zip64_extra(
-    extra: bytes,
-    need_uncomp: bool,
-    need_comp: bool,
-    need_offset: bool,
-) -> tuple[int | None, int | None, int | None]:
-    pos = 0
-    while pos + 4 <= len(extra):
-        header_id, data_size = struct.unpack_from("<HH", extra, pos)
-        pos += 4
-        if pos + data_size > len(extra):
-            raise AuditumError(AUDITUM_E_INVALID_ZIP, "Truncated ZIP extra field")
-        if header_id == _ZIP64_EXTRA_ID:
-            sub = extra[pos : pos + data_size]
-            sp = 0
-            u_val = c_val = o_val = None
-            if need_uncomp:
-                if sp + 8 > len(sub):
-                    raise AuditumError(AUDITUM_E_INVALID_ZIP, "Truncated ZIP64 uncompressed size")
-                (u_val,) = struct.unpack_from("<Q", sub, sp)
-                sp += 8
-            if need_comp:
-                if sp + 8 > len(sub):
-                    raise AuditumError(AUDITUM_E_INVALID_ZIP, "Truncated ZIP64 compressed size")
-                (c_val,) = struct.unpack_from("<Q", sub, sp)
-                sp += 8
-            if need_offset:
-                if sp + 8 > len(sub):
-                    raise AuditumError(AUDITUM_E_INVALID_ZIP, "Truncated ZIP64 header offset")
-                (o_val,) = struct.unpack_from("<Q", sub, sp)
-                sp += 8
-            return u_val, c_val, o_val
-        pos += data_size
-    raise AuditumError(AUDITUM_E_INVALID_ZIP, "Missing ZIP64 extra field for 0xFFFFFFFF sentinel")
+def _require(
+    condition, message="Invalid or inconsistent ZIP structure", code=AUDITUM_E_INVALID_ZIP
+):
+    if not condition:
+        raise AuditumError(code, message)
 
 
-def _locate_eocd(fp: BinaryIO, file_size: int) -> tuple[int, int, int]:
-    """Find EOCD (and optional ZIP64 EOCD) and return (entry_count, cd_size, cd_offset)."""
-    if file_size < 22:
-        raise AuditumError(AUDITUM_E_INVALID_ZIP, "File too small to be a valid ZIP archive")
-
-    search_len = min(file_size, 65535 + 22)
-    search_start = file_size - search_len
-    fp.seek(search_start)
-    tail = fp.read(search_len)
-
-    eocd_rel = -1
-    cursor = len(tail) - 22
-    while cursor >= 0:
-        idx = tail.rfind(_SIG_EOCD, 0, cursor + 4)
-        if idx < 0:
-            break
-        if idx + 22 <= len(tail):
-            comment_len = struct.unpack_from("<H", tail, idx + 20)[0]
-            if idx + 22 + comment_len == len(tail):
-                eocd_rel = idx
-                break
-        cursor = idx - 1
-
-    if eocd_rel < 0:
-        raise AuditumError(AUDITUM_E_INVALID_ZIP, "ZIP End of Central Directory (EOCD) not found")
-
-    eocd_offset = search_start + eocd_rel
-    (
-        _sig,
-        disk_num,
-        cd_disk,
-        entries_disk,
-        entries_total,
-        cd_size,
-        cd_offset,
-        _comment_len,
-    ) = struct.unpack_from("<4sHHHHIIH", tail, eocd_rel)
-
-    if disk_num != 0 or cd_disk != 0 or entries_disk != entries_total:
-        raise AuditumError(AUDITUM_E_INVALID_ZIP, "Multi-disk ZIP archives are not supported")
-
-    # Check for ZIP64 EOCD Locator immediately preceding EOCD
-    has_zip64_loc = False
-    if eocd_offset >= 20:
-        fp.seek(eocd_offset - 20)
-        loc_buf = fp.read(20)
-        if len(loc_buf) == 20 and loc_buf[:4] == _SIG_ZIP64_LOC:
-            has_zip64_loc = True
-            _loc_sig, loc_disk, z64_eocd_off, total_disks = struct.unpack("<4sIQI", loc_buf)
-            if loc_disk != 0 or total_disks != 1:
-                raise AuditumError(AUDITUM_E_INVALID_ZIP, "Multi-disk ZIP64 archives are not supported")
-            if z64_eocd_off + 56 > eocd_offset - 20:
-                raise AuditumError(AUDITUM_E_INVALID_ZIP, "ZIP64 EOCD offset out of bounds")
-            fp.seek(z64_eocd_off)
-            z64_buf = fp.read(56)
-            if len(z64_buf) != 56 or z64_buf[:4] != _SIG_ZIP64_EOCD:
-                raise AuditumError(AUDITUM_E_INVALID_ZIP, "Invalid ZIP64 EOCD record signature")
-            (
-                _zsig,
-                _zsize,
-                _vmade,
-                _vneed,
-                zdisk,
-                zcd_disk,
-                zentries_disk,
-                zentries_total,
-                zcd_size,
-                zcd_offset,
-            ) = struct.unpack("<4sQHHIIQQQQ", z64_buf)
-            if zdisk != 0 or zcd_disk != 0 or zentries_disk != zentries_total:
-                raise AuditumError(AUDITUM_E_INVALID_ZIP, "Multi-disk ZIP64 EOCD not supported")
-            entries_total = zentries_total
-            cd_size = zcd_size
-            cd_offset = zcd_offset
-
-    if not has_zip64_loc and (
-        entries_total == _ZIP64_LIMIT_16
-        or cd_size == _ZIP64_LIMIT_32
-        or cd_offset == _ZIP64_LIMIT_32
-    ):
-        raise AuditumError(AUDITUM_E_INVALID_ZIP, "ZIP64 sentinel present without ZIP64 EOCD locator")
-
-    if cd_offset + cd_size > eocd_offset:
-        raise AuditumError(AUDITUM_E_INVALID_ZIP, "Central Directory extends beyond EOCD")
-
-    return entries_total, cd_size, cd_offset
+def _resolve(extra, *values):
+    count = values.count(_ZIP64_LIMIT_32)
+    if not count:
+        return values, extra
+    _require(extra.startswith(struct.pack("<HH", 1, 8 * count)) and len(extra) >= 4 + 8 * count)
+    it = iter(struct.unpack_from("<" + "Q" * count, extra, 4))
+    return tuple(next(it) if v == _ZIP64_LIMIT_32 else v for v in values), extra[4 + 8 * count :]
 
 
-def _read_and_preflight_zip_index(
-    fp: BinaryIO,
-    file_size: int,
-    limits: ContainerLimits,
-) -> list[ZipEntryMeta]:
-    """Parse Central Directory + verify magic bytes, path safety, types, methods, and bounds."""
-    # Check offset 0 magic signature early
-    fp.seek(0)
-    magic4 = fp.read(4)
-    if magic4 != _SIG_LFH:
-        raise AuditumError(AUDITUM_E_INVALID_ZIP, "Archive does not begin with ZIP LFH magic PK\\x03\\x04")
+def _read_and_preflight_zip_index(fp, file_size, limits):
+    """Single index parser shared by full verification and playback."""
 
-    entry_count, cd_size, cd_offset = _locate_eocd(fp, file_size)
-    if entry_count > limits.max_entries:
-        raise AuditumError(
-            AUDITUM_E_LIMIT_EXCEEDED,
-            f"Archive entry count {entry_count} exceeds limit {limits.max_entries}",
+    def read(offset, n):
+        _require(0 <= offset <= offset + n <= file_size)
+        fp.seek(offset)
+        data = fp.read(n)
+        _require(len(data) == n)
+        return data
+
+    head = read(0, 65)
+    _require(
+        head[:4] == _SIG_LFH and head[30:38] == b"mimetype",
+        "Missing first mimetype",
+        AUDITUM_E_MIMETYPE_MISSING,
+    )
+    _require(head[8:10] == bytes(2), "Compressed mimetype", AUDITUM_E_MIMETYPE_COMPRESSED)
+    _require(head[28:30] == bytes(2), "Extra on mimetype", AUDITUM_E_MIMETYPE_EXTRA_FIELD)
+    _require(head[38:] == MIMETYPE_VALUE, "Invalid mimetype", AUDITUM_E_MIMETYPE_INVALID)
+    end = file_size - 22
+    sig, disk, start, n, count, size, offset, comment = struct.unpack("<4s4H2IH", read(end, 22))
+    _require(sig == _SIG_EOCD and disk == start == comment == 0)
+    wide = offset + size != end or 65535 in (n, count) or _ZIP64_LIMIT_32 in (offset, size)
+    if wide:
+        end -= 76
+        _require(read(end + 56, 20) == struct.pack("<4sIQI", _SIG_ZIP64_LOC, 0, max(0, end), 1))
+        sig, sz, _, version, disk, start, a, b, c, d = struct.unpack("<4sQHHIIQQQQ", read(end, 56))
+        _require(sig == _SIG_ZIP64_EOCD and sz == 44 and version == 45 and disk == start == 0)
+        _require(
+            n in (65535, a)
+            and count in (65535, b)
+            and size in (_ZIP64_LIMIT_32, c)
+            and offset in (_ZIP64_LIMIT_32, d)
         )
-    if entry_count == 0:
-        raise AuditumError(AUDITUM_E_MIMETYPE_MISSING, "Archive contains no entries")
-
-    fp.seek(cd_offset)
-    cd_buf = fp.read(cd_size)
-    if len(cd_buf) != cd_size:
-        raise AuditumError(AUDITUM_E_INVALID_ZIP, "Truncated Central Directory")
-
-    pos = 0
-    seen_names: set[str] = set()
-    entries: list[ZipEntryMeta] = []
-    total_metadata_uncomp = 0
-
-    for idx in range(entry_count):
-        if pos + 46 > cd_size:
-            raise AuditumError(AUDITUM_E_INVALID_ZIP, "Truncated Central Directory entry header")
+        n, count, size, offset = a, b, c, d
+    _require(n == count and offset + size == end and count >= 1)
+    _require(
+        count <= limits.max_entries
+        and size <= min(limits.max_directory_bytes, count * (74 + limits.max_path_bytes)),
+        "Central directory limit",
+        AUDITUM_E_LIMIT_EXCEEDED,
+    )
+    cd = read(offset, size)
+    result = []
+    names = set()
+    pos = next_local = metadata = media = tail = 0
+    for i in range(count):
+        _require(pos + 46 <= size)
         (
             sig,
-            ver_made,
-            _ver_need,
+            made,
+            version,
             flags,
             method,
-            dos_time,
-            dos_date,
-            crc_val,
-            comp_size,
-            uncomp_size,
-            fname_len,
-            extra_len,
-            comment_len,
-            _disk_start,
-            _int_attr,
-            ext_attr,
-            lfh_offset,
-        ) = struct.unpack_from("<4sHHHHHHIIIHHHHHII", cd_buf, pos)
+            time,
+            date,
+            crc,
+            c,
+            u,
+            nl,
+            xl,
+            cl,
+            disk,
+            _,
+            attrs,
+            local,
+        ) = struct.unpack_from("<4s6H3I5H2I", cd, pos)
         pos += 46
-        if sig != _SIG_CDH:
-            raise AuditumError(AUDITUM_E_INVALID_ZIP, f"Invalid Central Directory signature at entry #{idx}")
-        if pos + fname_len + extra_len + comment_len > cd_size:
-            raise AuditumError(AUDITUM_E_INVALID_ZIP, f"Truncated Central Directory entry #{idx}")
-
-        raw_name = cd_buf[pos : pos + fname_len]
-        pos += fname_len
-        cd_extra = cd_buf[pos : pos + extra_len]
-        pos += extra_len + comment_len
-
-        # 1. Path safety (runs BEFORE everything else so zip-slip always reports AUDITUM_E_UNSAFE_PATH)
-        name = validate_archive_path(raw_name, limits=limits)
-        if name in seen_names:
-            raise AuditumError(AUDITUM_E_DUPLICATE_ENTRY, f"Duplicate normalized path: {name}", path=name)
-        seen_names.add(name)
-
-        # 2. Check UNIX file mode (reject symlinks, FIFOs, sockets, device nodes, directories)
-        if (ver_made >> 8) == ZIP_SYSTEM_UNIX:
-            unix_mode = (ext_attr >> 16) & 0o170000
-            if unix_mode != 0 and unix_mode != stat.S_IFREG:
-                raise AuditumError(
-                    AUDITUM_E_PROHIBITED_ENTRY_TYPE,
-                    f"Prohibited UNIX entry type (mode 0o{unix_mode:o}) for {name}",
-                    path=name,
-                )
-
-        # 3. Check encryption flags
-        if flags & (0x0001 | 0x0040):
-            raise AuditumError(
-                AUDITUM_E_ENCRYPTED_ENTRY,
-                f"Encrypted ZIP entry is prohibited: {name}",
-                path=name,
-            )
-
-        # 4. Resolve ZIP64 sentinels
-        need_u = uncomp_size == _ZIP64_LIMIT_32
-        need_c = comp_size == _ZIP64_LIMIT_32
-        need_o = lfh_offset == _ZIP64_LIMIT_32
-        if need_u or need_c or need_o:
-            zu, zc, zo = _parse_zip64_extra(cd_extra, need_u, need_c, need_o)
-            if zu is not None:
-                uncomp_size = zu
-            if zc is not None:
-                comp_size = zc
-            if zo is not None:
-                lfh_offset = zo
-
-        # 5. Compression method check
-        if name == MIMETYPE_NAME and method != METHOD_STORED:
-            raise AuditumError(
-                AUDITUM_E_MIMETYPE_COMPRESSED,
-                f"mimetype entry MUST use Method 0 (STORED), got Method {method}",
-                path=MIMETYPE_NAME,
-            )
-        if method not in ALLOWED_METHODS:
-            raise AuditumError(
+        _require(sig == _SIG_CDH and not (cl or disk) and pos + nl + xl <= size)
+        raw = cd[pos : pos + nl]
+        name = validate_archive_path(raw, limits=limits)
+        _require(name not in names, "Duplicate entry", AUDITUM_E_DUPLICATE_ENTRY)
+        names.add(name)
+        extra = cd[pos + nl : pos + nl + xl]
+        pos += nl + xl
+        (u, c, local), left = _resolve(extra, u, c, local)
+        _require(not left and local == next_local and time == 0 and date == 33)
+        _require(not flags & 1, "Encrypted entry", AUDITUM_E_ENCRYPTED_ENTRY)
+        _require(flags in (0, 2048) and (flags or raw.isascii()))
+        _require(
+            attrs >> 16 in (0o644, 0o100644) and not attrs & 0x10,
+            "Expected regular 0644 file",
+            AUDITUM_E_PROHIBITED_ENTRY_TYPE,
+        )
+        _require(method in (0, 8), "Unsupported compression", AUDITUM_E_UNSUPPORTED_COMPRESSION)
+        sec = section_order_key(name)[0]
+        if sec == 1:
+            _require(method == 0, "Compressed media", AUDITUM_E_MEDIA_COMPRESSED)
+            media += u
+        else:
+            metadata += u
+        if sec in (0, 3, 4, 5, 6, 8, 9):
+            _require(
+                method == default_compression_for_path(name),
+                "Wrong section method",
                 AUDITUM_E_UNSUPPORTED_COMPRESSION,
-                f"Unsupported ZIP compression method {method} (only 0 STORED and 8 DEFLATE allowed)",
-                path=name,
             )
-        if name.startswith("media/") and method != METHOD_STORED:
-            raise AuditumError(
-                AUDITUM_E_MEDIA_COMPRESSED,
-                f"Media entry MUST be Method 0 (STORED), got Method {method}",
-                path=name,
-            )
-
-        # 6. Bounds & zip-bomb preflight
-        if not name.startswith("media/"):
-            total_metadata_uncomp += uncomp_size
-            if total_metadata_uncomp > limits.max_metadata_bytes:
-                raise AuditumError(
-                    AUDITUM_E_LIMIT_EXCEEDED,
-                    f"Total uncompressed metadata bytes ({total_metadata_uncomp}) exceeds limit ({limits.max_metadata_bytes})",
-                    path=name,
-                )
-        if (
-            name == MANIFEST_NAME
-            or name.startswith("layers/")
-            or name.startswith("disclosures/")
-            or name.startswith("signatures/")
-        ) and uncomp_size > limits.max_single_json_bytes:
-            raise AuditumError(
-                AUDITUM_E_LIMIT_EXCEEDED,
-                f"JSON entry {name} size {uncomp_size} exceeds single-JSON limit {limits.max_single_json_bytes}",
-                path=name,
-            )
-
-        if method == METHOD_DEFLATE and uncomp_size > 0:
-            if comp_size == 0 or (uncomp_size / comp_size) > limits.max_deflate_ratio:
-                raise AuditumError(
-                    AUDITUM_E_LIMIT_EXCEEDED,
-                    f"DEFLATE expansion ratio for {name} exceeds limit ({limits.max_deflate_ratio}:1)",
-                    path=name,
-                )
-
-        # 7. Inspect Local File Header for exact payload offset and consistency
-        if lfh_offset + 30 > cd_offset:
-            raise AuditumError(AUDITUM_E_INVALID_ZIP, f"LFH offset out of bounds for {name}", path=name)
-        fp.seek(lfh_offset)
-        lfh_buf = fp.read(30)
-        if len(lfh_buf) != 30 or lfh_buf[:4] != _SIG_LFH:
-            raise AuditumError(AUDITUM_E_INVALID_ZIP, f"Invalid LFH signature for {name}", path=name)
-        (
-            _lsig,
-            _lver,
-            lflags,
-            lmethod,
-            _ltime,
-            _ldate,
-            lcrc,
-            lcomp,
-            luncomp,
-            lfname_len,
-            lextra_len,
-        ) = struct.unpack("<4sHHHHHIIIHH", lfh_buf)
-
-        if lflags & (0x0001 | 0x0040):
-            raise AuditumError(AUDITUM_E_ENCRYPTED_ENTRY, f"Encrypted LFH for {name}", path=name)
-
-        if name == MIMETYPE_NAME:
-            if lmethod != METHOD_STORED:
-                raise AuditumError(
-                    AUDITUM_E_MIMETYPE_COMPRESSED,
-                    f"mimetype LFH MUST use Method 0 (STORED), got Method {lmethod}",
-                    path=MIMETYPE_NAME,
-                )
-            if lextra_len != 0:
-                raise AuditumError(
-                    AUDITUM_E_MIMETYPE_EXTRA_FIELD,
-                    f"mimetype LFH MUST have extra_field_length == 0, got {lextra_len}",
-                    path=MIMETYPE_NAME,
-                )
-            if lflags != 0x0000:
-                raise AuditumError(
-                    AUDITUM_E_MIMETYPE_INVALID,
-                    f"mimetype LFH MUST have flags == 0x0000, got 0x{lflags:04x}",
-                    path=MIMETYPE_NAME,
-                )
-
-        if lmethod != method:
-            raise AuditumError(
-                AUDITUM_E_INVALID_ZIP,
-                f"LFH/CD compression method mismatch for {name}",
-                path=name,
-            )
-
-        lfname_bytes = fp.read(lfname_len)
-        if lfname_bytes != raw_name:
-            raise AuditumError(
-                AUDITUM_E_INVALID_ZIP,
-                f"LFH/CD filename mismatch for {name}",
-                path=name,
-            )
-
-        data_offset = lfh_offset + 30 + lfname_len + lextra_len
-        if data_offset + comp_size > cd_offset:
-            raise AuditumError(
-                AUDITUM_E_INVALID_ZIP,
-                f"Entry payload extends beyond Central Directory for {name}",
-                path=name,
-            )
-
-        # Check non-data-descriptor LFH sizes match CD (unless ZIP64 sentinel)
-        if not (lflags & 0x0008):
-            if lcomp != _ZIP64_LIMIT_32 and lcomp != comp_size:
-                raise AuditumError(
-                    AUDITUM_E_INVALID_ZIP,
-                    f"LFH/CD compressed size mismatch for {name}",
-                    path=name,
-                )
-            if luncomp != _ZIP64_LIMIT_32 and luncomp != uncomp_size:
-                raise AuditumError(
-                    AUDITUM_E_INVALID_ZIP,
-                    f"LFH/CD uncompressed size mismatch for {name}",
-                    path=name,
-                )
-            if lcrc != crc_val:
-                raise AuditumError(
-                    AUDITUM_E_INVALID_ZIP,
-                    f"LFH/CD CRC-32 mismatch for {name}",
-                    path=name,
-                )
-
-        entries.append(
-            ZipEntryMeta(
-                name=name,
-                method=method,
-                flags=flags,
-                crc32=crc_val,
-                comp_size=comp_size,
-                uncomp_size=uncomp_size,
-                lfh_offset=lfh_offset,
-                data_offset=data_offset,
-                lfh_extra_len=lextra_len,
-                version_made_by=ver_made,
-                external_attr=ext_attr,
-                dos_time=dos_time,
-                dos_date=dos_date,
+        if sec in (8, 9):
+            tail += c
+        _require(
+            media <= limits.max_media_bytes
+            and metadata <= limits.max_metadata_bytes
+            and (sec not in (4, 5, 6, 9) or u <= limits.max_single_json_bytes)
+            and (method == 0 or u <= c * limits.max_deflate_ratio),
+            "Entry budget exceeded",
+            AUDITUM_E_LIMIT_EXCEEDED,
+        )
+        _require(method or u == c)
+        hdr = read(local, 30)
+        sig, v, f, m, t, d, h, lc, lu, ln, lx = struct.unpack("<4s5H3I2H", hdr)
+        _require(
+            (sig, v, f, m, t, d, h, ln) == (_SIG_LFH, version, flags, method, time, date, crc, nl)
+        )
+        _require(read(local + 30, nl) == raw and lx <= 89)
+        lwide = lu == _ZIP64_LIMIT_32
+        _require(lwide == (lc == _ZIP64_LIMIT_32))
+        _require(version == (45 if xl or lwide else 20) and (wide or version == 20))
+        _require(
+            i
+            or (
+                not flags
+                and not xl
+                and version == 20
+                and name == MIMETYPE_NAME
+                and u == 27
+                and crc == zlib.crc32(MIMETYPE_VALUE)
             )
         )
-
-    if pos != cd_size:
-        raise AuditumError(AUDITUM_E_INVALID_ZIP, "Trailing bytes inside Central Directory")
-
-    # Verify Entry #1 is mimetype at exact offset 0 (filename at 30, payload at 38)
-    first = entries[0]
-    if first.name != MIMETYPE_NAME or first.lfh_offset != 0:
-        raise AuditumError(
-            AUDITUM_E_MIMETYPE_MISSING,
-            "First archive entry MUST be 'mimetype' at byte offset 0",
-            path=first.name,
+        sizes, pad = _resolve(read(local + 30 + nl, lx), lu, lc)
+        _require(sizes == (u, c))
+        data = local + 30 + nl + lx
+        if pad:
+            _require(sec == 1 and len(pad) >= 4)
+            tag, sz = struct.unpack_from("<HH", pad)
+            _require(tag in (0x4155, 0xD935))
+            prefix = b"" if tag == 0x4155 else b"@\0"
+            expected = (-(data - len(pad))) % 64
+            if 0 < expected < 4 + len(prefix):
+                expected += 64
+            _require(expected == len(pad) == 4 + sz and pad[4:] == prefix.ljust(sz, b"\0"))
+        next_local = data + c
+        _require(next_local <= offset)
+        result.append(
+            ZipEntryMeta(name, method, flags, crc, c, u, local, data, lx, made, attrs, time, date)
         )
-    if first.data_offset != 38:
-        raise AuditumError(
-            AUDITUM_E_MIMETYPE_EXTRA_FIELD,
-            f"mimetype payload MUST start at fixed byte offset 38, got {first.data_offset}",
-            path=MIMETYPE_NAME,
+    _require(pos == size and next_local == offset)
+    for name in names:
+        _require(
+            not any(parent.as_posix() in names for parent in Path(name).parents),
+            "File/directory collision",
+            AUDITUM_E_UNSAFE_PATH,
         )
-    if first.comp_size != len(MIMETYPE_VALUE) or first.uncomp_size != len(MIMETYPE_VALUE):
-        raise AuditumError(
-            AUDITUM_E_MIMETYPE_INVALID,
-            f"mimetype payload must be exactly {len(MIMETYPE_VALUE)} bytes",
-            path=MIMETYPE_NAME,
-        )
-    fp.seek(38)
-    mt_payload = fp.read(len(MIMETYPE_VALUE))
-    if mt_payload != MIMETYPE_VALUE:
-        raise AuditumError(
-            AUDITUM_E_MIMETYPE_INVALID,
-            f"Invalid mimetype payload {mt_payload!r}; expected {MIMETYPE_VALUE!r}",
-            path=MIMETYPE_NAME,
-        )
-    if (zlib.crc32(mt_payload) & 0xFFFFFFFF) != first.crc32:
-        raise AuditumError(AUDITUM_E_MIMETYPE_INVALID, "mimetype CRC-32 mismatch", path=MIMETYPE_NAME)
-
-    # Verify manifest.json exists and is the FINAL entry before Central Directory
-    if MANIFEST_NAME not in seen_names:
-        raise AuditumError(AUDITUM_E_MANIFEST_MISSING, "Archive is missing required manifest.json")
-    if entries[-1].name != MANIFEST_NAME:
-        raise AuditumError(
-            AUDITUM_E_MANIFEST_NOT_LAST,
-            f"manifest.json MUST be the final archive entry before Central Directory (last entry was {entries[-1].name!r})",
-            path=MANIFEST_NAME,
-        )
-
-    return entries
+    _require(MANIFEST_NAME in names, "Missing manifest", AUDITUM_E_MANIFEST_MISSING)
+    _require(result[-1].name == MANIFEST_NAME, "Manifest must be last", AUDITUM_E_MANIFEST_NOT_LAST)
+    _require(
+        tail <= min(1048576, limits.max_tail_compressed_bytes),
+        "Tail too large",
+        AUDITUM_E_TAIL_TOO_LARGE,
+    )
+    return result
 
 
 def _read_entry_bytes_bounded(
@@ -1071,7 +904,9 @@ def _read_entry_bytes_bounded(
     if entry.method == METHOD_STORED:
         data = fp.read(entry.comp_size)
         if len(data) != entry.uncomp_size:
-            raise AuditumError(AUDITUM_E_INVALID_ZIP, f"Truncated STORED payload for {entry.name}", path=entry.name)
+            raise AuditumError(
+                AUDITUM_E_INVALID_ZIP, f"Truncated STORED payload for {entry.name}", path=entry.name
+            )
     else:
         decomp = zlib.decompressobj(wbits=-15)
         out = bytearray()
@@ -1094,6 +929,7 @@ def _read_entry_bytes_bounded(
                     f"Corrupt DEFLATE stream in {entry.name}: {exc}",
                     path=entry.name,
                 ) from exc
+            _require(not decomp.unused_data, "Trailing compressed bytes")
             out.extend(piece)
             if len(out) > max_out or decomp.unconsumed_tail:
                 raise AuditumError(
@@ -1101,8 +937,9 @@ def _read_entry_bytes_bounded(
                     f"Actual inflated size exceeds declared uncompressed size for {entry.name}",
                     path=entry.name,
                 )
+        _require(decomp.eof and not decomp.unused_data, "Incomplete or trailing raw stream")
         try:
-            tail = decomp.flush(max_out - len(out) + 1)
+            tail = decomp.flush()
         except zlib.error as exc:
             raise AuditumError(
                 AUDITUM_E_INVALID_ZIP,
@@ -1169,14 +1006,13 @@ def read_auditum_zip(
 ) -> ContainerData:
     """Open, preflight, and structurally verify a packed .auditum OCF-ZIP64 archive."""
     path = Path(archive_path)
-    if not path.is_file():
+    if path.is_symlink() or not path.is_file():
         raise AuditumError(AUDITUM_E_INVALID_ZIP, f"Archive file not found: {path}", path=str(path))
 
-    file_size = path.stat().st_size
     warnings: list[VerificationIssue] = []
 
     with path.open("rb") as fp:
-        entries = _read_and_preflight_zip_index(fp, file_size, limits)
+        entries = _read_and_preflight_zip_index(fp, os.fstat(fp.fileno()).st_size, limits)
         entry_map = {e.name: e for e in entries}
 
         # Check tail cap (manifest.json + optional AUDITUM.md)
@@ -1237,6 +1073,7 @@ def read_auditum_zip(
                 path=missing[0],
             )
 
+        _require(list(entry_map) == sorted(entry_map, key=section_order_key), "Section order")
         payloads: dict[str, bytes] = {}
         entry_digests: dict[str, tuple[int, str]] = {}
 
@@ -1297,7 +1134,9 @@ def read_auditum_dir(
     """Walk and structurally verify an unpacked .auditum.d/ directory bundle."""
     root = Path(dir_path)
     if not root.is_dir():
-        raise AuditumError(AUDITUM_E_INVALID_ZIP, f"Directory bundle not found: {root}", path=str(root))
+        raise AuditumError(
+            AUDITUM_E_INVALID_ZIP, f"Directory bundle not found: {root}", path=str(root)
+        )
     if root.is_symlink():
         raise AuditumError(
             AUDITUM_E_PROHIBITED_ENTRY_TYPE,
@@ -1306,7 +1145,7 @@ def read_auditum_dir(
         )
 
     files: dict[str, Path] = {}
-    total_metadata_bytes = 0
+    total_metadata_bytes = media_bytes = 0
 
     for current_root, dirnames, filenames in os.walk(root, followlinks=False):
         dirnames.sort()
@@ -1316,6 +1155,7 @@ def read_auditum_dir(
         # Reject symlinked subdirectories immediately
         for dname in dirnames:
             dpath = cur_path / dname
+            validate_archive_path(dpath.relative_to(root).as_posix(), limits=limits)
             st = dpath.lstat()
             if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
                 rel = dpath.relative_to(root).as_posix()
@@ -1349,6 +1189,11 @@ def read_auditum_dir(
                     f"Bundle entry count exceeds limit {limits.max_entries}",
                     path=rel_valid,
                 )
+            if rel_valid.startswith("media/"):
+                media_bytes += st.st_size
+                _require(
+                    media_bytes <= limits.max_media_bytes, "Media budget", AUDITUM_E_LIMIT_EXCEEDED
+                )
             if not rel_valid.startswith("media/"):
                 total_metadata_bytes += st.st_size
                 if total_metadata_bytes > limits.max_metadata_bytes:
@@ -1358,6 +1203,7 @@ def read_auditum_dir(
                         path=rel_valid,
                     )
 
+    _require(MIMETYPE_NAME in files, "Missing mimetype", AUDITUM_E_MIMETYPE_MISSING)
     if MIMETYPE_NAME in files:
         mt_bytes = files[MIMETYPE_NAME].read_bytes()
         if mt_bytes != MIMETYPE_VALUE:
@@ -1487,10 +1333,16 @@ def locate_media_slice(
 ) -> MediaSlice | None:
     """Locate zero-copy byte range [data_start, data_end) for a STORED media entry."""
     p = Path(archive_path)
-    file_size = p.stat().st_size
+    _require(not p.is_symlink() and p.is_file(), "Invalid archive path")
     prefix = f"media/sha256/{media_sha256}."
     with p.open("rb") as fp:
-        entries = _read_and_preflight_zip_index(fp, file_size, limits)
+        entries = _read_and_preflight_zip_index(fp, os.fstat(fp.fileno()).st_size, limits)
+        mf = _read_entry_bytes_bounded(fp, entries[-1], limits)
+        ok, manifest = verify_canonical_jcs(mf, max_depth=limits.max_json_depth)
+        _require(ok, "Noncanonical manifest", AUDITUM_E_NON_CANONICAL_JCS)
+        from .dag import _validate_manifest
+
+        _validate_manifest(manifest, {e.name: e for e in entries}, limits=limits)
         for entry in entries:
             if entry.name.startswith(prefix):
                 return MediaSlice(
@@ -1507,12 +1359,17 @@ def unpack_archive_raw(
     archive_path: Path | str,
     output_dir: Path | str,
     *,
+    verify_signatures: bool = True,
     overwrite: bool = False,
     limits: ContainerLimits = DEFAULT_LIMITS,
 ) -> Path:
     """Losslessly unpack a verified .auditum archive into a .auditum.d/ directory atomically."""
     src = Path(archive_path)
     dst = Path(output_dir)
+    _require(
+        dst.resolve() != src.resolve() and dst.resolve() not in src.resolve().parents,
+        "Overlapping source and destination",
+    )
     if dst.exists():
         if not overwrite:
             raise AuditumError(
@@ -1535,7 +1392,8 @@ def unpack_archive_raw(
         for rel_path, raw_bytes in sorted(container.payloads.items()):
             target = tmp_dir / rel_path
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(raw_bytes)
+            with target.open("xb") as stream:
+                stream.write(raw_bytes)
             os.chmod(target, 0o644)
 
         # Stream media entries verbatim directly from packed archive
@@ -1547,7 +1405,7 @@ def unpack_archive_raw(
                 target.parent.mkdir(parents=True, exist_ok=True)
                 fp.seek(meta.data_offset)
                 remaining = meta.uncomp_size
-                with target.open("wb") as out_fp:
+                with target.open("xb") as out_fp:
                     while remaining > 0:
                         chunk = fp.read(min(_STREAM_CHUNK, remaining))
                         if not chunk:
@@ -1562,12 +1420,14 @@ def unpack_archive_raw(
 
         # Write manifest.json verbatim
         mf_file = tmp_dir / MANIFEST_NAME
-        mf_file.write_bytes(container.manifest_raw)
+        with mf_file.open("xb") as stream:
+            stream.write(container.manifest_raw)
         os.chmod(mf_file, 0o644)
 
-        if dst.exists() and overwrite:
-            shutil.rmtree(dst)
-        os.replace(tmp_dir, dst)
+        from .dag import _promote, verify
+
+        verify(tmp_dir, limits=limits, verify_signatures=verify_signatures).raise_if_invalid()
+        _promote(tmp_dir, dst, overwrite)
         return dst
     except Exception:
         shutil.rmtree(tmp_dir, ignore_errors=True)
@@ -1578,10 +1438,15 @@ def pack_dir_raw(
     source_dir: Path | str,
     output_archive: Path | str,
     *,
+    verify_signatures: bool = True,
     overwrite: bool = False,
     limits: ContainerLimits = DEFAULT_LIMITS,
 ) -> Path:
     """Pack a structurally verified .auditum.d/ directory into a deterministic .auditum archive."""
+    _require(
+        Path(source_dir).resolve() not in Path(output_archive).resolve().parents,
+        "Cannot pack inside bundle",
+    )
     container = read_auditum_dir(source_dir, limits=limits)
     root = Path(source_dir)
 
@@ -1600,6 +1465,7 @@ def pack_dir_raw(
         entries,
         output_archive,
         compression_overrides=comp_overrides,
+        verify_signatures=verify_signatures,
         overwrite=overwrite,
         limits=limits,
     )

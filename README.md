@@ -1,81 +1,63 @@
 # Auditum Record (`.auditum`)
 
-An **Auditum Record** is an open, self-contained file format for a registered act of listening, storing what was attended to alongside who or what listened, through which sensor or model, what was measured versus inferred or left uncertain, and what rules governed capture and sharing. Unlike an audio file or a fragile metadata sidecar, the listening account itself is the primary artifact: audio is an optional, revocable payload, so the same format cleanly holds field recordings, multi-model analyses, human notes, non-audio inscriptions, or a documented refusal to record. Every file is built to be played back across its audio and timeline layers, read directly by humans and machines, safely copied or redacted for sharing, and extended through non-destructive re-listening without overwriting earlier evidence.
+An **Auditum Record** carries a bounded act of listening. A wildlife recorder can register candidate species, a person can dispute an identification, and an archive can share both accounts while withholding a nesting location. The same format can carry speech-recognition results after audio was discarded, a non-audio inscription, or a refusal before capture. Audio is optional.
 
-*(Español: Un **Auditum Record** es un formato de archivo abierto y autocontenido para registrar un acto de escucha: conserva aquello a lo que se atendió junto con quién o qué escuchó, a través de qué sensor o modelo, qué se midió frente a lo que se infirió o quedó indeterminado, y qué reglas rigieron la captura y la circulación. Véase [`docs/guide.md`](docs/guide.md).)*
+*Un **Auditum Record** conserva un acto de escucha, lo que se atendió, quién o qué escuchó, qué se midió o infirió, qué quedó incierto y bajo qué condiciones puede circular. Puede incluir audio o documentar su ausencia.*
 
-## Design Goals
+Read the [guide](docs/guide.md), [normative draft](spec/auditum-1.0-draft.md), [profiles guide](docs/profiles.md) and [security limits](SECURITY.md).
 
-- **Vendor-agnostic Tier 0 Core**: Any operational listening pipeline (bioacoustics and passive acoustic monitoring, field recording and oral-history archives, ASR and audio-LLM inference, radio/environmental sensing, DAWs, assistive audio, or sound art) can emit a valid `.auditum` file with **zero third-party ecosystem lock-in**.
-- **Small and easy to implement**: A bare audio-absent or thin Tier 0 `.auditum` file fits in **~950 bytes** (3 ZIP entries: `mimetype`, one canonical layer JSON, `manifest.json`) and can be produced in **~60 lines of standard-library Python, JavaScript, Go, or Rust**.
-- **Lossless dual form**: Every packed immutable snapshot (`example.auditum`, MIME `application/vnd.auditum+zip`) maps 1-to-1 with an inspectable, Git-friendly unpacked directory bundle (`example.auditum.d/`).
-- **Zero-copy streaming playback**: Embedded audio entries are stored uncompressed (`Method 0 STORED`) and 64-byte aligned, enabling O(1) byte-range seeking via `File.slice()` locally in browsers and HTTP `Range` remotely without extracting the archive.
-- **Non-destructive append-only history**: Layers form a content-addressed **RFC 8785 (JCS)** SHA-256 Merkle DAG. Prior receipts and observations are never rewritten; re-listening, annotations, disputes, derivations, redactions, and content-free forgetting receipts attach as new immutable layers.
-- **Privacy by structure**: Sensitive or consent-scoped data (exact GPS coordinates, personal identifiers, private notes, owner-local policy prose) lives in Merkle-isolated `disclosures/` blobs that can be stripped on export without invalidating public layer hashes or Ed25519 signatures.
+## Start with Core
 
-## Minimal `.auditum` Container Structure
+Tier 0 (`auditum.core/1`) has no vendor, database, codec or vocabulary dependency. The minimal [unpacked example](conformance/vectors/unpacked/pos-01-minimal-tier0-bare.auditum.d/) contains three files. Its [packed example](conformance/vectors/pos-01-minimal-tier0-bare.auditum) occupies 984 bytes. Run the [82-line standalone emitter](examples/minimal_emitter.py) with `python3 -I examples/minimal_emitter.py example.auditum` to reproduce it using the standard library.
 
 ```text
-encounter.auditum (ZIP64; Method 0 STORED & Method 8 DEFLATE only; immutable snapshot)
-├── mimetype                          [Entry #1, STORED, extra_len=0] "application/vnd.auditum+zip"
-├── media/sha256/<64-hex>.<ext>       [Optional, STORED, 64B-aligned] 0..N audio payloads
-├── features/sha256/<64-hex>.<ext>    [Optional] dense DSP / spectrogram / embedding arrays
-├── previews/                         [Optional, STORED] waveform.svg, preview.opus
-├── disclosures/sha256/<64-hex>.json  [Optional] Merkle-isolated consent-scoped payloads
-├── layers/sha256/<64-hex>.json       [Required] immutable RFC 8785 JCS Merkle DAG nodes
-├── signatures/<hex>.<fp>.sig.json    [Optional] detached Ed25519 signatures over JCS layer bytes
-├── AUDITUM.md                        [Recommended, tail-adjacent] projection-safe human summary
-└── manifest.json                     [Required final entry before Central Directory]
+encounter.auditum.d/
+├── mimetype
+├── layers/sha256/<genesis-hex>.json
+└── manifest.json
 ```
 
-A minimal audio-absent or external-media Tier 0 archive requires only `mimetype`, one genesis `encounter` file under `layers/sha256/`, and `manifest.json` (~950–1,350 bytes packed).
+1. Write the exact 27 ASCII bytes `application/vnd.auditum+zip` to `mimetype`.
+2. Serialize one `encounter` with a subject, UTC timestamp and empty `parent_ids` using [RFC 8785 JCS](https://www.rfc-editor.org/rfc/rfc8785.html). Its SHA-256 hex names the layer file. Prefix that hex with `sha256:` for `genesis_id` and the sole `head_ids` value.
+3. Write the canonical manifest. Declare the layer's uncompressed size, digest, role and MIME. Use empty `profiles`, `required_profiles`, `logical_ids` and `media` arrays and projection `absent` for a bare encounter.
+4. Pack `mimetype` first with no compression or extra bytes, then the DEFLATE layer and final DEFLATE manifest. Follow §§2–3 of the specification for flags, timestamps, modes, ordering and validation. An archival or human-exchange pack also includes `AUDITUM.md`.
 
-## Repository Map
+## Playing, reading, multiplying and altering a record
 
-```text
-spec/
-  auditum-1.0-draft.md        Normative RFC 2119/8174 specification (Tier 0 & Tier 1; Tier 2/3 draft)
-schemas/v1/
-  manifest.schema.json        JSON Schema Draft 2020-12 for manifest.json
-  layer.schema.json           JSON Schema Draft 2020-12 for the 7 core layer kinds
-  signature.schema.json       JSON Schema Draft 2020-12 for detached Ed25519 signatures
-  disclosure.schema.json      JSON Schema Draft 2020-12 for Merkle-isolated disclosure blobs
-  collection.schema.json      Draft JSON Schema Draft 2020-12 for multi-encounter collections
-conformance/
-  jcs-vectors.json            Byte-level RFC 8785 JCS + SHA-256 cross-language test vectors
-  matrix.json                 Positive golden and negative adversarial conformance matrix
-  vectors/                    Generated deterministic binary .auditum & .auditum.d/ fixtures (8 positive, 10 negative)
-packages/
-  auditum-py/                 Zero-dependency Python reference library & CLI (optional cryptography extra for Ed25519)
-  auditum-ts/                 Zero-dependency, zero-WASM browser- and Node-safe TypeScript reference package (@auditum/core)
-docs/
-  guide.md                    Plain-language conceptual and engineering primer
-  profiles.md                 Profiles and cross-domain interoperability guide
-```
+- **Play.** A reader locates STORED media using bounded directory and local-header reads. A browser can expose the validated byte range as a zero-copy playback slice where supported. Full verification, seeking and decoding have their own costs. An empty record can display a timeline and attributed absences.
+- **Read.** The manifest indexes canonical JSON layers. The optional human summary has one deterministic rendering. A suppression rule limits what it may contain.
+- **Multiply.** An immutable packed snapshot (`.auditum`) and its working directory (`.auditum.d/`) preserve the same logical entry bytes. Different DEFLATE implementations can produce different ZIP bytes. Reproducibility of a given encoder is separate from cross-codec entry identity.
+- **Alter.** Add observations, annotations, disputes and derivations as new layers. A new projection can remove isolated disclosures while preserving earlier public layer bytes. A governed removal leaves a scoped forgetting receipt.
 
-## Status and What Does Not Exist Yet
+Tier 1 (`auditum.governance/1`) adds disclosure, release, removal and signature rules. A signature covers a layer. Media and snapshot claims require explicit bindings. A host must independently authorize export and any persistent forgetting decision. Review the entire derivative before sharing, including previews, features and extensions.
 
-**Current status: `[draft-spec]` `[source]` `[unit-tested]` (`auditum/1`, `1.0.0-draft`).**
+## Repository and evidence
 
-What currently exists and is locally unit-tested in this repository:
-- The normative draft specification (`spec/auditum-1.0-draft.md`) covering Tier 0 (`auditum.core/1`) and Tier 1 (`auditum.governance/1`), plus draft outlines for Tier 2 and Tier 3.
-- Five strict JSON Schema Draft 2020-12 contracts under `schemas/v1/`.
-- Seven byte-level RFC 8785 JCS test vectors (`conformance/jcs-vectors.json`) and 18 deterministic binary `.auditum` conformance fixtures (`conformance/vectors/`: 8 positive including a 984-byte bare Tier 0 archive, plus 10 negative adversarial fixtures).
-- Two vendor-neutral reference codecs (`packages/auditum-py/` using Python stdlib with an optional Ed25519 extra, and `packages/auditum-ts/` using Web Standards / WebCrypto `SubtleCrypto` with zero runtime dependencies or WASM), verified against the conformance matrix and bidirectional Python/TypeScript Ed25519 and redaction interoperability tests.
+| Resource | Scope |
+|---|---|
+| [Specification](spec/auditum-1.0-draft.md) | Draft Tier 0 and Tier 1 contracts, planned higher tiers |
+| [Five schemas](schemas/v1/) | Draft 2020-12 manifest, layer, disclosure, signature and planned collection |
+| [Canonicalization](conformance/jcs-vectors.json) | 11 positive byte-level vectors and 9 rejection inputs |
+| [Conformance matrix](conformance/matrix.json) | 19 positive, 40 negative and 9 host-context definitions, with separate runtime checks |
+| [Fixture index](conformance/vectors/vectors-index.json) | Materialized files, sizes and SHA-256 digests |
+| [Python](packages/auditum-py/) | Reference source and CLI, optional `cryptography` for Ed25519 |
+| [TypeScript](packages/auditum-ts/) | Reference source using Web Standards APIs and WebCrypto |
 
-**What does not exist yet:**
-- A frozen `v1.0.0` specification release or published PyPI/npm package releases.
-- A browser/PWA or desktop 4-mode reference player.
-- Completed IANA Vendor Tree media type registration for `application/vnd.auditum+zip`, upstream `libmagic` / Freedesktop `shared-mime-info` magic definitions, or macOS UTI / Quick Look extensions.
-- Live runtime qualification across external operational pipelines, production archives, or hosted public registries.
-- Finalized normative specifications for Tier 2 (`auditum.acoulogy/1`, `auditum.collection/1`) and Tier 3 (`auditum.sync/1`).
-- Third-party or ecosystem-specific profile packages (which live in their respective project repositories).
+## Status and what does not exist yet
 
-## Governance and Origin
+`[draft-spec]` `[source]` `[unit-tested]` apply to the draft and the tested source paths. The [matrix](conformance/matrix.json) separates offline validity, host decisions and runtime qualification. Both suites require the exact inventory of 19 positives, 40 negatives and one companion with byte lengths and digests from the [index](conformance/vectors/vectors-index.json). Each suite evaluates all nine host cases.
 
-The Auditum Record open standard was initiated by **Sonic Field Labs** as a vendor-neutral complement to [`LISTENING.md`](https://listening.md) (`LISTENING.md` declares prospective listening orientation; `.auditum` records a bounded listening encounter). Core conformance never depends on Sonic Field Labs software, protocols, or terminology; domain-specific vocabularies attach via reverse-DNS `profiles[]` and `ext` namespaces.
+TypeScript verifies Python-generated fixtures and compares uncompressed entries after repacking. Python verifies independently signed, projected and ZIP64 archives produced by the [TypeScript harness](packages/auditum-ts/test/emit-interop.ts). Both readers check the standalone emitter. See [CONTRIBUTING.md](CONTRIBUTING.md) for verification commands and [the Python guide](packages/auditum-py/README.md) for the host policy inputs.
 
-## License
+The following remain planned or unqualified.
 
-- Code, JSON Schemas, and conformance vectors are licensed under the **Apache License 2.0** ([`LICENSE`](LICENSE)).
-- Specification prose and documentation are available under **Apache License 2.0** or **CC-BY-4.0**, at your option.
+- A frozen v1.0.0, published PyPI/npm releases and IANA registration for `application/vnd.auditum+zip`.
+- A four-mode reference player, OS integration, cross-browser and live HTTP Range qualification.
+- Production archive qualification, operational third-party pipelines and ecosystem-specific adapters.
+- Normative Tier 2 collection/acoulogy and Tier 3 synchronization profiles.
+
+## Origin and licensing
+
+Sonic Field Labs initiated Auditum Record as an independent complement to [LISTENING.md](https://listening.md). Any operational listening pipeline can use Core. Domain vocabularies belong in opt-in profiles.
+
+Code, schemas and conformance vectors use [Apache-2.0](LICENSE). Specification and guide prose under `spec/` and `docs/` is available under Apache-2.0 or CC-BY-4.0 at your option. See [NOTICE](NOTICE).

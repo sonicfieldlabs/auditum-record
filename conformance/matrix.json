@@ -2,55 +2,104 @@
   "schema": "auditum.conformance.matrix/1",
   "spec_revision": "1.0.0-draft",
   "status": "declarative_matrix",
-  "note": "Declarative conformance vector matrix for auditum/1 (Tier 0 and Tier 1). Binary .auditum and .auditum.d/ fixture artifacts listed here are to be generated and verified identically by reference codec implementations.",
+  "note": "These are required outcomes for the current draft. Definitions may precede materialized binaries and updated codecs. A filename alone is not evidence of a pass. Preserve earlier evidence when superseding a fixture.",
+  "contract": {
+    "positive_vectors": "Each id names a packed <id>.auditum. profiles is the exact unordered set. Verify offline, then compare the logical unpacked entry bytes after a round trip. Do not compare compressed archives between encoders.",
+    "negative_vectors": "Each id names an isolated offline rejection. Report at least expected_error_code. All other fields and checks are valid or recomputed except the described defect and its direct consequences.",
+    "authorization_vectors": "Apply the stated host context to the named positive vector after successful offline verification. Host facts are external test inputs. No extra archive is implied.",
+    "fixture_properties": "Conditions on the constructed data.",
+    "executable_checks": "Assertions required of a codec or test harness. These lists specify expectations, not recorded runs.",
+    "future_runtime_checks": "Separate player, host or operational qualification. Never infer these results from fixture validation.",
+    "defaults": "All timestamps are UTC. Use synthetic content only. Reject hidden archive data. Rebuild generated summaries using section 7.2. For exports, review public fields for the audience and allow no extra artifacts or disclosures unless explicitly specified."
+  },
   "positive_vectors": [
     {
       "id": "pos-01-minimal-tier0-bare",
       "tier": "tier0",
       "title": "Minimal bare Tier 0 audio-absent Auditum Record",
-      "description": "Smallest conformant packed .auditum (~950-1350 B) with empty profiles[], zero media[], 3 core entries (mimetype, genesis encounter layer, manifest.json; optional AUDITUM.md omitted) and zero vendor extensions.",
       "profiles": [],
       "projection": "absent",
       "expected_result": "valid",
-      "spec_sections": ["2.3", "3.1", "4", "5", "6.2"],
-      "verifies": [
+      "spec_sections": [
+        "2.3",
+        "3.1",
+        "4",
+        "5",
+        "6.2"
+      ],
+      "fixture_properties": [
+        "A bare three-entry encounter with media: [], no profiles, no Markdown, and an attributed not_retained absence."
+      ],
+      "executable_checks": [
         "Fixed-offset mimetype magic bytes (offset 0 PK\\x03\\x04, offset 30 mimetype, offset 38 application/vnd.auditum+zip, STORED, extra_len=0)",
         "Deterministic DOS timestamp 1980-01-01 00:00:00 and exact manifest.entries coverage",
         "RFC 8785 JCS canonicalization and sha256 filename match",
         "Single genesis encounter layer with parent_ids: []",
         "Lossless pack <-> unpack round-trip with .auditum.d/"
-      ]
+      ],
+      "future_runtime_checks": []
     },
     {
       "id": "pos-02-bioacoustics-audiomoth-birdnet-redacted",
       "tier": "tier1",
       "title": "AudioMoth + BirdNET bioacoustics encounter with redacted projection",
-      "description": "Two-snapshot fixture pair: (a) local full archive with STORED 64B-aligned WAV, AudioMoth genesis encounter, Merkle-isolated endangered-species GPS disclosure, BirdNET observation layer, and human ornithologist dispute layer; (b) redacted projection stripping the GPS disclosure and appending a governance projection_receipt while preserving every prior public layer SHA-256.",
-      "profiles": ["auditum.governance/1", "org.birdnet.bioacoustics/1"],
+      "profiles": [
+        "auditum.governance/1",
+        "org.birdnet.bioacoustics/1"
+      ],
       "projection": "redacted",
       "expected_result": "valid",
-      "spec_sections": ["3.2", "5.1", "6.2", "6.3", "7.1", "7.2"],
-      "verifies": [
+      "spec_sections": [
+        "3.2",
+        "5.1",
+        "6.2",
+        "6.3",
+        "7.1",
+        "7.2",
+        "6.5"
+      ],
+      "fixture_properties": [
+        "Two-snapshot fixture pair: (a) local full archive with STORED 64B-aligned WAV, AudioMoth genesis encounter, Merkle-isolated endangered-species GPS disclosure, BirdNET observation layer, and human ornithologist dispute layer; (b) redacted projection stripping the GPS disclosure and appending a governance projection_receipt while preserving every prior public layer SHA-256.",
+        "The full companion is pairs/pos-02-bioacoustics-audiomoth-birdnet-full.auditum. Before projection it carries a grant for public_bioacoustics by cloud-forest-stewardship-board. Strip all disclosures by default. Use unavailable for omitted GPS and disclosure:sha256:<hex> as its subject."
+      ],
+      "executable_checks": [
         "STORED 64-byte aligned media/sha256/<hex>.wav entry",
         "Reverse-DNS ext[\"org.birdnet.bioacoustics/1\"] preserved verbatim across projections",
         "Merkle-isolated disclosures/sha256/<hex>.json dropped cleanly without changing prior layer digests",
-        "Projection-safe AUDITUM.md omits stripped GPS coordinates and reports attributed absence",
-        "Non-local embedded audio requires matching non-revoked media_release"
-      ]
+        "Projection-safe AUDITUM.md omits stripped GPS coordinates and counts the attributed absence recorded in the receipt.",
+        "Non-local embedded audio requires matching non-revoked media_release",
+        "Compare every retained layer with the full companion. Check the receipt against the exact dropped digest and scan all decompressed entries and names for the private marker."
+      ],
+      "future_runtime_checks": []
     },
     {
       "id": "pos-03-whisper-asr-redacted-speech",
       "tier": "tier1",
-      "title": "Whisper/ASR pipeline with speech-privacy policy refusal and redacted audio",
-      "description": "Operational speech-processing pipeline emitting an observation layer (model weights_sha256, input_sha256, confidence-scored tiers) alongside a governance policy_ref (content_included: false) and withheld raw speech audio (status: withheld, absence_kind: refused).",
-      "profiles": ["auditum.governance/1", "org.speech.asr/1"],
+      "title": "ASR speech discarded after processing, private transcript isolated",
+      "profiles": [
+        "auditum.governance/1",
+        "org.speech.asr/1"
+      ],
       "projection": "redacted",
       "expected_result": "valid",
-      "spec_sections": ["5.1", "6.2", "7.2", "8"],
-      "verifies": [
-        "media[].status == withheld with absence_kind and attributed_to and no embedded media/ path",
-        "governance policy_ref enforces content_included: false",
-        "AUDITUM.md suppresses forbidden untyped prose and binds projection + head_ids",
+      "spec_sections": [
+        "5.1",
+        "6.2",
+        "7.1",
+        "7.2",
+        "8"
+      ],
+      "fixture_properties": [
+        "Synthetic full source has an ASR observation with confidence, input and weights digests and one disclosure reference. Its only private text is the disclosure payload marker PRIVATE_TRANSCRIPT_03. Include the policy_ref with content_included false. No ungranted text in a public layer.",
+        "Discard raw speech after inference. Use status withheld, absence_kind not_retained in the descriptor and policy evidence. Produce redacted with a projection_receipt for the omitted disclosure (unavailable), no disclosure allowlist and no audio bytes.",
+        "Construct the local full source in the test harness for comparison. Its disclosure is the only occurrence of PRIVATE_TRANSCRIPT_03."
+      ],
+      "executable_checks": [
+        "Assert exact public layer preservation and real disclosure omission from the source, with a matching typed absence in the receipt.",
+        "Search every output path and every decompressed entry, including public JSON, summaries and binary artifacts, for PRIVATE_TRANSCRIPT_03. Expect zero matches and no audio or retrieval URI.",
+        "Check not_retained and named attribution. The independent prose suppression case is pos-12."
+      ],
+      "future_runtime_checks": [
         "Mode 3 absence playback renders timeline without missing-media failure"
       ]
     },
@@ -58,14 +107,25 @@
       "id": "pos-04-decision-only-refusal",
       "tier": "tier1",
       "title": "Decision-only pre-capture refusal record",
-      "description": "Bounded encounter refused before audio capture occurred: genesis encounter with media_absence (absence_kind: refused) plus child governance refusal layer, empty media[] or status: absent entry.",
-      "profiles": ["auditum.governance/1"],
+      "profiles": [
+        "auditum.governance/1"
+      ],
       "projection": "absent",
       "expected_result": "valid",
-      "spec_sections": ["1.3", "5.1", "6.2", "8"],
-      "verifies": [
+      "spec_sections": [
+        "1.3",
+        "5.1",
+        "6.2",
+        "8"
+      ],
+      "fixture_properties": [
+        "Bounded encounter refused before audio capture occurred: genesis encounter with media_absence (absence_kind: refused) plus child governance refusal layer, empty media[] or status: absent entry."
+      ],
+      "executable_checks": [
         "Zero-audio refusal archive validates cleanly without dummy audio",
-        "attributed_to explicitly identifies governing rule/gate",
+        "attributed_to explicitly identifies governing rule/gate"
+      ],
+      "future_runtime_checks": [
         "Mode 3 absence playback displays refusal attribution"
       ]
     },
@@ -73,29 +133,44 @@
       "id": "pos-05-non-audio-inscription",
       "tier": "tier0",
       "title": "Non-audio inscription encounter (score/telemetry/field notes)",
-      "description": "Listening encounter without an audio recording (absence_kind: non_audio) carrying structured human observation tiers, time_basis: unanchored or utc_iso, and an optional binary feature/telemetry artifact under features/.",
       "profiles": [],
       "projection": "absent",
       "expected_result": "valid",
-      "spec_sections": ["5.1", "6.2", "8"],
-      "verifies": [
+      "spec_sections": [
+        "5.1",
+        "6.2",
+        "8"
+      ],
+      "fixture_properties": [
+        "A non_audio encounter with status absent, human unanchored tiers and one referenced, approved non-audio telemetry feature."
+      ],
+      "executable_checks": [
         "First-class non-audio encounter with absence_kind: non_audio",
         "features/sha256/<hex> declared in manifest.entries and referenced from observation.feature_refs"
-      ]
+      ],
+      "future_runtime_checks": []
     },
     {
       "id": "pos-06-plural-disagreement-fork",
       "tier": "tier0",
       "title": "Multi-listener forked DAG with open and resolved disputes",
-      "description": "Two concurrent observation branches (human listener and model pass) producing multiple manifest.head_ids[], plus a dispute layer linking both competing layer IDs without erasing either (testing both open status and resolved status with mandatory resolution_note).",
       "profiles": [],
       "projection": "thin",
       "expected_result": "valid",
-      "spec_sections": ["5", "6.2", "8"],
-      "verifies": [
+      "spec_sections": [
+        "5",
+        "6.2",
+        "8"
+      ],
+      "fixture_properties": [
+        "Two sibling observation branches (human and model). An open dispute descending from the human observation targets both. A resolved dispute descending only from the open dispute repeats both targets with an attributable resolution_note. The model and resolved dispute are the two tips. Use an external media descriptor and a permitted resolver."
+      ],
+      "executable_checks": [
         "Multiple head_ids[] represent unmerged plural branches cleanly",
         "dispute layer preserves both competing observations without consensus overwrite",
-        "external media entry with resolvers[] validates in thin projection",
+        "external media entry with resolvers[] validates in thin projection"
+      ],
+      "future_runtime_checks": [
         "Mode 4 plural/diff replay identifies divergence window"
       ]
     },
@@ -103,30 +178,283 @@
       "id": "pos-07-pruned-ancestor-forgetting",
       "tier": "tier1",
       "title": "Pruned-ancestor DAG with content-free forgetting receipt",
-      "description": "Archive where an earlier observation layer and media payload have been purged, leaving a content-free forgetting layer (content_included: false) listing the pruned layer/media/disclosure hashes so downstream DAG validation succeeds.",
-      "profiles": ["auditum.governance/1"],
+      "profiles": [
+        "auditum.governance/1"
+      ],
       "projection": "redacted",
       "expected_result": "valid",
-      "spec_sections": ["6.2", "10.1"],
-      "verifies": [
-        "Missing parent_id is accepted iff listed in forgetting.pruned_layer_ids[]",
+      "spec_sections": [
+        "6.4",
+        "6.6",
+        "10.1"
+      ],
+      "fixture_properties": [
+        "Graph G -> X -> A -> F. G is the encounter, X a pruned observation, A an annotation targeting X, F an unsigned forgetting receipt with encounter scope. Remove X, the identity disclosure and media. Use the same synthetic media digest as pos-08."
+      ],
+      "executable_checks": [
+        "In standalone verification, accept the missing parent only with a reachable, structurally valid forgetting receipt naming its exact ID.",
         "forgetting layer enforces content_included: false",
-        "Tombstone export blocks re-import resurrection of pruned hashes"
+        "Reconstruct exactly the two tips G and F. Report declared_pruned without host evidence. Never synthesize an edge from G to A."
+      ],
+      "future_runtime_checks": [
+        "Exercise a persistent scoped ledger across backup restoration and subsequent synchronization."
       ]
     },
     {
       "id": "pos-08-ed25519-signed-chain",
       "tier": "tier1",
       "title": "Ed25519 detached signatures over JCS layer chain",
-      "description": "Encounter + observation + annotation chain with detached Ed25519 signatures under signatures/<layer-hex>.<key-fp>.sig.json verifying raw JCS UTF-8 bytes and key_fingerprint == sha256(raw_pubkey)[:16].",
-      "profiles": ["auditum.governance/1"],
+      "profiles": [
+        "auditum.governance/1",
+        "org.example.custom/1"
+      ],
       "projection": "full",
       "expected_result": "valid",
-      "spec_sections": ["4", "7.3"],
-      "verifies": [
+      "spec_sections": [
+        "4",
+        "7.3"
+      ],
+      "fixture_properties": [
+        "Encounter + observation + annotation chain with detached Ed25519 signatures under signatures/<layer-hex>.<key-fp>.sig.json verifying raw JCS UTF-8 bytes and key_fingerprint == sha256(raw_pubkey)[:16].",
+        "The signed genesis binds m0 via media_bindings. No snapshot attestation. No release required for local-only full."
+      ],
+      "executable_checks": [
         "Detached Ed25519 signature verification against raw JCS bytes in both Python and WebCrypto SubtleCrypto",
         "key_fingerprint matches first 16 hex chars of SHA-256(raw 32-byte pubkey)",
-        "Unknown ext namespace preserved alongside valid signature"
+        "Unknown ext namespace preserved alongside valid signature",
+        "Compare byte length, MIME and digest with the signed binding. Report the unsigned manifest separately."
+      ],
+      "future_runtime_checks": []
+    },
+    {
+      "id": "pos-09-unknown-extension",
+      "tier": "tier0",
+      "title": "Advisory extension with a real parent",
+      "profiles": [
+        "org.example.instrument/1"
+      ],
+      "projection": "absent",
+      "expected_result": "valid",
+      "spec_sections": [
+        "3.1",
+        "6.1",
+        "6.3"
+      ],
+      "fixture_properties": [
+        "A genesis and an org.example.instrument/calibration child with nonempty parent_ids, an ext value under the declared profile and opaque extensions/org.example.instrument/1/result.bin. No required profiles."
+      ],
+      "executable_checks": [
+        "Preserve unknown JSON values, child layer bytes and extension file bytes exactly.",
+        "Place the extension between signatures and the optional summary in section order."
+      ],
+      "future_runtime_checks": []
+    },
+    {
+      "id": "pos-10-legacy-digests-logical-ids",
+      "tier": "tier0",
+      "title": "External identity and an earlier receipt",
+      "profiles": [],
+      "projection": "absent",
+      "expected_result": "valid",
+      "spec_sections": [
+        "4",
+        "5",
+        "6.1"
+      ],
+      "fixture_properties": [
+        "Include logical_ids containing urn:example:recorder:17 and survey-42, and an encounter with legacy_digests carrying alg sha256, the SHA-256 of UTF-8 legacy-sample and canonicalization raw-utf8."
+      ],
+      "executable_checks": [
+        "Preserve all three legacy fields and both logical IDs verbatim. Compute genesis_id from JCS of the new layer."
+      ],
+      "future_runtime_checks": []
+    },
+    {
+      "id": "pos-11-derivation",
+      "tier": "tier0",
+      "title": "Derived output remains a separate subject",
+      "profiles": [],
+      "projection": "full",
+      "expected_result": "valid",
+      "spec_sections": [
+        "6.2",
+        "6.6"
+      ],
+      "fixture_properties": [
+        "Distinct embedded inputs m0 and output m1. Append a derivation with operation downmix, input_media_refs [m0], output_media_refs [m1], new_subject true and reversibility lossy."
+      ],
+      "executable_checks": [
+        "Resolve the two media references, preserve genesis and identify the derivation as sole head."
+      ],
+      "future_runtime_checks": []
+    },
+    {
+      "id": "pos-12-markdown-suppressed",
+      "tier": "tier1",
+      "title": "Permitted public prose excluded from Markdown",
+      "profiles": [
+        "auditum.governance/1"
+      ],
+      "projection": "absent",
+      "expected_result": "valid",
+      "spec_sections": [
+        "6.2",
+        "7.2"
+      ],
+      "fixture_properties": [
+        "Empty media. One encounter (subject PUBLIC_SUBJECT_12), one observation (summary PUBLIC_SUMMARY_12), one annotation (title PUBLIC_TITLE_12), one policy_ref with rules_applied [no-untyped-prose]. No absences. Include AUDITUM.md."
+      ],
+      "executable_checks": [
+        "The markers remain in public JSON. None appears in Markdown. Compare the exact frontmatter and suppressed body with markdown_contract.",
+        "Repeat rendering with no_untyped_prose, structured-headers-only, no-free-text and suppress-free-text, recomputing layer IDs. All suppress. An unrelated free-text substring does not."
+      ],
+      "future_runtime_checks": []
+    },
+    {
+      "id": "pos-13-expiring-release",
+      "tier": "tier1",
+      "title": "Inspectable historical release",
+      "profiles": [
+        "auditum.governance/1"
+      ],
+      "projection": "redacted",
+      "expected_result": "valid",
+      "spec_sections": [
+        "6.5",
+        "7.1"
+      ],
+      "fixture_properties": [
+        "One embedded media digest. Grant it to research by steward at 2026-12-27T09:00:00Z, expires_at 2026-12-27T10:00:00Z. Append a redacted projection_receipt with empty stripping arrays."
+      ],
+      "executable_checks": [
+        "Verify offline without consulting current time. Evaluate export in authorization_vectors."
+      ],
+      "future_runtime_checks": []
+    },
+    {
+      "id": "pos-14-concurrent-revocation",
+      "tier": "tier1",
+      "title": "Concurrent decisions remain audience-specific",
+      "profiles": [
+        "auditum.governance/1"
+      ],
+      "projection": "redacted",
+      "expected_result": "valid",
+      "spec_sections": [
+        "6.4",
+        "6.5"
+      ],
+      "fixture_properties": [
+        "One embedded digest. At 09:00Z on 2026-12-27, steward grants both research and public. Two sibling decisions by steward descend from this grant. At 09:30Z one revokes research. At 09:45Z the other grants research. Join both tips with a redacted projection_receipt, stripping nothing."
+      ],
+      "executable_checks": [
+        "Verify structurally without deciding permission. Swapping parent order and recomputing affected IDs must leave authorization unchanged."
+      ],
+      "future_runtime_checks": []
+    },
+    {
+      "id": "pos-15-zip64-alignment",
+      "tier": "tier0",
+      "title": "Small forced ZIP64 record",
+      "profiles": [],
+      "projection": "full",
+      "expected_result": "valid",
+      "spec_sections": [
+        "2.3",
+        "3.2",
+        "3.4"
+      ],
+      "fixture_properties": [
+        "Force ZIP64 for small media sizes and CD offset plus ZIP64 EOCD and locator. Keep mimetype ordinary. Align the STORED payload after its 20-byte ZIP64 size extra."
+      ],
+      "executable_checks": [
+        "Resolve sentinels with exact field widths. Assert payload offset modulo 64 is zero.",
+        "Exercise the padding formula for all 64 starting residues with and without the ZIP64 size field using in-memory arithmetic."
+      ],
+      "future_runtime_checks": []
+    },
+    {
+      "id": "pos-16-tail-boundary",
+      "tier": "tier0",
+      "title": "CD fits, metadata extends outside the suffix",
+      "profiles": [],
+      "projection": "absent",
+      "expected_result": "valid",
+      "spec_sections": [
+        "3.3",
+        "3.4"
+      ],
+      "fixture_properties": [
+        "Many small deterministic layers and a summary. CD plus footer fits in 65536 bytes. Complete tail exceeds 65536 bytes, combined compressed metadata stays at most 32768 bytes."
+      ],
+      "executable_checks": [
+        "From a bounded range source read the suffix then the exact missing prefix. Reconstruct both metadata entries. Also check the inclusive 65536 and exclusive 65537 arithmetic boundary."
+      ],
+      "future_runtime_checks": [
+        "Serve with real HTTP Range support and a stable strong validator."
+      ]
+    },
+    {
+      "id": "pos-17-zip64-large-directory",
+      "tier": "tier0",
+      "title": "ZIP64 directory exceeds the initial suffix",
+      "profiles": [],
+      "projection": "absent",
+      "expected_result": "valid",
+      "spec_sections": [
+        "3.3",
+        "3.4"
+      ],
+      "fixture_properties": [
+        "Use enough small layers that cd_size exceeds 65536. Force ZIP64 EOCD 16-bit count sentinels even though the count is below 10000."
+      ],
+      "executable_checks": [
+        "Exercise both the bounded second request and the separate CD-prefix then missing-metadata strategy. Compare retrieved metadata with full validation."
+      ],
+      "future_runtime_checks": [
+        "Qualify large physical archives above 4 GiB using a bounded streaming host."
+      ]
+    },
+    {
+      "id": "pos-18-snapshot-attestation",
+      "tier": "tier1",
+      "title": "A signed snapshot with explicit media identity",
+      "profiles": [
+        "auditum.governance/1"
+      ],
+      "projection": "full",
+      "expected_result": "valid",
+      "spec_sections": [
+        "7.3"
+      ],
+      "fixture_properties": [
+        "A signed encounter with media_bindings for embedded m0 and a signed snapshot_attestation as sole head. Include auditum.governance/1 in required_profiles."
+      ],
+      "executable_checks": [
+        "Verify the selected-state digest using sorted parents in place of head_ids. Check the media bytes and host key trust separately.",
+        "Append a child in memory. The old signature remains valid but the attestation ceases to be current."
+      ],
+      "future_runtime_checks": []
+    },
+    {
+      "id": "pos-19-markdown-escaped",
+      "tier": "tier0",
+      "title": "Literal punctuation in permitted prose",
+      "profiles": [],
+      "projection": "absent",
+      "expected_result": "valid",
+      "spec_sections": [
+        "7.2",
+        "8"
+      ],
+      "fixture_properties": [
+        "Only the genesis, subject from markdown_contract. No media, media_absence or refusal. Include the canonical summary."
+      ],
+      "executable_checks": [
+        "Compare complete Markdown bytes with the parameterized golden data. Use the neutral empty-media fallback."
+      ],
+      "future_runtime_checks": [
+        "Display the subject as inert text in accessible human readers."
       ]
     }
   ],
@@ -135,91 +463,925 @@
       "id": "neg-01-compressed-mimetype",
       "tier": "tier0",
       "title": "DEFLATE-compressed mimetype entry",
-      "description": "mimetype entry stored with Method 8 (DEFLATE) instead of Method 0 (STORED).",
       "expected_result": "invalid",
       "expected_error_code": "AUDITUM_E_MIMETYPE_COMPRESSED",
-      "spec_sections": ["2.3"]
+      "spec_sections": [
+        "2.3"
+      ],
+      "fixture_properties": [
+        "mimetype entry stored with Method 8 (DEFLATE) instead of Method 0 (STORED)."
+      ],
+      "executable_checks": [
+        "Reject with the specified diagnostic."
+      ],
+      "future_runtime_checks": []
     },
     {
       "id": "neg-02-nonzero-mimetype-extra",
       "tier": "tier0",
       "title": "Non-zero extra field length on mimetype entry",
-      "description": "mimetype Local File Header contains extra_field_length > 0, shifting payload off fixed offset 38.",
       "expected_result": "invalid",
       "expected_error_code": "AUDITUM_E_MIMETYPE_EXTRA_FIELD",
-      "spec_sections": ["2.3"]
+      "spec_sections": [
+        "2.3"
+      ],
+      "fixture_properties": [
+        "mimetype Local File Header contains extra_field_length > 0, shifting payload off fixed offset 38."
+      ],
+      "executable_checks": [
+        "Reject with the specified diagnostic."
+      ],
+      "future_runtime_checks": []
     },
     {
       "id": "neg-03-non-canonical-jcs",
       "tier": "tier0",
       "title": "Non-canonical JSON in layer file",
-      "description": "Layer JSON has pretty-printed whitespace or unsorted keys even though filename matches SHA-256 of raw file bytes.",
       "expected_result": "invalid",
       "expected_error_code": "AUDITUM_E_NON_CANONICAL_JCS",
-      "spec_sections": ["4"]
+      "spec_sections": [
+        "4"
+      ],
+      "fixture_properties": [
+        "Layer JSON has pretty-printed whitespace or unsorted keys even though filename matches SHA-256 of raw file bytes."
+      ],
+      "executable_checks": [
+        "Reject with the specified diagnostic."
+      ],
+      "future_runtime_checks": []
     },
     {
       "id": "neg-04-tampered-ancestor-hash",
       "tier": "tier0",
-      "title": "Tampered historical layer bytes breaking digest",
-      "description": "One byte modified inside an ancestor layer file under layers/sha256/<hex>.json so SHA-256(bytes) != filename hex.",
+      "title": "Manifest digest mismatch alone",
       "expected_result": "invalid",
       "expected_error_code": "AUDITUM_E_DIGEST_MISMATCH",
-      "spec_sections": ["4", "6.1"]
+      "spec_sections": [
+        "4",
+        "6.1"
+      ],
+      "fixture_properties": [
+        "Only the manifest entry sha256 is incorrect. Keep byte count, canonical layer bytes, filename digest, references, ZIP sizes and CRC correct."
+      ],
+      "executable_checks": [
+        "Reject with the specified diagnostic."
+      ],
+      "future_runtime_checks": []
     },
     {
       "id": "neg-05-unexcused-missing-parent",
       "tier": "tier0",
       "title": "Missing parent layer without covering forgetting receipt",
-      "description": "Child observation references a parent_id absent from layers/ with no forgetting layer naming that hash in pruned_layer_ids[].",
       "expected_result": "invalid",
       "expected_error_code": "AUDITUM_E_MISSING_PARENT",
-      "spec_sections": ["6.2"]
+      "spec_sections": [
+        "6.2"
+      ],
+      "fixture_properties": [
+        "Child observation references a parent_id absent from layers/ with no forgetting layer naming that hash in pruned_layer_ids[]."
+      ],
+      "executable_checks": [
+        "Reject with the specified diagnostic."
+      ],
+      "future_runtime_checks": []
     },
     {
       "id": "neg-06-invalid-ed25519-signature",
       "tier": "tier1",
       "title": "Corrupted Ed25519 signature bytes",
-      "description": "Detached signature file passes JSON Schema but fails Ed25519 cryptographic verification over the target layer JCS bytes.",
       "expected_result": "invalid",
       "expected_error_code": "AUDITUM_E_INVALID_SIGNATURE",
-      "spec_sections": ["7.3"]
+      "spec_sections": [
+        "7.3"
+      ],
+      "fixture_properties": [
+        "Detached signature file passes JSON Schema but fails Ed25519 cryptographic verification over the target layer JCS bytes."
+      ],
+      "executable_checks": [
+        "Reject with the specified diagnostic."
+      ],
+      "future_runtime_checks": []
     },
     {
       "id": "neg-07-zip-slip-traversal",
       "tier": "tier0",
       "title": "ZIP path traversal entry (../escape.txt)",
-      "description": "Archive contains a relative path traversal segment '../' or leading '/' or backslash.",
       "expected_result": "invalid",
       "expected_error_code": "AUDITUM_E_UNSAFE_PATH",
-      "spec_sections": ["3.4"]
+      "spec_sections": [
+        "3.4"
+      ],
+      "fixture_properties": [
+        "Archive contains a relative path traversal segment '../' or leading '/' or backslash."
+      ],
+      "executable_checks": [
+        "Reject with the specified diagnostic."
+      ],
+      "future_runtime_checks": []
     },
     {
       "id": "neg-08-undeclared-ds-store",
       "tier": "tier0",
       "title": "Undeclared stray archive file (.DS_Store)",
-      "description": "Archive includes .DS_Store (or __MACOSX/) absent from manifest.json entries coverage map.",
       "expected_result": "invalid",
       "expected_error_code": "AUDITUM_E_UNDECLARED_ENTRY",
-      "spec_sections": ["3.4", "5"]
+      "spec_sections": [
+        "3.4",
+        "5"
+      ],
+      "fixture_properties": [
+        "Archive includes a regular .DS_Store file absent from manifest.json entries. Use a safe path and an ordinary LFH and CD record before the summary or final manifest."
+      ],
+      "executable_checks": [
+        "Reject with the specified diagnostic."
+      ],
+      "future_runtime_checks": []
     },
     {
       "id": "neg-09-packed-ephemeral-local",
       "tier": "tier1",
       "title": "Embedded bytes or local path on ephemeral_local media",
-      "description": "Archive declares media[].status == ephemeral_local while including embedded media path/bytes or external resolver path.",
       "expected_result": "invalid",
       "expected_error_code": "AUDITUM_E_EPHEMERAL_MEDIA_EXPORT",
-      "spec_sections": ["5.1", "10.1"]
+      "spec_sections": [
+        "5.1",
+        "10.1"
+      ],
+      "fixture_properties": [
+        "Archive declares media[].status == ephemeral_local while including embedded media path/bytes or external resolver path."
+      ],
+      "executable_checks": [
+        "Reject with the specified diagnostic."
+      ],
+      "future_runtime_checks": []
     },
     {
       "id": "neg-10-unreleased-nonlocal-audio",
       "tier": "tier1",
       "title": "Non-local embedded audio without valid media_release",
-      "description": "Redacted/shared projection under auditum.governance/1 embeds media bytes without a matching non-revoked governance media_release layer.",
       "expected_result": "invalid",
       "expected_error_code": "AUDITUM_E_MISSING_MEDIA_RELEASE",
-      "spec_sections": ["6.2", "10.1"]
+      "spec_sections": [
+        "6.2",
+        "10.1"
+      ],
+      "fixture_properties": [
+        "Redacted projection under auditum.governance/1 embeds media bytes without any reachable matching grant declaration. Include a projection_receipt."
+      ],
+      "executable_checks": [
+        "Reject with the specified diagnostic."
+      ],
+      "future_runtime_checks": []
+    },
+    {
+      "id": "neg-11-layer-filename-digest",
+      "tier": "tier0",
+      "title": "Incorrect independent layer address",
+      "expected_result": "invalid",
+      "expected_error_code": "AUDITUM_E_DIGEST_MISMATCH",
+      "spec_sections": [
+        "4",
+        "6.6"
+      ],
+      "fixture_properties": [
+        "Keep manifest entry digest and size equal to the canonical layer bytes. Rename that layer to a different hex digest and update its path and ID references to that wrong address. Recompute CRC. The filename check alone must detect the byte mismatch."
+      ],
+      "executable_checks": [
+        "Reject with the specified diagnostic."
+      ],
+      "future_runtime_checks": []
+    },
+    {
+      "id": "neg-12-unsupported-required-profile",
+      "tier": "tier0",
+      "title": "Unsupported required extension",
+      "expected_result": "invalid",
+      "expected_error_code": "AUDITUM_E_UNSUPPORTED_REQUIRED_PROFILE",
+      "spec_sections": [
+        "5",
+        "6.3"
+      ],
+      "fixture_properties": [
+        "Set profiles and required_profiles both to [org.example.unknown/1]. The reader supports Core and governance only."
+      ],
+      "executable_checks": [
+        "Reject with the specified diagnostic."
+      ],
+      "future_runtime_checks": []
+    },
+    {
+      "id": "neg-13-missing-disclosure",
+      "tier": "tier1",
+      "title": "Unaccounted missing disclosure",
+      "expected_result": "invalid",
+      "expected_error_code": "AUDITUM_E_DISCLOSURE_INVALID",
+      "spec_sections": [
+        "6.6",
+        "7.1"
+      ],
+      "fixture_properties": [
+        "Omit a referenced disclosure and its manifest entry without a stripping or forgetting receipt."
+      ],
+      "executable_checks": [
+        "Reject with the specified diagnostic."
+      ],
+      "future_runtime_checks": []
+    },
+    {
+      "id": "neg-14-orphan-disclosure",
+      "tier": "tier1",
+      "title": "Unreferenced disclosure",
+      "expected_result": "invalid",
+      "expected_error_code": "AUDITUM_E_DISCLOSURE_INVALID",
+      "spec_sections": [
+        "6.6",
+        "7.1"
+      ],
+      "fixture_properties": [
+        "Include and declare a valid disclosure with no public layer referencing it."
+      ],
+      "executable_checks": [
+        "Reject with the specified diagnostic."
+      ],
+      "future_runtime_checks": []
+    },
+    {
+      "id": "neg-15-ephemeral-resolver-uri",
+      "tier": "tier1",
+      "title": "Nested lease locator",
+      "expected_result": "invalid",
+      "expected_error_code": "AUDITUM_E_EPHEMERAL_MEDIA_EXPORT",
+      "spec_sections": [
+        "5.1",
+        "5.2"
+      ],
+      "fixture_properties": [
+        "An ephemeral_local descriptor includes a soft_bindings item whose resolver_uri is file:///example.wav. No direct path, resolvers or embedded payload."
+      ],
+      "executable_checks": [
+        "Reject with the specified diagnostic."
+      ],
+      "future_runtime_checks": []
+    },
+    {
+      "id": "neg-16-duplicate-media-id",
+      "tier": "tier0",
+      "title": "Duplicate media ID",
+      "expected_result": "invalid",
+      "expected_error_code": "AUDITUM_E_INVALID_MEDIA_ENTRY",
+      "spec_sections": [
+        "5.1",
+        "6.6"
+      ],
+      "fixture_properties": [
+        "Two otherwise valid absent descriptors use id m0 with different attributions."
+      ],
+      "executable_checks": [
+        "Reject with the specified diagnostic."
+      ],
+      "future_runtime_checks": []
+    },
+    {
+      "id": "neg-17-extension-root",
+      "tier": "tier0",
+      "title": "Extension without parent",
+      "expected_result": "invalid",
+      "expected_error_code": "AUDITUM_E_INVALID_LAYER",
+      "spec_sections": [
+        "6.1",
+        "6.4"
+      ],
+      "fixture_properties": [
+        "Declare an advisory profile and an otherwise valid extension layer with parent_ids empty beside the encounter."
+      ],
+      "executable_checks": [
+        "Reject with the specified diagnostic."
+      ],
+      "future_runtime_checks": []
+    },
+    {
+      "id": "neg-18-wrong-heads-after-pruning",
+      "tier": "tier1",
+      "title": "Missing surviving tip",
+      "expected_result": "invalid",
+      "expected_error_code": "AUDITUM_E_HEAD_INVALID",
+      "spec_sections": [
+        "6.4"
+      ],
+      "fixture_properties": [
+        "Use pos-07 but omit G from head_ids. Omit optional Markdown."
+      ],
+      "executable_checks": [
+        "Reject with the specified diagnostic."
+      ],
+      "future_runtime_checks": []
+    },
+    {
+      "id": "neg-19-stored-manifest",
+      "tier": "tier0",
+      "title": "Wrong method on final manifest",
+      "expected_result": "invalid",
+      "expected_error_code": "AUDITUM_E_UNSUPPORTED_COMPRESSION",
+      "spec_sections": [
+        "3.1"
+      ],
+      "fixture_properties": [
+        "Store the final manifest using method 0."
+      ],
+      "executable_checks": [
+        "Reject with the specified diagnostic."
+      ],
+      "future_runtime_checks": []
+    },
+    {
+      "id": "neg-20-stored-layer",
+      "tier": "tier0",
+      "title": "Wrong method on canonical layer",
+      "expected_result": "invalid",
+      "expected_error_code": "AUDITUM_E_UNSUPPORTED_COMPRESSION",
+      "spec_sections": [
+        "3.1"
+      ],
+      "fixture_properties": [
+        "Store a canonical layer using method 0 with matching CD and LFH. Omit the compression hint."
+      ],
+      "executable_checks": [
+        "Reject with the specified diagnostic."
+      ],
+      "future_runtime_checks": []
+    },
+    {
+      "id": "neg-21-manifest-not-last",
+      "tier": "tier0",
+      "title": "Wrong physical order",
+      "expected_result": "invalid",
+      "expected_error_code": "AUDITUM_E_MANIFEST_NOT_LAST",
+      "spec_sections": [
+        "3.1",
+        "3.4"
+      ],
+      "fixture_properties": [
+        "Put the manifest before a declared layer in both local and CD order."
+      ],
+      "executable_checks": [
+        "Reject with the specified diagnostic."
+      ],
+      "future_runtime_checks": []
+    },
+    {
+      "id": "neg-22-local-central-mismatch",
+      "tier": "tier0",
+      "title": "Inconsistent header pair",
+      "expected_result": "invalid",
+      "expected_error_code": "AUDITUM_E_INVALID_ZIP",
+      "spec_sections": [
+        "3.4"
+      ],
+      "fixture_properties": [
+        "Change only the LFH CRC of a layer. CD CRC and bytes remain correct."
+      ],
+      "executable_checks": [
+        "Reject with the specified diagnostic."
+      ],
+      "future_runtime_checks": []
+    },
+    {
+      "id": "neg-23-cd-surplus",
+      "tier": "tier0",
+      "title": "Unconsumed central directory bytes",
+      "expected_result": "invalid",
+      "expected_error_code": "AUDITUM_E_INVALID_ZIP",
+      "spec_sections": [
+        "3.4"
+      ],
+      "fixture_properties": [
+        "Insert a byte inside the end of the declared CD span, count unchanged, adjust cd_size."
+      ],
+      "executable_checks": [
+        "Reject with the specified diagnostic."
+      ],
+      "future_runtime_checks": []
+    },
+    {
+      "id": "neg-24-zip64-sentinel",
+      "tier": "tier0",
+      "title": "Missing ZIP64 replacement",
+      "expected_result": "invalid",
+      "expected_error_code": "AUDITUM_E_INVALID_ZIP",
+      "spec_sections": [
+        "3.4"
+      ],
+      "fixture_properties": [
+        "Set a sentinel for the CD offset with no ZIP64 record or locator."
+      ],
+      "executable_checks": [
+        "Reject with the specified diagnostic."
+      ],
+      "future_runtime_checks": []
+    },
+    {
+      "id": "neg-25-archive-comment",
+      "tier": "tier0",
+      "title": "Nonempty archive comment",
+      "expected_result": "invalid",
+      "expected_error_code": "AUDITUM_E_INVALID_ZIP",
+      "spec_sections": [
+        "3.3",
+        "3.4"
+      ],
+      "fixture_properties": [
+        "Include a one-byte ZIP archive comment with matching EOCD comment length."
+      ],
+      "executable_checks": [
+        "Reject with the specified diagnostic."
+      ],
+      "future_runtime_checks": []
+    },
+    {
+      "id": "neg-26-markdown-policy",
+      "tier": "tier1",
+      "title": "Prose in suppressed Markdown",
+      "expected_result": "invalid",
+      "expected_error_code": "AUDITUM_E_MARKDOWN_INVALID",
+      "spec_sections": [
+        "7.2"
+      ],
+      "fixture_properties": [
+        "Use pos-12 with the public observation summary copied into Markdown. Recompute its entry digest and length."
+      ],
+      "executable_checks": [
+        "Reject with the specified diagnostic."
+      ],
+      "future_runtime_checks": []
+    },
+    {
+      "id": "neg-27-markdown-frontmatter",
+      "tier": "tier0",
+      "title": "Invalid frontmatter type",
+      "expected_result": "invalid",
+      "expected_error_code": "AUDITUM_E_MARKDOWN_INVALID",
+      "spec_sections": [
+        "7.2"
+      ],
+      "fixture_properties": [
+        "Use pos-19 with scalar media_status in place of the sequence. Recompute entry metadata."
+      ],
+      "executable_checks": [
+        "Reject with the specified diagnostic."
+      ],
+      "future_runtime_checks": []
+    },
+    {
+      "id": "neg-28-feature-digest",
+      "tier": "tier0",
+      "title": "Inconsistent feature address",
+      "expected_result": "invalid",
+      "expected_error_code": "AUDITUM_E_DIGEST_MISMATCH",
+      "spec_sections": [
+        "6.6"
+      ],
+      "fixture_properties": [
+        "Rename the feature in pos-05 using the wrong digest and keep manifest bytes and sha256 accurate. Point the feature reference to the renamed path."
+      ],
+      "executable_checks": [
+        "Reject with the specified diagnostic."
+      ],
+      "future_runtime_checks": []
+    },
+    {
+      "id": "neg-29-unknown-media-ref",
+      "tier": "tier0",
+      "title": "Unresolved media target",
+      "expected_result": "invalid",
+      "expected_error_code": "AUDITUM_E_INVALID_MEDIA_ENTRY",
+      "spec_sections": [
+        "6.6"
+      ],
+      "fixture_properties": [
+        "An observation references a media ID absent from the manifest."
+      ],
+      "executable_checks": [
+        "Reject with the specified diagnostic."
+      ],
+      "future_runtime_checks": []
+    },
+    {
+      "id": "neg-30-required-not-declared",
+      "tier": "tier0",
+      "title": "Required profile omitted from profiles",
+      "expected_result": "invalid",
+      "expected_error_code": "AUDITUM_E_INVALID_MANIFEST",
+      "spec_sections": [
+        "6.3"
+      ],
+      "fixture_properties": [
+        "Set profiles empty and required_profiles to [auditum.core/1]. This profile is known."
+      ],
+      "executable_checks": [
+        "Reject with the specified diagnostic."
+      ],
+      "future_runtime_checks": []
+    },
+    {
+      "id": "neg-31-release-on-refusal",
+      "tier": "tier1",
+      "title": "Conflicting governance fields",
+      "expected_result": "invalid",
+      "expected_error_code": "AUDITUM_E_INVALID_LAYER",
+      "spec_sections": [
+        "6.2"
+      ],
+      "fixture_properties": [
+        "Place a media_releases item on an otherwise valid refusal."
+      ],
+      "executable_checks": [
+        "Reject with the specified diagnostic."
+      ],
+      "future_runtime_checks": []
+    },
+    {
+      "id": "neg-32-unresolved-target",
+      "tier": "tier0",
+      "title": "Unaccounted annotation target",
+      "expected_result": "invalid",
+      "expected_error_code": "AUDITUM_E_INVALID_LAYER",
+      "spec_sections": [
+        "6.6"
+      ],
+      "fixture_properties": [
+        "A valid annotation has an existing parent but target_layer_ids names a missing unpruned layer."
+      ],
+      "executable_checks": [
+        "Reject with the specified diagnostic."
+      ],
+      "future_runtime_checks": []
+    },
+    {
+      "id": "neg-33-local-external-resolver",
+      "tier": "tier0",
+      "title": "Local network resolver",
+      "expected_result": "invalid",
+      "expected_error_code": "AUDITUM_E_INVALID_MEDIA_ENTRY",
+      "spec_sections": [
+        "5.2"
+      ],
+      "fixture_properties": [
+        "An external descriptor in a thin record uses https://127.0.0.1/example.wav as sole resolver."
+      ],
+      "executable_checks": [
+        "Reject with the specified diagnostic."
+      ],
+      "future_runtime_checks": []
+    },
+    {
+      "id": "neg-34-snapshot-mismatch",
+      "tier": "tier1",
+      "title": "Unsigned change to attested state",
+      "expected_result": "invalid",
+      "expected_error_code": "AUDITUM_E_DIGEST_MISMATCH",
+      "spec_sections": [
+        "7.3"
+      ],
+      "fixture_properties": [
+        "Use pos-18, remove the supported profile from required_profiles only. Do not change the signed layers or their signatures."
+      ],
+      "executable_checks": [
+        "Reject with the specified diagnostic."
+      ],
+      "future_runtime_checks": []
+    },
+    {
+      "id": "neg-35-media-binding-mismatch",
+      "tier": "tier1",
+      "title": "Inconsistent signed media identity",
+      "expected_result": "invalid",
+      "expected_error_code": "AUDITUM_E_DIGEST_MISMATCH",
+      "spec_sections": [
+        "7.3"
+      ],
+      "fixture_properties": [
+        "Sign an otherwise valid encounter with a byte_length that differs from the referenced embedded descriptor. The actual payload matches the manifest."
+      ],
+      "executable_checks": [
+        "Reject with the specified diagnostic."
+      ],
+      "future_runtime_checks": []
+    },
+    {
+      "id": "neg-36-reversed-interval",
+      "tier": "tier0",
+      "title": "Negative-duration event",
+      "expected_result": "invalid",
+      "expected_error_code": "AUDITUM_E_INVALID_LAYER",
+      "spec_sections": [
+        "6.6"
+      ],
+      "fixture_properties": [
+        "An observation with time_basis media_offset_ms and a valid reference has start_ms 5 and end_ms 4."
+      ],
+      "executable_checks": [
+        "Reject with the specified diagnostic."
+      ],
+      "future_runtime_checks": []
+    },
+    {
+      "id": "neg-37-zip-overlap",
+      "tier": "tier0",
+      "title": "Overlapping local ranges",
+      "expected_result": "invalid",
+      "expected_error_code": "AUDITUM_E_INVALID_ZIP",
+      "spec_sections": [
+        "3.4"
+      ],
+      "fixture_properties": [
+        "Declare a layer compressed range extending one byte into the next LFH. Keep the local and CD size declarations equal."
+      ],
+      "executable_checks": [
+        "Reject with the specified diagnostic."
+      ],
+      "future_runtime_checks": []
+    },
+    {
+      "id": "neg-38-tail-too-large",
+      "tier": "tier0",
+      "title": "Combined compressed metadata exceeds cap",
+      "expected_result": "invalid",
+      "expected_error_code": "AUDITUM_E_TAIL_TOO_LARGE",
+      "spec_sections": [
+        "3.3"
+      ],
+      "fixture_properties": [
+        "Use individually bounded metadata and an otherwise valid archive with a combined compressed metadata size above 1048576 bytes."
+      ],
+      "executable_checks": [
+        "Reject with the specified diagnostic."
+      ],
+      "future_runtime_checks": []
+    },
+    {
+      "id": "neg-39-unstated-projection-absence",
+      "tier": "tier1",
+      "title": "Incomplete stripping receipt",
+      "expected_result": "invalid",
+      "expected_error_code": "AUDITUM_E_DISCLOSURE_INVALID",
+      "spec_sections": [
+        "7.1"
+      ],
+      "fixture_properties": [
+        "Use pos-02 with its stripped disclosure digest retained but no corresponding attributed absence."
+      ],
+      "executable_checks": [
+        "Reject with the specified diagnostic."
+      ],
+      "future_runtime_checks": []
+    },
+    {
+      "id": "neg-40-markdown-no-frontmatter",
+      "tier": "tier0",
+      "title": "Missing frontmatter",
+      "expected_result": "invalid",
+      "expected_error_code": "AUDITUM_E_MARKDOWN_INVALID",
+      "spec_sections": [
+        "7.2"
+      ],
+      "fixture_properties": [
+        "Use pos-19 with the frontmatter removed entirely. Recompute entry metadata."
+      ],
+      "executable_checks": [
+        "Reject with the specified diagnostic."
+      ],
+      "future_runtime_checks": []
     }
-  ]
+  ],
+  "authorization_vectors": [
+    {
+      "id": "auth-01-before-expiry",
+      "archive_id": "pos-13-expiring-release",
+      "operation": "nonlocal_export",
+      "context": {
+        "destination_audience": "research",
+        "evaluation_time": "2026-12-27T09:59:59.999999999Z",
+        "trusted_authorities": [
+          "steward"
+        ]
+      },
+      "host_evidence": "The host independently approved the exact release and revocation receipt IDs by steward in this encounter for their named audiences. No other authority is approved.",
+      "expected_result": "authorized",
+      "fixture_properties": [
+        "One nanosecond before expiry."
+      ],
+      "executable_checks": [
+        "Verify the source offline first. Evaluate authorization without changing the archive or host state."
+      ],
+      "future_runtime_checks": []
+    },
+    {
+      "id": "auth-02-expired-release",
+      "archive_id": "pos-13-expiring-release",
+      "operation": "nonlocal_export",
+      "context": {
+        "destination_audience": "research",
+        "evaluation_time": "2026-12-27T10:00:00Z",
+        "trusted_authorities": [
+          "steward"
+        ]
+      },
+      "host_evidence": "The host independently approved the exact release and revocation receipt IDs by steward in this encounter for their named audiences. No other authority is approved.",
+      "expected_result": "denied",
+      "expected_error_code": "AUDITUM_E_MISSING_MEDIA_RELEASE",
+      "fixture_properties": [
+        "Expiry is exclusive."
+      ],
+      "executable_checks": [
+        "Verify the source offline first. Evaluate authorization without changing the archive or host state."
+      ],
+      "future_runtime_checks": []
+    },
+    {
+      "id": "auth-03-concurrent-revocation",
+      "archive_id": "pos-14-concurrent-revocation",
+      "operation": "nonlocal_export",
+      "context": {
+        "destination_audience": "research",
+        "evaluation_time": "2026-12-27T10:00:00Z",
+        "trusted_authorities": [
+          "steward"
+        ]
+      },
+      "host_evidence": "The host independently approved the exact release and revocation receipt IDs by steward in this encounter for their named audiences. No other authority is approved.",
+      "expected_result": "denied",
+      "expected_error_code": "AUDITUM_E_MISSING_MEDIA_RELEASE",
+      "fixture_properties": [
+        "The later-dated sibling grant is concurrent with revocation."
+      ],
+      "executable_checks": [
+        "Verify the source offline first. Evaluate authorization without changing the archive or host state."
+      ],
+      "future_runtime_checks": []
+    },
+    {
+      "id": "auth-04-unrelated-audience",
+      "archive_id": "pos-14-concurrent-revocation",
+      "operation": "nonlocal_export",
+      "context": {
+        "destination_audience": "public",
+        "evaluation_time": "2026-12-27T10:00:00Z",
+        "trusted_authorities": [
+          "steward"
+        ]
+      },
+      "host_evidence": "The host independently approved the exact release and revocation receipt IDs by steward in this encounter for their named audiences. No other authority is approved.",
+      "expected_result": "authorized",
+      "fixture_properties": [
+        "Research revocation leaves the public grant intact."
+      ],
+      "executable_checks": [
+        "Verify the source offline first. Evaluate authorization without changing the archive or host state."
+      ],
+      "future_runtime_checks": []
+    },
+    {
+      "id": "auth-05-wrong-audience",
+      "archive_id": "pos-13-expiring-release",
+      "operation": "nonlocal_export",
+      "context": {
+        "destination_audience": "public",
+        "evaluation_time": "2026-12-27T09:15:00Z",
+        "trusted_authorities": [
+          "steward"
+        ]
+      },
+      "host_evidence": "The host independently approved the exact release and revocation receipt IDs by steward in this encounter for their named audiences. No other authority is approved.",
+      "expected_result": "denied",
+      "expected_error_code": "AUDITUM_E_MISSING_MEDIA_RELEASE",
+      "fixture_properties": [
+        "No matching public grant."
+      ],
+      "executable_checks": [
+        "Verify the source offline first. Evaluate authorization without changing the archive or host state."
+      ],
+      "future_runtime_checks": []
+    },
+    {
+      "id": "auth-06-untrusted-release",
+      "archive_id": "pos-13-expiring-release",
+      "operation": "nonlocal_export",
+      "context": {
+        "destination_audience": "research",
+        "evaluation_time": "2026-12-27T09:15:00Z",
+        "trusted_authorities": []
+      },
+      "host_evidence": "The host independently approved the exact release and revocation receipt IDs by steward in this encounter for their named audiences. No other authority is approved.",
+      "expected_result": "denied",
+      "expected_error_code": "AUDITUM_E_MISSING_MEDIA_RELEASE",
+      "fixture_properties": [
+        "Explicitly empty trust restriction."
+      ],
+      "executable_checks": [
+        "Verify the source offline first. Evaluate authorization without changing the archive or host state."
+      ],
+      "future_runtime_checks": []
+    },
+    {
+      "id": "auth-07-cross-boundary-full",
+      "archive_id": "pos-08-ed25519-signed-chain",
+      "operation": "nonlocal_export",
+      "context": {
+        "destination_audience": "public",
+        "evaluation_time": "2026-12-27T14:15:00Z",
+        "trusted_authorities": [
+          "steward"
+        ]
+      },
+      "host_evidence": "The host trusts the signed media binding. No media_release exists. The working full snapshot remains locally valid.",
+      "expected_result": "denied",
+      "expected_error_code": "AUDITUM_E_MISSING_MEDIA_RELEASE",
+      "fixture_properties": [
+        "Local-only full verification succeeds. Cross-boundary export lacks a release."
+      ],
+      "executable_checks": [
+        "Verify the source offline first. Evaluate authorization without changing the archive or host state."
+      ],
+      "future_runtime_checks": []
+    },
+    {
+      "id": "auth-08-declared-pruned",
+      "archive_id": "pos-07-pruned-ancestor-forgetting",
+      "operation": "assess_pruning",
+      "host_evidence": "No host trust or registry entries.",
+      "expected_result": "declared_pruned",
+      "fixture_properties": [
+        "Use the exact pos-07 tombstone and no automatic global registry."
+      ],
+      "executable_checks": [
+        "Report declared_pruned. Do not persist tombstones."
+      ],
+      "future_runtime_checks": [
+        "Check durable registry behavior independently of offline verification."
+      ]
+    },
+    {
+      "id": "auth-09-authorized-pruned",
+      "archive_id": "pos-07-pruned-ancestor-forgetting",
+      "operation": "assess_pruning",
+      "host_evidence": "Host independently accepts F for G, verifies all three targets and their history and authorizes encounter scope only.",
+      "expected_result": "authorized_pruned",
+      "fixture_properties": [
+        "Use the exact pos-07 tombstone and no automatic global registry."
+      ],
+      "executable_checks": [
+        "Report authorized_pruned. In an isolated host model reject re-import to G and accept the same media in pos-08."
+      ],
+      "future_runtime_checks": [
+        "Check durable registry behavior independently of offline verification."
+      ]
+    }
+  ],
+  "markdown_contract": {
+    "description": "Join lines with LF and add one final LF. Substitute the verified full manifest IDs for placeholders including the sha256: prefix. No other replacements.",
+    "pos-12": [
+      "---",
+      "format: \"auditum/1\"",
+      "genesis_id: \"<genesis_id>\"",
+      "head_ids: [\"<sole_head_id>\"]",
+      "projection: \"absent\"",
+      "profiles: [\"auditum.governance/1\"]",
+      "media_status: []",
+      "---",
+      "",
+      "# Auditum Record",
+      "",
+      "- Layers: 4",
+      "- Disclosures: 0",
+      "- Prose: suppressed",
+      "- Refused: 0",
+      "- Not retained: 0",
+      "- Unavailable: 0",
+      "- Forgotten: 0",
+      "- Non-audio: 0"
+    ],
+    "pos-19-subject": "A [field](x) & <wind>\n#1.",
+    "pos-19": [
+      "---",
+      "format: \"auditum/1\"",
+      "genesis_id: \"<genesis_id>\"",
+      "head_ids: [\"<genesis_id>\"]",
+      "projection: \"absent\"",
+      "profiles: []",
+      "media_status: []",
+      "---",
+      "",
+      "# Auditum Record",
+      "",
+      "- Layers: 1",
+      "- Disclosures: 0",
+      "- Prose: permitted",
+      "- Refused: 0",
+      "- Not retained: 0",
+      "- Unavailable: 0",
+      "- Forgotten: 0",
+      "- Non-audio: 0",
+      "- Subject: A \\[field\\]\\(x\\) \\& \\<wind\\> \\#1\\."
+    ]
+  }
 }

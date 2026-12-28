@@ -30,7 +30,7 @@
         },
         {
           "type": "string",
-          "pattern": "^[a-z0-9][a-z0-9.-]+/[a-z0-9][a-z0-9._-]*$",
+          "pattern": "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+/[a-z0-9][a-z0-9._-]*$",
           "maxLength": 128
         }
       ]
@@ -83,6 +83,26 @@
           "kind"
         ]
       },
+      "else": {
+        "properties": {
+          "parent_ids": {
+            "type": "array",
+            "minItems": 1
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "encounter"
+          }
+        },
+        "required": [
+          "kind"
+        ]
+      },
       "then": {
         "required": [
           "subject"
@@ -119,7 +139,8 @@
             }
           },
           "media_absence": {
-            "$ref": "#/$defs/absenceRecord"
+            "$ref": "#/$defs/absenceRecord",
+            "description": "For empty media without an attributable absence, use the neutral fallback in section 8."
           },
           "capture_apparatus": {
             "type": "object",
@@ -171,6 +192,9 @@
                 "maxLength": 2048
               }
             }
+          },
+          "media_bindings": {
+            "$ref": "#/$defs/mediaBindings"
           }
         },
         "additionalProperties": false
@@ -196,10 +220,7 @@
         "properties": {
           "schema": true,
           "kind": true,
-          "parent_ids": {
-            "type": "array",
-            "minItems": 1
-          },
+          "parent_ids": true,
           "created_at": true,
           "disclosures": true,
           "legacy_digests": true,
@@ -276,7 +297,29 @@
             }
           }
         },
-        "additionalProperties": false
+        "additionalProperties": false,
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "time_basis": {
+                  "const": "media_offset_ms"
+                }
+              },
+              "required": [
+                "time_basis"
+              ]
+            },
+            "then": {
+              "properties": {
+                "media_ref": true
+              },
+              "required": [
+                "media_ref"
+              ]
+            }
+          }
+        ]
       }
     },
     {
@@ -298,10 +341,7 @@
         "properties": {
           "schema": true,
           "kind": true,
-          "parent_ids": {
-            "type": "array",
-            "minItems": 1
-          },
+          "parent_ids": true,
           "created_at": true,
           "disclosures": true,
           "legacy_digests": true,
@@ -386,9 +426,15 @@
                 },
                 "value": {
                   "anyOf": [
-                    { "type": "number" },
-                    { "type": "string" },
-                    { "type": "boolean" }
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "boolean"
+                    }
                   ]
                 },
                 "scale": {
@@ -430,10 +476,7 @@
         "properties": {
           "schema": true,
           "kind": true,
-          "parent_ids": {
-            "type": "array",
-            "minItems": 1
-          },
+          "parent_ids": true,
           "created_at": true,
           "disclosures": true,
           "legacy_digests": true,
@@ -525,10 +568,7 @@
         "properties": {
           "schema": true,
           "kind": true,
-          "parent_ids": {
-            "type": "array",
-            "minItems": 1
-          },
+          "parent_ids": true,
           "created_at": true,
           "disclosures": true,
           "legacy_digests": true,
@@ -620,10 +660,7 @@
         "properties": {
           "schema": true,
           "kind": true,
-          "parent_ids": {
-            "type": "array",
-            "minItems": 1
-          },
+          "parent_ids": true,
           "created_at": true,
           "disclosures": true,
           "legacy_digests": true,
@@ -634,13 +671,15 @@
               "policy_ref",
               "refusal",
               "media_release",
-              "projection_receipt"
+              "projection_receipt",
+              "snapshot_attestation"
             ]
           },
           "authority": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 512
+            "maxLength": 512,
+            "description": "Claimed identity only. Trust requires host evidence independent of the archive."
           },
           "policy_id": {
             "type": "string",
@@ -659,7 +698,9 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 256
-            }
+            },
+            "uniqueItems": true,
+            "description": "Case-sensitive rule IDs. The reserved Markdown suppression rule is no-untyped-prose."
           },
           "withheld": {
             "type": "array",
@@ -713,12 +754,33 @@
           "absences": {
             "type": "array",
             "items": {
-              "$ref": "#/$defs/absenceRecord"
+              "$ref": "#/$defs/absenceRecord",
+              "type": "object",
+              "properties": {
+                "subject": true
+              },
+              "required": [
+                "subject"
+              ]
             }
           },
           "note": {
             "type": "string",
             "maxLength": 2048
+          },
+          "media_bindings": {
+            "$ref": "#/$defs/mediaBindings"
+          },
+          "stripped_feature_sha256": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+              "$ref": "#/$defs/sha256Hex"
+            },
+            "description": "Digests of feature files omitted in this projection step. Omission means empty."
+          },
+          "snapshot_sha256": {
+            "$ref": "#/$defs/sha256Hex"
           }
         },
         "additionalProperties": false,
@@ -738,7 +800,19 @@
               "properties": {
                 "policy_id": true,
                 "policy_sha256": true,
-                "content_included": true
+                "content_included": true,
+                "absence_kind": false,
+                "attributed_to": false,
+                "reason": false,
+                "media_releases": false,
+                "target_projection": false,
+                "stripped_disclosure_ids": false,
+                "stripped_media_sha256": false,
+                "absences": false,
+                "snapshot_sha256": false,
+                "stripped_feature_sha256": false,
+                "rules_applied": true,
+                "withheld": true
               },
               "required": [
                 "policy_id",
@@ -759,18 +833,31 @@
               ]
             },
             "then": {
-              "required": [
-                "absence_kind",
-                "attributed_to",
-                "reason"
-              ],
               "properties": {
+                "policy_id": false,
+                "policy_sha256": true,
+                "content_included": true,
                 "absence_kind": {
                   "const": "refused"
                 },
                 "attributed_to": true,
-                "reason": true
-              }
+                "reason": true,
+                "media_releases": false,
+                "target_projection": false,
+                "stripped_disclosure_ids": false,
+                "stripped_media_sha256": false,
+                "absences": false,
+                "snapshot_sha256": false,
+                "stripped_feature_sha256": false,
+                "rules_applied": true,
+                "withheld": false
+              },
+              "required": [
+                "absence_kind",
+                "attributed_to",
+                "reason",
+                "content_included"
+              ]
             }
           },
           {
@@ -786,7 +873,21 @@
             },
             "then": {
               "properties": {
-                "media_releases": true
+                "policy_id": false,
+                "policy_sha256": false,
+                "content_included": false,
+                "absence_kind": false,
+                "attributed_to": false,
+                "reason": false,
+                "media_releases": true,
+                "target_projection": false,
+                "stripped_disclosure_ids": false,
+                "stripped_media_sha256": false,
+                "absences": false,
+                "snapshot_sha256": false,
+                "stripped_feature_sha256": false,
+                "rules_applied": false,
+                "withheld": false
               },
               "required": [
                 "media_releases"
@@ -806,16 +907,61 @@
             },
             "then": {
               "properties": {
+                "policy_id": false,
+                "policy_sha256": false,
+                "content_included": false,
+                "absence_kind": false,
+                "attributed_to": false,
+                "reason": false,
+                "media_releases": false,
                 "target_projection": true,
                 "stripped_disclosure_ids": true,
                 "stripped_media_sha256": true,
-                "absences": true
+                "absences": true,
+                "snapshot_sha256": false,
+                "stripped_feature_sha256": true,
+                "rules_applied": false,
+                "withheld": false
               },
               "required": [
                 "target_projection",
                 "stripped_disclosure_ids",
                 "stripped_media_sha256",
                 "absences"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "subtype": {
+                  "const": "snapshot_attestation"
+                }
+              },
+              "required": [
+                "subtype"
+              ]
+            },
+            "then": {
+              "properties": {
+                "policy_id": false,
+                "policy_sha256": false,
+                "content_included": false,
+                "absence_kind": false,
+                "attributed_to": false,
+                "reason": false,
+                "media_releases": false,
+                "target_projection": false,
+                "stripped_disclosure_ids": false,
+                "stripped_media_sha256": false,
+                "absences": false,
+                "snapshot_sha256": true,
+                "stripped_feature_sha256": false,
+                "rules_applied": false,
+                "withheld": false
+              },
+              "required": [
+                "snapshot_sha256"
               ]
             }
           }
@@ -845,10 +991,7 @@
         "properties": {
           "schema": true,
           "kind": true,
-          "parent_ids": {
-            "type": "array",
-            "minItems": 1
-          },
+          "parent_ids": true,
           "created_at": true,
           "disclosures": true,
           "legacy_digests": true,
@@ -877,7 +1020,8 @@
           "authority": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 512
+            "maxLength": 512,
+            "description": "Claimed author. An imported string or embedded key cannot establish permission to prune."
           },
           "reason": {
             "type": "string",
@@ -886,6 +1030,15 @@
           },
           "content_included": {
             "const": false
+          },
+          "scope": {
+            "type": "string",
+            "enum": [
+              "encounter",
+              "store"
+            ],
+            "default": "encounter",
+            "description": "Requested scope. Only an explicit trusted local store decision can activate store scope."
           }
         },
         "additionalProperties": false,
@@ -938,7 +1091,7 @@
     },
     "profileId": {
       "type": "string",
-      "pattern": "^[a-z0-9][a-z0-9.-]+/[0-9]+(\\.[0-9]+)?(-[a-z0-9.-]+)?$",
+      "pattern": "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+/[0-9]+(?:\\.[0-9]+)?$",
       "maxLength": 128
     },
     "mediaRefId": {
@@ -947,7 +1100,8 @@
     },
     "rfc3339": {
       "type": "string",
-      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$"
+      "format": "date-time",
+      "pattern": "^(?!0000)[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:\\.[0-9]{1,9})?Z$"
     },
     "absenceKind": {
       "type": "string",
@@ -1120,6 +1274,14 @@
           "type": "string",
           "maxLength": 4096
         }
+      },
+      "dependentRequired": {
+        "end_ms": [
+          "start_ms"
+        ],
+        "end_utc": [
+          "start_utc"
+        ]
       }
     },
     "tier": {
@@ -1167,12 +1329,14 @@
         "audience": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 256
+          "maxLength": 256,
+          "pattern": "^(?!\\*$)\\S(?:[\\s\\S]*\\S)?$"
         },
         "authorized_by": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 512
+          "maxLength": 512,
+          "description": "Must equal the containing governance layer authority."
         },
         "basis": {
           "type": "string",
@@ -1184,6 +1348,60 @@
         },
         "revoked": {
           "type": "boolean"
+        }
+      },
+      "description": "Claims about one exact audience and encounter. Apply the host trust, causal order and time rules of section 6.5 before export.",
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "revoked": {
+                "const": true
+              }
+            },
+            "required": [
+              "revoked"
+            ]
+          },
+          "then": {
+            "properties": {
+              "expires_at": false
+            }
+          }
+        }
+      ]
+    },
+    "mediaBindings": {
+      "type": "array",
+      "description": "Optional immutable media claims covered by a signature on this layer. Unique media_id, cross-checked under section 7.3.",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "media_id",
+          "sha256",
+          "byte_length",
+          "mime_type"
+        ],
+        "properties": {
+          "media_id": {
+            "$ref": "#/$defs/mediaRefId"
+          },
+          "sha256": {
+            "$ref": "#/$defs/sha256Hex"
+          },
+          "byte_length": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "mime_type": {
+            "type": "string",
+            "minLength": 3,
+            "maxLength": 255
+          }
         }
       }
     }

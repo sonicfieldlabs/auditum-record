@@ -1,0 +1,528 @@
+/** Present edges alone determine reachability, ancestry and current tips. */
+import { AUDITUM_ERRORS as E } from "./errors.ts";
+import { canonicalizeJcs, sha256Jcs } from "./jcs.ts";
+import { requireValid as check, unsafe } from "./manifest.ts";
+import { instant, audience } from "./schema.ts";
+import type {
+  AuditumLayer,
+  AuditumManifest,
+  AuditumDisclosure,
+  AuditumSignature,
+  Sha256Ref,
+  GovernanceLayer,
+  VerificationResult,
+} from "./types.ts";
+
+type Layers = Map<Sha256Ref, AuditumLayer>;
+export interface TombstoneLedger {
+  genesisId: Sha256Ref;
+  prunedLayerIds?: Iterable<Sha256Ref>;
+  prunedMediaSha256?: Iterable<string>;
+  prunedDisclosureIds?: Iterable<Sha256Ref>;
+}
+export interface HostEvidence {
+  tombstoneLedger?: TombstoneLedger;
+  approvedPruning?: { genesisId: Sha256Ref; receiptId: Sha256Ref; scope: "encounter" | "store" }[];
+  trustedMediaKeys?: string[];
+}
+export interface ExportContext {
+  destination_audience: string;
+  evaluation_time: string;
+  trusted_authorities?: string[];
+  public_fields_reviewed: boolean;
+  reviewed_profiles?: string[];
+  policy_history_confirmed?: boolean;
+  approved_receipts?: string[];
+  rejected_receipts?: string[];
+  approved_disclosure?: string[];
+  approved_hints?: string[];
+  approved_preview?: string[];
+  approved_feature?: string[];
+  approved_extension?: string[];
+  approved_external?: string[];
+  approved_absence_metadata?: string[];
+}
+const bad = E.INVALID_LAYER,
+  disc = E.INVALID_DISCLOSURE,
+  deny = E.MISSING_MEDIA_RELEASE,
+  digest = E.DIGEST_MISMATCH;
+export function heads(layers: Layers) {
+  const tips = new Set(layers.keys());
+  for (const l of layers.values()) for (const p of l.parent_ids) tips.delete(p);
+  return [...tips].sort();
+}
+function ancestors(layers: Layers, lid: Sha256Ref) {
+  const stack = [...layers.get(lid)!.parent_ids],
+    seen = new Set<Sha256Ref>();
+  while (stack.length) {
+    const p = stack.pop()!;
+    if (!seen.has(p) && layers.has(p)) {
+      seen.add(p);
+      for (const k of layers.get(p)!.parent_ids) stack.push(k);
+    }
+  }
+  return seen;
+}
+function checkCycles(layers: Layers) {
+  const degree = new Map<Sha256Ref, number>(),
+    children = new Map<Sha256Ref, Sha256Ref[]>(),
+    queue: Sha256Ref[] = [];
+  for (const [k, l] of layers) {
+    let n = 0;
+    for (const p of l.parent_ids)
+      if (layers.has(p)) {
+        n++;
+        if (!children.has(p)) children.set(p, []);
+        children.get(p)!.push(k);
+      }
+    if (!n) queue.push(k);
+    degree.set(k, n);
+  }
+  for (const id of queue)
+    for (const child of children.get(id) ?? []) {
+      const n = degree.get(child)! - 1;
+      degree.set(child, n);
+      if (!n) queue.push(child);
+    }
+  check(queue.length === layers.size, E.CYCLE_DETECTED, "Layer cycle");
+}
+export async function snapshotDigest(m: AuditumManifest, parents: Sha256Ref[]) {
+  return (
+    await sha256Jcs({
+      format: m.format,
+      genesis_id: m.genesis_id,
+      projection: m.projection,
+      head_ids: [...parents].sort(),
+      profiles: [...m.profiles].sort(),
+      required_profiles: [...m.required_profiles].sort(),
+      logical_ids: [...m.logical_ids].sort(),
+      media: [...m.media].sort((a, b) => (a.id < b.id ? -1 : 1)),
+    })
+  ).sha256;
+}
+export async function checkGraph(
+  m: AuditumManifest,
+  layers: Layers,
+  disclosures: Map<Sha256Ref, AuditumDisclosure>,
+  signatures: AuditumSignature[],
+  options?: HostEvidence,
+) {
+  checkCycles(layers);
+  const media = new Map(m.media.map((d) => [d.id, d])),
+    profiles = new Set(m.profiles);
+  check(
+    canonicalizeJcs([...m.head_ids].sort()) === canonicalizeJcs(heads(layers)),
+    E.HEAD_INVALID,
+    "Head set mismatch",
+  );
+  const ledger =
+    options?.tombstoneLedger?.genesisId === m.genesis_id ? options.tombstoneLedger : undefined;
+  const pl = new Set(ledger?.prunedLayerIds),
+    pm = new Set(ledger?.prunedMediaSha256),
+    pd = new Set(ledger?.prunedDisclosureIds);
+  const registryDependent = !!(pl.size || pm.size || pd.size);
+  let pruning: NonNullable<VerificationResult["pruning"]> = registryDependent
+    ? "authorized_pruned"
+    : "intact";
+  const cuts = new Set<Sha256Ref>();
+  let governed = !!(disclosures.size || signatures.length);
+  for (const [id, l] of layers) {
+    governed ||= l.kind === "governance" || l.kind === "forgetting" || !!l.disclosures?.length;
+    if (l.kind !== "forgetting") continue;
+    cuts.add(id);
+    if (
+      !options?.approvedPruning?.some(
+        (a) =>
+          a.genesisId === m.genesis_id &&
+          a.receiptId === id &&
+          a.scope === (l.scope ?? "encounter"),
+      )
+    )
+      pruning = "declared_pruned";
+    else if (pruning === "intact") pruning = "authorized_pruned";
+    for (const k of l.pruned_layer_ids) pl.add(k);
+    for (const k of l.pruned_media_sha256) pm.add(k);
+    for (const k of l.pruned_disclosure_ids) pd.add(k);
+  }
+  const payloads = new Set(Object.values(m.entries).map((e) => e.sha256));
+  check(
+    ![...pl].some((k) => layers.has(k)) &&
+      ![...pd].some((k) => disclosures.has(k)) &&
+      ![...pm].some((h) => payloads.has(h)) &&
+      !m.media.some((d) => d.status === "external" && pm.has(d.sha256)),
+    E.FORGETTING_INVALID,
+    "Resurrection in encounter",
+  );
+  const genesis = [...layers].filter(([, l]) => l.kind === "encounter");
+  check(
+    pl.has(m.genesis_id)
+      ? genesis.length === 0
+      : genesis.length === 1 && genesis[0]![0] === m.genesis_id,
+    E.GENESIS_INVALID,
+    "Genesis mismatch",
+  );
+  for (const obj of [...layers.values(), ...disclosures.values(), ...signatures])
+    check(
+      Object.keys(obj.ext ?? {}).every((k) => profiles.has(k)),
+      bad,
+      "Undeclared extension",
+    );
+  check(
+    !governed || profiles.has("auditum.governance/1"),
+    E.INVALID_MANIFEST,
+    "Governance profile required",
+  );
+  const refs = new Map<string, Set<Sha256Ref>>();
+  function reference(s: string, id: Sha256Ref) {
+    if (!refs.has(s)) refs.set(s, new Set());
+    refs.get(s)!.add(id);
+  }
+  const features = new Map<string, string[]>(),
+    used = new Set<string>(),
+    bindings = new Map<string, string>(),
+    bound = new Map<Sha256Ref, Set<string>>(),
+    grants = new Set<string>(),
+    receipts = new Map<Sha256Ref, GovernanceLayer>(),
+    stripped = new Set<string>();
+  for (const [p, e] of Object.entries(m.entries))
+    if (e.role === "feature") {
+      if (!features.has(e.sha256)) features.set(e.sha256, []);
+      features.get(e.sha256)!.push(p);
+    }
+  for (const [id, l] of layers) {
+    check(
+      l.parent_ids.every((p) => layers.has(p) || pl.has(p)),
+      E.MISSING_PARENT,
+      "Missing parent",
+    );
+    for (const d of l.disclosures ?? []) reference("disclosure:" + d, id);
+    if (l.kind.includes("/"))
+      check(
+        m.profiles.some((k) => k.split("/")[0] === l.kind.split("/")[0]),
+        bad,
+        "Unknown extension domain",
+      );
+    const ids =
+      l.kind === "encounter"
+        ? (l.media_refs ?? [])
+        : l.kind === "derivation"
+          ? [...(l.input_media_refs ?? []), ...(l.output_media_refs ?? [])]
+          : l.kind === "observation" && l.media_ref
+            ? [l.media_ref]
+            : [];
+    check(
+      ids.every((x) => media.has(x)),
+      E.INVALID_MEDIA,
+      "Unknown media reference",
+    );
+    if (l.kind === "annotation" || l.kind === "dispute")
+      check(
+        l.target_layer_ids.every((k) => layers.has(k) || pl.has(k)),
+        bad,
+        "Missing target",
+      );
+    const range =
+      l.kind === "dispute"
+        ? l.time_range_ms
+        : l.kind === "observation"
+          ? l.apparatus?.aperture_hz
+          : undefined;
+    if (range) check(range[0]! <= range[1]!, bad, "Reversed endpoints");
+    if (l.kind === "observation") {
+      for (const t of l.tiers)
+        for (const e of t.events) {
+          if (e.start_ms !== undefined) {
+            const end = e.end_ms ?? e.start_ms;
+            check(
+              l.time_basis === "media_offset_ms" &&
+                end >= e.start_ms &&
+                end <= (media.get(l.media_ref!)?.duration_ms ?? end),
+              bad,
+              "Invalid event interval",
+            );
+          }
+          if (e.start_utc !== undefined)
+            check(
+              l.time_basis === "utc_iso" &&
+                instant(e.end_utc ?? e.start_utc)! >= instant(e.start_utc)!,
+              bad,
+              "Invalid event interval",
+            );
+        }
+      for (const f of l.feature_refs ?? []) {
+        reference("feature:sha256:" + f.sha256, id);
+        const paths = features.get(f.sha256) ?? [];
+        const matches = paths.filter(
+          (p) => (!f.path || f.path === p) && m.entries[p]!.media_type === f.mime,
+        );
+        check(!paths.length || matches.length === 1, bad, "Feature reference mismatch");
+        for (const path of matches) used.add(path);
+      }
+    }
+    if (l.kind === "encounter" || l.kind === "governance") {
+      const mids = new Set<string>();
+      for (const b of l.media_bindings ?? []) {
+        const d = media.get(b.media_id),
+          claim = canonicalizeJcs(b);
+        check(
+          d &&
+            !mids.has(d.id) &&
+            (!bindings.has(d.id) || bindings.get(d.id) === claim) &&
+            (d.sha256 ?? b.sha256) === b.sha256 &&
+            (d.bytes ?? b.byte_length) === b.byte_length &&
+            (d.mime ?? b.mime_type) === b.mime_type,
+          digest,
+          "Media binding mismatch",
+        );
+        mids.add(d.id);
+        bindings.set(d.id, claim);
+      }
+      bound.set(id, mids);
+    }
+    if (l.kind === "governance") {
+      const seen = new Set<string>();
+      for (const r of l.media_releases ?? []) {
+        const key = r.media_sha256 + r.audience;
+        check(
+          !seen.has(key) && r.genesis_id === m.genesis_id && r.authorized_by === l.authority,
+          bad,
+          "Release binding",
+        );
+        seen.add(key);
+        if (!r.revoked) grants.add(r.media_sha256);
+      }
+      if (l.subtype === "projection_receipt") receipts.set(id, l);
+    }
+  }
+  if (m.projection !== "full")
+    check(
+      m.media.every((d) => d.status !== "embedded" || grants.has(d.sha256)),
+      deny,
+      "Missing grant declaration",
+    );
+  check(
+    [...features.values()].flat().every((p) => used.has(p)),
+    bad,
+    "Orphan feature",
+  );
+  const maximal = new Set(receipts.keys());
+  for (const [id, l] of receipts) {
+    const past = ancestors(layers, id);
+    for (const p of past) maximal.delete(p);
+    const subjects = [
+      ...l.stripped_disclosure_ids!.map((h) => "disclosure:" + h),
+      ...l.stripped_media_sha256!.map((h) => "media:sha256:" + h),
+      ...(l.stripped_feature_sha256 ?? []).map((h) => "feature:sha256:" + h),
+    ];
+    check(
+      canonicalizeJcs(subjects.sort()) ===
+        canonicalizeJcs(l.absences!.map((a) => a.subject).sort()),
+      disc,
+      "Stripping absence mismatch",
+    );
+    for (const subject of subjects) {
+      check(!payloads.has(subject.slice(-64)), disc, "Stripped artifact still present");
+      const origins = refs.get(subject);
+      if (!subject.startsWith("media:"))
+        check(
+          origins
+            ? [...origins].some((o) => past.has(o))
+            : [...cuts].some((c) => {
+                const cut = layers.get(c)!;
+                return (
+                  cut.kind === "forgetting" &&
+                  cut.pruned_layer_ids.length &&
+                  ancestors(layers, c).has(id)
+                );
+              }),
+          disc,
+          "Unrelated stripping receipt",
+        );
+      stripped.add(subject);
+    }
+  }
+  check(
+    [...maximal].every((k) => receipts.get(k)!.target_projection === m.projection),
+    disc,
+    "Projection mismatch",
+  );
+  check(
+    m.projection !== "redacted" || receipts.size || cuts.size,
+    disc,
+    "Redacted without evidence",
+  );
+  for (const k of disclosures.keys()) check(refs.has("disclosure:" + k), disc, "Orphan disclosure");
+  for (const s of refs.keys())
+    if (!stripped.has(s)) {
+      if (s.startsWith("feature:")) check(features.has(s.slice(-64)), bad, "Missing feature");
+      else {
+        const k = s.slice(11) as Sha256Ref;
+        check(disclosures.has(k) || pd.has(k), disc, "Missing disclosure");
+      }
+    }
+  let current: Sha256Ref | undefined;
+  const id = m.head_ids[0]!,
+    l = layers.get(id)!;
+  if (m.head_ids.length === 1 && l.kind === "governance" && l.subtype === "snapshot_attestation") {
+    const previous = new Map(layers);
+    previous.delete(id);
+    check(
+      canonicalizeJcs([...l.parent_ids].sort()) === canonicalizeJcs(heads(previous)) &&
+        l.snapshot_sha256 === (await snapshotDigest(m, l.parent_ids)),
+      digest,
+      "Snapshot mismatch",
+    );
+    current = id;
+  }
+  return {
+    pruning,
+    registryDependent,
+    prunedLayerIds: pl,
+    prunedDisclosureIds: pd,
+    prunedMediaSha256: pm,
+    bound,
+    current,
+  };
+}
+export function requireContext(ctx: ExportContext) {
+  for (const k of [
+    "trusted_authorities",
+    "approved_receipts",
+    "rejected_receipts",
+    "approved_disclosure",
+    "approved_hints",
+    "approved_external",
+    "approved_preview",
+    "approved_extension",
+    "approved_feature",
+    "approved_absence_metadata",
+    "reviewed_profiles",
+  ] as const) {
+    const items = ctx?.[k];
+    check(
+      items === undefined ||
+        (Array.isArray(items) &&
+          items.every((x) => typeof x === "string" && x) &&
+          new Set(items).size === items.length),
+      deny,
+      "Invalid host list",
+    );
+  }
+  check(
+    !ctx?.approved_receipts?.some((k) => ctx.rejected_receipts?.includes(k)),
+    deny,
+    "Contradictory decisions",
+  );
+  const trust = ctx?.trusted_authorities;
+  check(
+    audience(ctx?.destination_audience) &&
+      instant(ctx?.evaluation_time) &&
+      (trust === undefined ||
+        (Array.isArray(trust) &&
+          trust.every((x) => typeof x === "string" && x) &&
+          new Set(trust).size === trust.length)),
+    deny,
+    "Host export context required",
+  );
+}
+export function active(layers: Layers, genesis: string, h: string, ctx: ExportContext) {
+  requireContext(ctx);
+  const grants = new Map<Sha256Ref, string>(),
+    revocations = new Map<Sha256Ref, string>(),
+    now = instant(ctx.evaluation_time)!;
+  for (const [id, l] of layers) {
+    if (l.kind !== "governance" || l.subtype !== "media_release") continue;
+    const t = instant(l.created_at)!;
+    if (t > now) continue;
+    for (const r of l.media_releases!) {
+      if (
+        r.genesis_id !== genesis ||
+        r.audience !== ctx.destination_audience ||
+        r.media_sha256 !== h ||
+        ctx.rejected_receipts?.includes(id)
+      )
+        continue;
+      const approved =
+        ctx.approved_receipts?.includes(id) &&
+        (!ctx.trusted_authorities || ctx.trusted_authorities.includes(l.authority));
+      if (r.revoked) {
+        if (!approved) return false;
+        revocations.set(id, t);
+      } else if (approved && (!r.expires_at || instant(r.expires_at)! > now)) grants.set(id, t);
+    }
+  }
+  for (const [id, t] of grants) {
+    if (!revocations.size) return true;
+    const past = ancestors(layers, id);
+    if ([...revocations].every(([rid, rt]) => t > rt && past.has(rid))) return true;
+  }
+  return false;
+}
+export function authorize(result: VerificationResult, ctx: ExportContext) {
+  requireContext(ctx);
+  check(
+    result.valid &&
+      result.assurance === "complete" &&
+      !result.registryDependent &&
+      (result.pruning === "intact" ||
+        (result.pruning === "authorized_pruned" && ctx.policy_history_confirmed === true)),
+    deny,
+    "Incomplete verification or policy",
+  );
+  const m = result.manifest!,
+    layers = result.layers!;
+  for (const d of m.media) {
+    if (d.status === "embedded")
+      check(active(layers, m.genesis_id, d.sha256, ctx), deny, "No active grant");
+    else if (d.status === "external")
+      check(ctx.approved_external?.includes(d.sha256), deny, "Unapproved resolver");
+    else {
+      const fields = ["id", "status", "absence_kind", "attributed_to"];
+      if (ctx.approved_absence_metadata?.includes(d.id))
+        fields.push("sha256", "bytes", "mime", "duration_ms", "sample_rate_hz", "channels");
+      check(
+        Object.keys(d).every((k) => fields.includes(k)),
+        deny,
+        "Unsanitized absence",
+      );
+    }
+  }
+  check(
+    m.profiles.every(
+      (k) =>
+        ["auditum.core/1", "auditum.governance/1"].includes(k) ||
+        ctx.reviewed_profiles?.includes(k),
+    ),
+    deny,
+    "Profile review required",
+  );
+  check(
+    ctx.public_fields_reviewed === true &&
+      !unsafe([m, ...layers.values(), ...result.disclosures!.values(), result.signatures]),
+    deny,
+    "Review public fields for unsafe content",
+  );
+  for (const e of Object.values(m.entries)) {
+    const h = e.sha256,
+      role = e.role;
+    if (role === "preview" || role === "feature" || role === "extension" || role === "disclosure") {
+      check(
+        ctx[("approved_" + role) as "approved_feature"]?.includes(h),
+        deny,
+        "Unapproved " + role,
+      );
+      if (role === "disclosure") {
+        const d = result.disclosures!.get(("sha256:" + h) as Sha256Ref)!;
+        check(
+          d.audience === ctx.destination_audience &&
+            (!d.redaction_hint || ctx.approved_hints?.includes(h)),
+          deny,
+          "Disclosure policy",
+        );
+      }
+      if (role === "preview" && e.media_type.toLowerCase().startsWith("audio/"))
+        check(active(layers, m.genesis_id, h, ctx), deny, "Unreleased preview");
+    }
+  }
+  return true;
+}

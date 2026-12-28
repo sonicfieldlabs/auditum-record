@@ -60,11 +60,28 @@ const matrix = JSON.parse(readFileSync(MATRIX_PATH, "utf-8")) as ConformanceMatr
 const discoveredFiles = collectAuditumFiles(VECTORS_DIR);
 
 test("cross-language interop: conformance/vectors/*.auditum against conformance/matrix.json", async (t) => {
-  assert.ok(
-    discoveredFiles.length > 0,
-    `Expected generated .auditum conformance fixtures in ${VECTORS_DIR}, found 0`,
+  assert.deepEqual([matrix.positive_vectors.length, matrix.negative_vectors.length], [19, 40]);
+  const index = JSON.parse(readFileSync(join(VECTORS_DIR, "vectors-index.json"), "utf8"));
+  assert.deepEqual(
+    index.positive.map((r: any) => r.id),
+    matrix.positive_vectors.map((r) => r.id),
   );
-
+  assert.deepEqual(
+    index.negative.map((r: any) => r.id),
+    matrix.negative_vectors.map((r) => r.id),
+  );
+  assert.deepEqual(
+    index.companions.map((r: any) => r.file),
+    ["pairs/pos-02-bioacoustics-audiomoth-birdnet-full.auditum"],
+  );
+  const rows = [...index.positive, ...index.negative, ...index.companions];
+  assert.deepEqual(discoveredFiles, rows.map((r) => join(VECTORS_DIR, r.file)).sort());
+  for (const row of rows) {
+    if (row.id) assert.equal(row.file, row.id + ".auditum");
+    const b = readFileSync(join(VECTORS_DIR, row.file));
+    assert.equal(b.length, row.bytes);
+    assert.equal(await sha256Hex(b), row.sha256);
+  }
   let verifiedPositive = 0;
   let verifiedNegative = 0;
 
@@ -73,20 +90,9 @@ test("cross-language interop: conformance/vectors/*.auditum against conformance/
     const bytes = new Uint8Array(readFileSync(filePath));
 
     const posMatch =
-      matrix.positive_vectors.find(
-        (v) =>
-          stem === v.id ||
-          stem.startsWith(`${v.id}-`) ||
-          stem.startsWith(`${v.id}_`) ||
-          stem.startsWith(`${v.id}.`),
-      ) ??
-      (stem.startsWith("pos-")
-        ? { id: stem, tier: "tier1", expected_result: "valid" as const }
-        : undefined);
-    const negMatch = matrix.negative_vectors.find(
-      (v) => stem === v.id || stem.startsWith(`${v.id}-`) || stem.startsWith(`${v.id}_`) || stem.startsWith(`${v.id}.`),
-    );
-
+      matrix.positive_vectors.find((v) => v.id === stem) ??
+      index.companions.find((r: any) => join(VECTORS_DIR, r.file) === filePath);
+    const negMatch = matrix.negative_vectors.find((v) => v.id === stem);
     if (posMatch !== undefined) {
       await t.test(`interop positive: ${stem}`, async () => {
         const res = await verifyAuditumBytes(bytes);
@@ -96,6 +102,10 @@ test("cross-language interop: conformance/vectors/*.auditum against conformance/
           `Fixture ${filePath} failed TS verification: ${JSON.stringify(res.errors)}`,
         );
 
+        if (posMatch.id) {
+          assert.deepEqual([...res.manifest!.profiles].sort(), [...posMatch.profiles].sort());
+          assert.equal(res.manifest!.projection, posMatch.projection);
+        }
         // Verify zero-copy Blob.slice() extraction for any embedded media
         const blob = new Blob([bytes], { type: AUDITUM_MIMETYPE });
         for (const m of res.manifest?.media ?? []) {
@@ -115,7 +125,11 @@ test("cross-language interop: conformance/vectors/*.auditum against conformance/
         assert.equal(reVerified.valid, true, JSON.stringify(reVerified.errors));
         const unpackedAgain = await unpackAuditum(repacked);
         for (const [k, v] of unpacked.entries.entries()) {
-          assert.equal(bytesEqual(unpackedAgain.entries.get(k)!, v), true, `Entry "${k}" changed on round-trip`);
+          assert.equal(
+            bytesEqual(unpackedAgain.entries.get(k)!, v),
+            true,
+            `Entry "${k}" changed on round-trip`,
+          );
         }
       });
       verifiedPositive++;
@@ -128,18 +142,16 @@ test("cross-language interop: conformance/vectors/*.auditum against conformance/
           `Negative fixture ${filePath} unexpectedly passed verification`,
         );
         assert.ok(
-          res.errors.some((e) => e.code === negMatch.expected_error_code),
+          res.errors[0]?.code === negMatch.expected_error_code,
           `Fixture ${filePath}: expected ${negMatch.expected_error_code}, got ${JSON.stringify(res.errors)}`,
         );
       });
       verifiedNegative++;
     } else {
-      t.diagnostic(`Skipping unclassified .auditum file: ${filePath}`);
+      assert.fail(`Skipping unclassified .auditum file: ${filePath}`);
     }
   }
 
-  assert.ok(
-    verifiedPositive + verifiedNegative > 0,
-    "Found .auditum files in conformance/vectors/ but none matched conformance/matrix.json IDs",
-  );
+  assert.equal(verifiedPositive, 20);
+  assert.equal(verifiedNegative, 40);
 });

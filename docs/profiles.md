@@ -1,8 +1,8 @@
 # Profiles & Interoperability Guide
 
-The Auditum Record specification (`auditum/1`) is intentionally split into a small, vendor-agnostic **Core** and an open **Profile** extension mechanism. Any operational listening pipeline, from an unattended wildlife recorder to a speech-recognition benchmark or a field-recording archive, can emit valid Tier 0 `.auditum` files with zero external dependencies and zero terminology imported from any single institution or software stack.
+The Auditum Record specification (`auditum/1`) is intentionally split into a small, vendor-agnostic **Core** and an open **Profile** extension mechanism. An unattended wildlife recorder, speech-recognition benchmark or field-recording archive can emit Tier 0 `.auditum` files using its own tools and vocabulary.
 
-> **Status note:** `auditum/1` is an active draft specification. Domain profiles shown below (`org.birdnet.bioacoustics/1`, `org.speech.asr/1`, `org.daw.timeline/1`, `org.c2pa.softbinding/1`) are **illustrative examples** demonstrating the extension pattern. Sonic Field Labs' `org.sonicfieldlabs.akousma/1` profile is a **planned opt-in profile** to be defined in Sonic Field Labs' Earworm repository against the frozen `auditum/1` Core.
+> **Draft status.** Domain profiles in this guide are illustrative. The opt-in `org.sonicfieldlabs.akousma/1` profile is planned for Earworm. No deployed integration or external endorsement is implied.
 
 ---
 
@@ -12,12 +12,12 @@ To keep basic adoption effortless while allowing strict governance and rich doma
 
 | Tier | Profile / Identifier | Status | Scope |
 | :--- | :--- | :--- | :--- |
-| **Tier 0** | `auditum.core/1` *(implicit baseline)* | Draft normative | Dual-form `.auditum` ↔ `.auditum.d/` container, `mimetype`, `manifest.json`, recommended `AUDITUM.md`, RFC 8785 JCS `layers/`, `STORED` aligned media, explicit 5-state media status & absence taxonomy, verbatim `ext` preservation. |
+| **Tier 0** | `auditum.core/1` (implicit) | Draft normative | Dual-form ZIP/ZIP64 container, manifest, recommended summary, JCS layers, five media states and preservation of unknown extensions. |
 | **Tier 1** | `auditum.governance/1` | Draft normative | Merkle-isolated `disclosures/`, digest-only policy references (`content_included: false`), decoupled `media_releases[]`, pruned-ancestor `forgetting` tombstones, detached Ed25519 `signatures/<hex>.<fp>.sig.json`. |
 | **Tier 2** | `auditum.acoulogy/1`, `auditum.collection/1` | Planned / draft | Multi-scale aperture & bandwidth descriptors, ADM spatial trajectories, choreographed multi-mode playback cues, binary `features/` blobs, composable multi-encounter collections and session weaves. |
 | **Tier 3** | `auditum.sync/1` *(planned)* | Planned | Thin lazy-resolution manifests, HTTP Range remote playback, CAS object synchronization, catalog indexing. |
 
-A bare Tier 0 file sets `"profiles": []` and `"required_profiles": []` in `manifest.json`. Every conforming reader can inspect its metadata, read `AUDITUM.md`, verify every layer hash, and play any embedded media without knowing a single domain profile.
+A bare Tier 0 file sets `profiles` and `required_profiles` to empty arrays. Readers can inspect its canonical layers independently of a domain profile. Playback depends on the available payload and decoder.
 
 ---
 
@@ -25,18 +25,20 @@ A bare Tier 0 file sets `"profiles": []` and `"required_profiles": []` in `manif
 
 Domain extensions attach through four clean mechanisms:
 
-1. **Reverse-DNS profile IDs:** Every profile is named `<reverse-domain>.<profile>/<major>`, such as `org.birdnet.bioacoustics/1` or `org.speech.asr/1`. Reverse-DNS naming eliminates global collisions without a central registry gatekeeper.
+1. **Profile IDs.** Use lowercase reverse-DNS labels under a domain you control followed by `/<major>` or `/<major>.<minor>`, for example `org.example.hydrophone/1`. Names are compared literally. No global registry is required.
 2. **Advisory vs. fail-closed declaration in `manifest.json`:**
    - `profiles[]` declares all extension profiles present in the file. Generic readers that do not recognize an entry in `profiles[]` still open, verify, read, and play the Core record normally.
-   - `required_profiles[]` is a strict subset of `profiles[]` reserved for cases where ignoring a profile would be unsafe or invalid (for example, a custom post-quantum signature scheme or a mandatory institutional governance gate). Readers that do not implement a listed `required_profiles` entry MUST fail closed rather than silently skipping it.
+   - `required_profiles` is a subset of `profiles` and may equal it. List a profile here when ignoring its semantics would be unsafe or invalid. Readers MUST refuse unsupported required IDs. An advisory profile never grants authority.
 3. **Per-layer namespaced `ext` objects:** Each layer in `layers/sha256/<hash>.json` may include an `ext` map keyed by profile ID:
    ```json
-   "ext": {
-     "org.birdnet.bioacoustics/1": {
-       "device_model": "AudioMoth 1.2.0",
-       "firmware": "1.10.1",
-       "gain_setting": "medium",
-       "ambient_temp_c": 14.2
+   {
+     "ext": {
+       "org.birdnet.bioacoustics/1": {
+         "device_model": "AudioMoth 1.2.0",
+         "firmware": "1.10.1",
+         "gain_setting": "medium",
+         "ambient_temp_c": 14.2
+       }
      }
    }
    ```
@@ -44,8 +46,9 @@ Domain extensions attach through four clean mechanisms:
 
 ### Forward-compatibility preservation law
 
-- **Local round-trip preservation:** Readers and tools that append layers or re-pack an archive MUST preserve unknown `ext` keys and unknown layer `kind` values verbatim.
-- **Public projection hygiene:** When producing a `redacted` or public projection from a private working record, projection tools SHOULD exclude unreviewed `ext` namespaces unless explicitly allowlisted, preventing private application metadata from leaking unintentionally.
+- **Local round trips.** Preserve unknown `ext` values, extension layer bytes and artifacts verbatim. A custom kind such as `org.example.hydrophone/calibration` needs a declared profile with the same domain, at least one parent and a UTC creation time. Store opaque profile files at `extensions/org.example.hydrophone/1/<relative-path>`.
+- **Public projection.** Put private extension values inside `disclosures/` at authoring time. Keep only approved public metadata and digest references in layers. Review every retained field with the destination audience in mind. If restricted text or an unreviewed extension is already inside an immutable layer, refuse the export. Removing an `ext` key would change that layer's identity and invalidate existing signatures.
+- **Artifact release.** A local `full` copy remains under host control. A cross-boundary `full` copy requires approval for all material. A `thin` derivative carries external media references, a `redacted` derivative strips disclosures by default, and `absent` carries no playable payload or resolvers. Opaque artifacts, features and previews need independent review. The [projection table](../spec/auditum-1.0-draft.md#71-disclosures-and-projection-policy) defines the permitted classes. Unknown required profiles cannot be dropped to make sharing possible.
 
 ---
 
@@ -64,13 +67,13 @@ The ingestion script writes a single `.auditum.d/` bundle containing:
 
 ### Step 2: Automated model pass (`observation`)
 
-BirdNET runs offline over the WAV and appends `layers/sha256/<L1>.json` (`kind: "observation"`, `parent_ids: ["sha256:<L0>"]`):
+BirdNET runs offline over the WAV and appends an observation. The sample parent digest below references the [JCS encounter example](../conformance/jcs-vectors.json). A real producer uses its own encounter digest.
 
 ```json
 {
   "schema": "auditum.layer/1",
   "kind": "observation",
-  "parent_ids": ["sha256:0000...L0"],
+  "parent_ids": ["sha256:69f9bb556d4bd2f32db161b655c2474a95923c53348b35a9f26e79bac0829f1a"],
   "created_at": "2026-12-27T11:05:12Z",
   "listener": {
     "type": "model",
@@ -78,6 +81,7 @@ BirdNET runs offline over the WAV and appends `layers/sha256/<L1>.json` (`kind: 
     "label": "BirdNET Analyzer v2.4"
   },
   "time_basis": "media_offset_ms",
+  "media_ref": "m0",
   "tiers": [
     {
       "name": "species_detections",
@@ -105,12 +109,12 @@ BirdNET runs offline over the WAV and appends `layers/sha256/<L1>.json` (`kind: 
 ### Step 3: Human expert review and preserved dispute (`observation` + `dispute`)
 
 An ornithologist opens the `.auditum` file, hears the `12.0–15.0 s` window, and concludes the call is likely a juvenile vocalization of a closely related species with ambiguous harmonics. Instead of deleting or overwriting BirdNET's score, the reviewer appends:
-- `layers/sha256/<L2>.json` (`kind: "observation"`, `parent_ids: ["sha256:<L1>"]`, `listener.type: "human"`, `listener.id: "orcid:0000-0002-0000-0000"`): records the expert note on `12000–15000 ms`.
+- `layers/sha256/<L2>.json` (`kind: "observation"`, `parent_ids: ["sha256:<L1>"]`, `listener.type: "human"`, `listener.id: "reviewer-02"`) records the expert note on 12000–15000 ms. Keep private identity details in a disclosure.
 - `layers/sha256/<L3>.json` (`kind: "dispute"`, `parent_ids: ["sha256:<L1>", "sha256:<L2>"]`): links `<L1>` and `<L2>` with `status: "open"`, leaving both accounts available for future ecological audits or model training reviews.
 
 ### Step 4: Public projection without nest GPS (`governance`)
 
-Before sharing the record publicly, the team runs a projection that omits `disclosures/sha256/<gps-hash>.json`, appends `layers/sha256/<L4>.json` (`kind: "governance"`, recording the withheld location attributed to `"endangered-species-protection-policy"`), updates `manifest.json` (`projection: "redacted"`), and regenerates `AUDITUM.md`. Every hash from `L0` through `L3` stays byte-for-byte valid. Any third-party tool, whether an archive catalog or a plain Python script, can verify the chain, play the 48 kHz audio, inspect the `12–15 s` disagreement, and see why exact coordinates were withheld, without ever installing a bioacoustics library or any vendor-specific stack.
+The steward appends a `media_release` naming the WAV digest, encounter genesis, audience `public_bioacoustics`, authorizing identity and basis. The host independently checks the issuer and release for that audience at the evaluation instant. It reviews the public layer fields, strips the GPS disclosure by default, and appends a `projection_receipt` identifying the omitted digest as `disclosure:sha256:<hex>` with `absence_kind: "unavailable"` and the governing authority. It updates the projection and heads, then regenerates `AUDITUM.md`. Earlier layers keep their exact bytes. If audio permission fails, omit the WAV in a separately authorized derivative or refuse the export.
 
 ---
 
@@ -123,9 +127,9 @@ Speech and audio-language model (LALM) pipelines routinely suffer from hidden pr
 A conforming ML pipeline maps directly onto Core + `org.speech.asr/1`:
 
 - **Explicit aperture capture (`encounter`):** Declares both the raw recording format and the effective model input (for example, 16 kHz mono downmix), preventing downstream readers from mistaking a mono model's spatial guess for stereo evidence.
-- **Reproducible model observations (`observation`):** Stores word-level or segment-level transcriptions and diarization turns in Core `tiers[]`, while placing decoding parameters, prompt template digest, model checkpoint SHA-256, and runtime hardware class inside `ext["org.speech.asr/1"]`.
+- **Model observations.** Put only approved word-level or segment-level transcriptions and diarization turns in public `tiers`. Isolate sensitive speech and identities in disclosures. Reviewed decoding parameters, prompt digests, model checkpoint digests and hardware class can live in the ASR extension.
 - **Non-destructive model comparisons:** Re-evaluating the same encounter with a new model checkpoint appends a sibling `observation` layer citing `genesis_id`, making model drift and hallucination regressions inspectable across time without mutating baseline results.
-- **Privacy-preserving speech workflows:** If policy forbids retaining raw speech after evaluation, the pipeline keeps raw audio strictly as `ephemeral_local` during inference (which fails closed on archive packing) and emits a portable `.auditum` with `media[].status: "withheld"`, `absence_kind: "not_retained"`, and `attributed_to: "speech-non-retention-policy"`, preserving metrics, timestamps, and redacted summaries without leaking recordings.
+- **Speech privacy.** A pipeline can process `ephemeral_local` audio and emit a `withheld` descriptor with `absence_kind: "not_retained"` and `attributed_to: "speech-non-retention-policy"` after discarding it. Reserve `refused` for pre-capture decisions. Strip ungranted summaries from the derivative by dropping their disclosure blobs. Check all entries. The separate `no-untyped-prose` rule controls only the human summary.
 
 ---
 
@@ -135,7 +139,7 @@ Auditum Records are designed to coexist with established audio, archival, and co
 
 - **DAWs & broadcast audio (BWF, FLAC, ADM, `.dawproject`; illustrative `org.daw.timeline/1`):** Hardware recorders and DAWs require native `.wav`, `.flac`, `.mka`, or `.dawproject` streams. Export tools can project playable audio streams out of an `.auditum` archive while writing the record's `genesis_id` into standard container metadata (`iXML`, `aXML`, Vorbis comments) so studio edits stay traceable back to the encounter record.
 - **Content authenticity & soft binding (C2PA; illustrative `org.c2pa.softbinding/1`):** Inside `.auditum`, SHA-256 hashes provide cryptographic hard binding over exact bytes. When audio leaves the container for broadcast or streaming platforms that transcode and strip metadata, an optional `org.c2pa.softbinding/1` extension can store perceptual audio fingerprints or C2PA manifest references so listeners can still resolve a stripped MP3 back to its originating Auditum Record.
-- **Linguistics, MIR, and research archives (Praat TextGrid, ELAN `.eaf`, JAMS, RO-Crate, BagIt):** Core `observation` layers organize time-anchored events into named `tiers[]`, enabling straightforward bidirectional conversion with TextGrid tiers, ELAN annotations, and JAMS namespaces, while the OCF-ZIP64 container and SHA-256 `entries` table align cleanly with BagIt/RO-Crate archival preservation workflows.
+- **Linguistics, MIR, and research archives (Praat TextGrid, ELAN `.eaf`, JAMS, RO-Crate, BagIt):** Core `observation` layers organize time-anchored events into named `tiers[]`, enabling straightforward bidirectional conversion with TextGrid tiers, ELAN annotations, and JAMS namespaces, while the ZIP container with ZIP64 support and SHA-256 `entries` table align cleanly with BagIt/RO-Crate archival preservation workflows.
 
 ---
 
@@ -143,21 +147,21 @@ Auditum Records are designed to coexist with established audio, archival, and co
 
 Sonic Field Labs initiated `auditum/1` as an open, vendor-agnostic standard so that listening records can circulate freely across disciplines and toolchains. Inside Sonic Field Labs' own open-source ecosystem, richer concepts from algorithmic acoulogy attach strictly as an **opt-in profile**, never as a requirement on Core implementers.
 
-Keeping the four public layers distinct prevents conceptual and technical lock-in:
+The planned mapping keeps four roles distinct.
 
-1. **Philosophical concepts (not file formats):** *auditum* (Michel Chion's "something heard") and *digital auditum* (a situated human-machine auditory event) name perceptual and relational phenomena. No file exhausts them.
-2. **`Auditum Record` (`.auditum`, this neutral open standard):** The universal, cross-vendor container and append-only layer format for registered listening. Requires zero Sonic Field Labs libraries, schemas, or vocabulary.
-3. **`akousma` (Sonic Field Labs' bounded memory knot, Earworm / `org.sonicfieldlabs.akousma/1`):** Inside Sonic Field Labs' Listening Stack, an *akousma* is one bounded sonic-memory knot in a relational memory graph. When Sonic Field Labs tools emit or exchange records as `.auditum` files, they attach their stack-specific semantics cleanly via:
-   - `logical_ids[]`: carries `urn:sfl:akousma:akm_<ULID>` alongside content-addressed `genesis_id`.
-   - `ext["org.sonicfieldlabs.akousma/1"]`: carries AKOÚŌ's six-level claim taxonomy (`heard`, `measured`, `inferred`, `interpreted`, `speculative`, `undetermined`, where `heard` is reserved for attributable human reports), Listening Covenant digest bindings (`content_included: false`), Earworm listening-circuit state, and MASA sound-matter / `OperationReceipt` crosswalks.
-   - `legacy_digests[]`: preserves historical pre-JCS SHA-256 receipts when wrapping older records.
-4. **Sonic Field Labs applications (consumers and producers of `.auditum`):**
-   - **Oída** (listening harness) emits `.auditum` files with `org.sonicfieldlabs.akousma/1` metadata and re-listens to existing `.auditum` files by appending new `observation` layers.
-   - **Khipu** (agentic listening system) orchestrates multi-pass, multi-model, and human-in-the-loop sessions, weaving encounters into composable `.auditum` records and planned `auditum.collection/1` weaves.
-   - **Akousmata** (local library and federated network) indexes, queries, plays, and synchronizes **both** SFL-profiled `.auditum` files *and* plain third-party Tier 0 `.auditum` files (such as AudioMoth+BirdNET or Whisper records with zero SFL extensions) side by side.
-   - **GERM** (cultivation/generation) writes lineage-bearing `derivation` layers marking generated sounds as new subjects; **Algophony** and **AuditumSWE** consume records for evaluation while keeping benchmark scoring units distinct from live encounter records.
+1. The *auditum* is Michel Chion's heard object, situated in a particular act of perception.
+2. **Auditum Record** (`.auditum`) is the open file format. Its Core carries the encounter independently of Sonic Field Labs software or vocabulary.
+3. An **akousma** is one bounded sonic-memory knot in the Listening Stack. Earworm would own the profile and map it through three existing extension points.
+   - `logical_ids` would carry `urn:sfl:akousma:akm_<ULID>` alongside the content-addressed `genesis_id`.
+   - `ext["org.sonicfieldlabs.akousma/1"]` would carry approved claim categories, covenant digest bindings, Earworm state and MASA operation references.
+   - `legacy_digests` would preserve historical digest and canonicalization information without rewriting the original receipt.
+4. The following application integrations are planned.
+   - **Oída** would emit profiled records and append observations on re-listening.
+   - **Khipu** would orchestrate human and model listening passes and compose encounters through the planned collection profile.
+   - **Akousmata** would index and play both plain third-party Core records and profiled records. Network synchronization is a planned capability.
+   - **GERM** would record derivations with new subjects. **Algophony** and **AuditumSWE** could consume records for evaluation. AuditumSWE remains a separate machine-listening benchmark suite.
 
-In short: **an Auditum Record is the portable cross-vendor file; an `akousma` is Sonic Field Labs' opt-in memory knot inside it; `Akousmata` is one library and network that reads both.**
+A recorder, archive or research pipeline can implement the Core without adopting any of these mappings.
 
 ---
 
@@ -166,8 +170,8 @@ In short: **an Auditum Record is the portable cross-vendor file; an `akousma` is
 If your organization, lab, or software project wants to define an interoperable profile over `auditum/1`:
 
 1. **Choose a stable reverse-DNS identifier** (`<reverse-domain>.<name>/<major>`, e.g., `org.example.hydrophone/1`) and keep breaking changes in a new major version.
-2. **Keep Tier 0 meaningful without your profile.** Put human-readable summaries, standard timestamps, listener identities, media declarations, and basic uncertainty in Core fields so generic players and readers work out of the box.
-3. **Isolate sensitive payloads in `disclosures/`.** Never place private GPS coordinates, personal identifiers, or confidential notes directly inside `ext` if the record may later be projected for sharing.
+2. **Keep Core meaningful on its own.** Include public timestamps, attributable listener IDs, media declarations and basic uncertainty. Review any human-readable text before committing it to a layer.
+3. **Isolate sensitive payloads.** Private GPS coordinates, identities, confidential notes and restricted extension fields belong in `disclosures/` from the start.
 4. **Reference policies by digest, never inline prose.** Follow Tier 1's `content_included: false` rule for institutional policies, consent forms, and covenants so governance stays auditable without leaking private terms.
 5. **Reserve `required_profiles[]` for fail-closed invariants.** List your profile in `profiles[]` by default; add it to `required_profiles[]` only if a reader ignoring your extension would misinterpret a safety, cryptographic, or governance constraint.
 6. **Publish a Draft 2020-12 JSON Schema and golden test vector.** Ship at least one valid example `.auditum` bundle and one redacted projection example so third-party validators can verify round-trip preservation cleanly.

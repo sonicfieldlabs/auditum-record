@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Deterministic conformance fixture generator for Auditum Record (auditum/1).
 
-Generates all 8 positive golden archives (pos-01..pos-08) and 10 adversarial
-negative archives (neg-01..neg-10) declared in `conformance/matrix.json`, plus:
+Generates all 19 positive golden archives (pos-01..pos-19) and 40
+negative archives (neg-01..neg-40) declared in `conformance/matrix.json`, plus:
 - `pairs/pos-02-bioacoustics-audiomoth-birdnet-full.auditum` (pre-redaction full snapshot)
 - `unpacked/pos-01-minimal-tier0-bare.auditum.d/` (unpacked dual-form directory)
 - `vectors-index.json` (deterministic SHA-256 and size manifest of generated fixtures)
@@ -13,12 +13,10 @@ Run with optional cryptography support (for pos-08 / neg-06 Ed25519 fixtures):
 
 from __future__ import annotations
 
-import base64
 import hashlib
 import io
 import json
 import math
-import shutil
 import struct
 import sys
 import tempfile
@@ -37,8 +35,8 @@ from auditum.container import (
     FIXED_DOS_DATE,
     FIXED_DOS_TIME,
     MANIFEST_NAME,
+    MARKDOWN_NAME,
     MEDIA_ALIGNMENT,
-    METHOD_DEFLATE,
     METHOD_STORED,
     MIMETYPE_NAME,
     MIMETYPE_VALUE,
@@ -78,7 +76,9 @@ TEST_ED25519_SEED = bytes.fromhex(
 SPEC_REV = "1.0.0-draft"
 
 
-def make_pcm_wav(*, sample_rate: int = 8000, num_samples: int = 80, freq_hz: float = 440.0) -> bytes:
+def make_pcm_wav(
+    *, sample_rate: int = 8000, num_samples: int = 80, freq_hz: float = 440.0
+) -> bytes:
     """Synthesize a tiny valid 16-bit mono PCM WAV file using Python stdlib only."""
     buf = io.BytesIO()
     with wave.open(buf, "wb") as wf:
@@ -376,7 +376,7 @@ def generate_all() -> dict[str, Any]:
             created_at="2026-12-27T06:05:00Z",
         )
         # Add decoupled non-revoked media_release authorizing public bioacoustics audio export
-        append_layer(
+        release_id, _ = append_layer(
             pos02_full_dir,
             {
                 "kind": "governance",
@@ -405,7 +405,13 @@ def generate_all() -> dict[str, Any]:
             pos02_redacted_out,
             target_projection="redacted",
             authority="endangered-species-protection-policy",
-            strip_audiences=["conservation_stewards"],
+            context=dict(
+                reviewed_profiles=["org.birdnet.bioacoustics/1"],
+                destination_audience="public_bioacoustics",
+                evaluation_time="2026-12-27T06:15:00Z",
+                public_fields_reviewed=True,
+                approved_receipts=[release_id],
+            ),
             created_at="2026-12-27T06:15:00Z",
             note="Stripped exact endangered-species nest GPS coordinates for public sharing.",
             overwrite=True,
@@ -417,14 +423,14 @@ def generate_all() -> dict[str, Any]:
             pos03_dir,
             subject="Public consultation speech-recognition pass (raw speech withheld)",
             created_at="2026-12-27T08:00:00Z",
-            projection="redacted",
+            projection="full",
             profiles=["auditum.governance/1", "org.speech.asr/1"],
             spec_revision=SPEC_REV,
             media_entries=[
                 {
                     "id": "m0",
                     "status": "withheld",
-                    "absence_kind": "refused",
+                    "absence_kind": "not_retained",
                     "attributed_to": "speech-privacy-non-retention-policy",
                     "duration_ms": 4200,
                     "sample_rate_hz": 16000,
@@ -467,7 +473,6 @@ def generate_all() -> dict[str, Any]:
                         ],
                     }
                 ],
-                "summary": "FORBIDDEN UNTYPED FREE-TEXT TRANSCRIPT SUMMARY",
                 "limits": [
                     "Raw speech waveform not retained per speech-privacy policy",
                     "Input downmixed to 16 kHz mono before ASR inference",
@@ -480,6 +485,14 @@ def generate_all() -> dict[str, Any]:
                     }
                 },
             },
+            disclosures=[
+                dict(
+                    schema="auditum.disclosure/1",
+                    audience="private",
+                    category="private_note",
+                    payload=dict(text="PRIVATE_TRANSCRIPT_03"),
+                )
+            ],
             parent_ids=[pos03_gen],
             created_at="2026-12-27T08:00:05Z",
         )
@@ -492,10 +505,10 @@ def generate_all() -> dict[str, Any]:
                 "policy_id": "speech-privacy-non-retention-policy",
                 "policy_sha256": "d" * 64,
                 "content_included": False,
-                "rules_applied": ["no-untyped-prose", "speech-non-retention"],
+                "rules_applied": ["speech-non-retention"],
                 "withheld": [
                     {
-                        "absence_kind": "refused",
+                        "absence_kind": "not_retained",
                         "subject": "raw_speech_audio",
                         "attributed_to": "speech-privacy-non-retention-policy",
                     }
@@ -505,7 +518,31 @@ def generate_all() -> dict[str, Any]:
             created_at="2026-12-27T08:00:06Z",
         )
         pos03_out = VECTORS_DIR / "pos-03-whisper-asr-redacted-speech.auditum"
-        pack(pos03_dir, pos03_out, overwrite=True)
+        project(
+            pos03_dir,
+            pos03_out,
+            target_projection="redacted",
+            authority="speech-privacy-non-retention-policy",
+            context=dict(
+                reviewed_profiles=["org.speech.asr/1"],
+                destination_audience="public",
+                evaluation_time="2026-12-27T08:00:07Z",
+                public_fields_reviewed=True,
+            ),
+            created_at="2026-12-27T08:00:07Z",
+            overwrite=True,
+        )
+        full = load_container(pos03_dir)
+        public = load_container(pos03_out)
+        assert [p for p, b in full.payloads.items() if b"PRIVATE_TRANSCRIPT_03" in b] == [
+            p for p in full.payloads if p.startswith("disclosures/")
+        ]
+        assert all(
+            public.payloads[p] == raw for p, raw in full.payloads.items() if p.startswith("layers/")
+        )
+        assert all(
+            b"PRIVATE_TRANSCRIPT_03" not in p.encode() + b for p, b in public.payloads.items()
+        )
 
         # --- pos-04: Decision-only pre-capture refusal record ---
         pos04_dir = tmp / "pos-04.auditum.d"
@@ -545,7 +582,9 @@ def generate_all() -> dict[str, Any]:
 
         # --- pos-05: Non-audio inscription encounter (score / telemetry + feature blob) ---
         pos05_dir = tmp / "pos-05.auditum.d"
-        telemetry_blob = struct.pack("<8f", 1013.2, 1013.1, 1012.9, 1012.8, 1012.6, 1012.7, 1012.9, 1013.0)
+        telemetry_blob = struct.pack(
+            "<8f", 1013.2, 1013.1, 1012.9, 1012.8, 1012.6, 1012.7, 1012.9, 1013.0
+        )
         telemetry_sha = hashlib.sha256(telemetry_blob).hexdigest()
         _, _, pos05_gen = init_bundle(
             pos05_dir,
@@ -695,33 +734,8 @@ def generate_all() -> dict[str, Any]:
                 "time_range_ms": [0, 10],
                 "note": "Model predicted HVAC compressor while human listener traced hum toward substation.",
             },
-            parent_ids=[pos06_m_obs, pos06_h_obs],
-            created_at="2026-12-27T11:10:00Z",
-        )
-        # Parallel branch tip #1: follow-up re-listening pass off human branch
-        append_layer(
-            pos06_dir,
-            {
-                "kind": "observation",
-                "listener": {"type": "human", "id": "listener:urban-surveyor-3"},
-                "time_basis": "media_offset_ms",
-                "media_ref": "m0",
-                "tiers": [
-                    {
-                        "name": "relistening_notes",
-                        "events": [
-                            {
-                                "label": "120hz_second_harmonic_present",
-                                "start_ms": 0,
-                                "end_ms": 10,
-                                "basis": "observed",
-                            }
-                        ],
-                    }
-                ],
-            },
             parent_ids=[pos06_h_obs],
-            created_at="2026-12-27T11:15:00Z",
+            created_at="2026-12-27T11:10:00Z",
         )
         # Parallel branch tip #2: resolved dispute off open dispute (leaves 2 head_ids!)
         append_layer(
@@ -755,7 +769,7 @@ def generate_all() -> dict[str, Any]:
             pos07_dir,
             subject="Consent-revoked acoustic session (pruned history)",
             created_at="2026-12-27T12:00:00Z",
-            projection="redacted",
+            projection="full",
             profiles=["auditum.governance/1"],
             spec_revision=SPEC_REV,
             media_files=[("m0", wav_tone, "wav", "audio/wav")],
@@ -770,7 +784,9 @@ def generate_all() -> dict[str, Any]:
                 "listener": {"type": "human", "id": "listener:session-note-taker"},
                 "time_basis": "media_offset_ms",
                 "media_ref": "m0",
-                "tiers": [{"name": "notes", "events": [{"label": "temporary_note", "basis": "observed"}]}],
+                "tiers": [
+                    {"name": "notes", "events": [{"label": "temporary_note", "basis": "observed"}]}
+                ],
             },
             parent_ids=[pos07_gen],
             created_at="2026-12-27T12:05:00Z",
@@ -809,6 +825,14 @@ def generate_all() -> dict[str, Any]:
             profiles=["auditum.governance/1", "org.example.custom/1"],
             spec_revision=SPEC_REV,
             media_files=[("m0", wav_tone, "wav", "audio/wav")],
+            media_bindings=[
+                dict(
+                    media_id="m0",
+                    sha256=wav_tone_sha,
+                    byte_length=len(wav_tone),
+                    mime_type="audio/wav",
+                )
+            ],
             ext={"org.example.custom/1": {"calibration_db_spl": 94.0, "reference_tone_hz": 440}},
             include_markdown=True,
             overwrite=True,
@@ -883,291 +907,7 @@ def generate_all() -> dict[str, Any]:
         pos08_out = VECTORS_DIR / "pos-08-ed25519-signed-chain.auditum"
         pack(pos08_dir, pos08_out, overwrite=True)
 
-        # =====================================================================
-        # NEGATIVE ADVERSARIAL VECTORS (neg-01 .. neg-10)
-        # =====================================================================
-
-        # Base valid entries from pos-01 for structural negative mutations
-        base_cont = load_container(pos01_out)
-        base_layer_path = next(p for p in base_cont.payloads if p.startswith("layers/"))
-        base_layer_bytes = base_cont.payloads[base_layer_path]
-        base_manifest_bytes = base_cont.manifest_raw
-
-        # --- neg-01: DEFLATE-compressed mimetype entry ---
-        _write_raw_custom_zip(
-            VECTORS_DIR / "neg-01-compressed-mimetype.auditum",
-            [
-                (MIMETYPE_NAME, MIMETYPE_VALUE, METHOD_DEFLATE, b""),
-                (base_layer_path, base_layer_bytes, METHOD_DEFLATE, b""),
-                (MANIFEST_NAME, base_manifest_bytes, METHOD_DEFLATE, b""),
-            ],
-        )
-
-        # --- neg-02: Non-zero extra field length on mimetype entry ---
-        _write_raw_custom_zip(
-            VECTORS_DIR / "neg-02-nonzero-mimetype-extra.auditum",
-            [
-                (MIMETYPE_NAME, MIMETYPE_VALUE, METHOD_STORED, struct.pack("<HH", ALIGNMENT_EXTRA_ID, 0)),
-                (base_layer_path, base_layer_bytes, METHOD_DEFLATE, b""),
-                (MANIFEST_NAME, base_manifest_bytes, METHOD_DEFLATE, b""),
-            ],
-        )
-
-        # --- neg-03: Non-canonical JSON in layer file (filename matches raw SHA-256) ---
-        pretty_layer_obj = {
-            "schema": "auditum.layer/1",
-            "kind": "encounter",
-            "parent_ids": [],
-            "created_at": "2026-12-27T00:00:00Z",
-            "subject": "Pretty-printed non-canonical layer",
-        }
-        pretty_bytes = (json.dumps(pretty_layer_obj, indent=2) + "\n").encode("utf-8")
-        pretty_hex = hashlib.sha256(pretty_bytes).hexdigest()
-        pretty_path = f"layers/sha256/{pretty_hex}.json"
-        neg03_mf = {
-            "format": "auditum/1",
-            "profiles": [],
-            "required_profiles": [],
-            "genesis_id": f"sha256:{pretty_hex}",
-            "head_ids": [f"sha256:{pretty_hex}"],
-            "logical_ids": [],
-            "projection": "absent",
-            "media": [],
-            "entries": {
-                pretty_path: {
-                    "bytes": len(pretty_bytes),
-                    "sha256": pretty_hex,
-                    "role": "layer",
-                    "media_type": "application/vnd.auditum.layer+json",
-                    "compression": "deflate",
-                }
-            },
-        }
-        write_auditum_zip(
-            {pretty_path: pretty_bytes, MANIFEST_NAME: canonicalize_bytes(neg03_mf)},
-            VECTORS_DIR / "neg-03-non-canonical-jcs.auditum",
-            overwrite=True,
-        )
-
-        # --- neg-04: Tampered ancestor layer bytes breaking digest ---
-        tampered_bytes = base_layer_bytes.replace(b"Minimal bare", b"Tampered bar")
-        assert len(tampered_bytes) == len(base_layer_bytes) and tampered_bytes != base_layer_bytes
-        write_auditum_zip(
-            {base_layer_path: tampered_bytes, MANIFEST_NAME: base_manifest_bytes},
-            VECTORS_DIR / "neg-04-tampered-ancestor-hash.auditum",
-            overwrite=True,
-        )
-
-        # --- neg-05: Missing parent layer without covering forgetting receipt ---
-        missing_parent_id = "sha256:" + ("f" * 64)
-        orphan_obs = {
-            "schema": "auditum.layer/1",
-            "kind": "observation",
-            "parent_ids": [base_cont.manifest["genesis_id"], missing_parent_id],
-            "created_at": "2026-12-27T00:05:00Z",
-            "listener": {"type": "human", "id": "listener:neg05"},
-            "time_basis": "unanchored",
-            "tiers": [],
-        }
-        orphan_bytes = canonicalize_bytes(orphan_obs)
-        orphan_hex = hashlib.sha256(orphan_bytes).hexdigest()
-        orphan_path = f"layers/sha256/{orphan_hex}.json"
-        neg05_mf = {
-            "format": "auditum/1",
-            "profiles": [],
-            "required_profiles": [],
-            "genesis_id": base_cont.manifest["genesis_id"],
-            "head_ids": [f"sha256:{orphan_hex}"],
-            "logical_ids": [],
-            "projection": "absent",
-            "media": [],
-            "entries": {
-                base_layer_path: dict(base_cont.manifest["entries"][base_layer_path]),
-                orphan_path: {
-                    "bytes": len(orphan_bytes),
-                    "sha256": orphan_hex,
-                    "role": "layer",
-                    "media_type": "application/vnd.auditum.layer+json",
-                    "compression": "deflate",
-                },
-            },
-        }
-        write_auditum_zip(
-            {
-                base_layer_path: base_layer_bytes,
-                orphan_path: orphan_bytes,
-                MANIFEST_NAME: canonicalize_bytes(neg05_mf),
-            },
-            VECTORS_DIR / "neg-05-unexcused-missing-parent.auditum",
-            overwrite=True,
-        )
-
-        # --- neg-06: Corrupted Ed25519 signature bytes ---
-        neg06_dir = tmp / "neg-06.auditum.d"
-        unpack(pos08_out, neg06_dir, overwrite=True)
-        sig_files = sorted((neg06_dir / "signatures").glob("*.sig.json"))
-        target_sig_file = sig_files[0]
-        sig_obj = json.loads(target_sig_file.read_text(encoding="utf-8"))
-        # Flip one bit in decoded 64-byte signature while keeping valid 86-char base64url
-        sig_raw = bytearray(base64.urlsafe_b64decode(sig_obj["signature"] + "=="))
-        sig_raw[0] ^= 0x01
-        sig_obj["signature"] = base64.urlsafe_b64encode(bytes(sig_raw)).rstrip(b"=").decode("ascii")
-        corrupt_sig_bytes = canonicalize_bytes(sig_obj)
-        target_sig_file.write_bytes(corrupt_sig_bytes)
-        sig_rel_path = target_sig_file.relative_to(neg06_dir).as_posix()
-        neg06_mf = json.loads((neg06_dir / MANIFEST_NAME).read_text(encoding="utf-8"))
-        neg06_mf["entries"][sig_rel_path]["bytes"] = len(corrupt_sig_bytes)
-        neg06_mf["entries"][sig_rel_path]["sha256"] = hashlib.sha256(corrupt_sig_bytes).hexdigest()
-        neg06_entries: dict[str, bytes | Path] = {MANIFEST_NAME: canonicalize_bytes(neg06_mf)}
-        for ep in neg06_mf["entries"]:
-            neg06_entries[ep] = neg06_dir / ep
-        write_auditum_zip(
-            neg06_entries,
-            VECTORS_DIR / "neg-06-invalid-ed25519-signature.auditum",
-            overwrite=True,
-        )
-
-        # --- neg-07: ZIP path traversal entry (../escape.txt) ---
-        _write_raw_custom_zip(
-            VECTORS_DIR / "neg-07-zip-slip-traversal.auditum",
-            [
-                (MIMETYPE_NAME, MIMETYPE_VALUE, METHOD_STORED, b""),
-                ("../escape.txt", b"zip-slip-payload", METHOD_STORED, b""),
-                (base_layer_path, base_layer_bytes, METHOD_DEFLATE, b""),
-                (MANIFEST_NAME, base_manifest_bytes, METHOD_DEFLATE, b""),
-            ],
-        )
-
-        # --- neg-08: Undeclared stray archive file (.DS_Store) ---
-        _write_raw_custom_zip(
-            VECTORS_DIR / "neg-08-undeclared-ds-store.auditum",
-            [
-                (MIMETYPE_NAME, MIMETYPE_VALUE, METHOD_STORED, b""),
-                (".DS_Store", b"\x00\x00\x00\x01Bud1", METHOD_STORED, b""),
-                (base_layer_path, base_layer_bytes, METHOD_DEFLATE, b""),
-                (MANIFEST_NAME, base_manifest_bytes, METHOD_DEFLATE, b""),
-            ],
-        )
-
-        # --- neg-09: Embedded bytes/path on ephemeral_local media ---
-        neg09_enc = {
-            "schema": "auditum.layer/1",
-            "kind": "encounter",
-            "parent_ids": [],
-            "created_at": "2026-12-27T14:00:00Z",
-            "subject": "Illegal packing of ephemeral_local media",
-            "media_refs": ["m0"],
-        }
-        neg09_enc_bytes = canonicalize_bytes(neg09_enc)
-        neg09_enc_hex = hashlib.sha256(neg09_enc_bytes).hexdigest()
-        neg09_layer_path = f"layers/sha256/{neg09_enc_hex}.json"
-        neg09_media_path = f"media/sha256/{wav_tone_sha}.wav"
-        neg09_mf = {
-            "format": "auditum/1",
-            "profiles": ["auditum.governance/1"],
-            "required_profiles": [],
-            "genesis_id": f"sha256:{neg09_enc_hex}",
-            "head_ids": [f"sha256:{neg09_enc_hex}"],
-            "logical_ids": [],
-            "projection": "full",
-            "media": [
-                {
-                    "id": "m0",
-                    "status": "ephemeral_local",
-                    "sha256": wav_tone_sha,
-                    "bytes": len(wav_tone),
-                    "mime": "audio/wav",
-                    "path": neg09_media_path,
-                    "absence_kind": "not_retained",
-                    "attributed_to": "local-ephemeral-capture-buffer",
-                }
-            ],
-            "entries": {
-                neg09_media_path: {
-                    "bytes": len(wav_tone),
-                    "sha256": wav_tone_sha,
-                    "role": "media",
-                    "media_type": "audio/wav",
-                    "compression": "stored",
-                    "aligned_64": True,
-                },
-                neg09_layer_path: {
-                    "bytes": len(neg09_enc_bytes),
-                    "sha256": neg09_enc_hex,
-                    "role": "layer",
-                    "media_type": "application/vnd.auditum.layer+json",
-                    "compression": "deflate",
-                },
-            },
-        }
-        write_auditum_zip(
-            {
-                neg09_media_path: wav_tone,
-                neg09_layer_path: neg09_enc_bytes,
-                MANIFEST_NAME: canonicalize_bytes(neg09_mf),
-            },
-            VECTORS_DIR / "neg-09-packed-ephemeral-local.auditum",
-            overwrite=True,
-        )
-
-        # --- neg-10: Non-local embedded audio without valid media_release ---
-        neg10_enc = {
-            "schema": "auditum.layer/1",
-            "kind": "encounter",
-            "parent_ids": [],
-            "created_at": "2026-12-27T15:00:00Z",
-            "subject": "Redacted projection illegally embedding unreleased audio",
-            "media_refs": ["m0"],
-        }
-        neg10_enc_bytes = canonicalize_bytes(neg10_enc)
-        neg10_enc_hex = hashlib.sha256(neg10_enc_bytes).hexdigest()
-        neg10_layer_path = f"layers/sha256/{neg10_enc_hex}.json"
-        neg10_media_path = f"media/sha256/{wav_tone_sha}.wav"
-        neg10_mf = {
-            "format": "auditum/1",
-            "profiles": ["auditum.governance/1"],
-            "required_profiles": [],
-            "genesis_id": f"sha256:{neg10_enc_hex}",
-            "head_ids": [f"sha256:{neg10_enc_hex}"],
-            "logical_ids": [],
-            "projection": "redacted",
-            "media": [
-                {
-                    "id": "m0",
-                    "status": "embedded",
-                    "sha256": wav_tone_sha,
-                    "bytes": len(wav_tone),
-                    "mime": "audio/wav",
-                    "path": neg10_media_path,
-                }
-            ],
-            "entries": {
-                neg10_media_path: {
-                    "bytes": len(wav_tone),
-                    "sha256": wav_tone_sha,
-                    "role": "media",
-                    "media_type": "audio/wav",
-                    "compression": "stored",
-                    "aligned_64": True,
-                },
-                neg10_layer_path: {
-                    "bytes": len(neg10_enc_bytes),
-                    "sha256": neg10_enc_hex,
-                    "role": "layer",
-                    "media_type": "application/vnd.auditum.layer+json",
-                    "compression": "deflate",
-                },
-            },
-        }
-        write_auditum_zip(
-            {
-                neg10_media_path: wav_tone,
-                neg10_layer_path: neg10_enc_bytes,
-                MANIFEST_NAME: canonicalize_bytes(neg10_mf),
-            },
-            VECTORS_DIR / "neg-10-unreleased-nonlocal-audio.auditum",
-            overwrite=True,
-        )
+        remaining_vectors(wav_tone)
 
     # =====================================================================
     # Self-verify EVERY generated archive against conformance/matrix.json
@@ -1245,10 +985,463 @@ def generate_all() -> dict[str, Any]:
     return index
 
 
+from zipfile import ZipFile
+
+from auditum.container import (
+    default_compression_for_path,
+    media_type_for_path,
+    role_for_path,
+    section_order_key,
+)
+from auditum.graph import GOV, snapshot_digest, tips
+from auditum.jcs import sha256_jcs
+from auditum.markdown import render_auditum_md
+
+AT = "2026-12-27T09:00:00Z"
+ZERO = "0" * 64
+MISSING = "sha256:" + ZERO
+CONTRACT = json.loads(MATRIX_PATH.read_bytes())
+
+
+def filename(n):
+    rows = CONTRACT["positive_vectors" if n > 0 else "negative_vectors"]
+    return VECTORS_DIR / (rows[abs(n) - 1]["id"] + ".auditum")
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def layer(kind, parents, **fields):
+    return dict(schema="auditum.layer/1", kind=kind, parent_ids=parents, created_at=AT, **fields)
+
+
+def observe(parents, **fields):
+    return layer(
+        "observation",
+        parents,
+        listener=dict(type="human", id="listener"),
+        **{"time_basis": "unanchored", "tiers": [], **fields},
+    )
+
+
+class Record:
+    """Build synthetic logical data and refresh all dependent fields after each change."""
+
+    def __init__(self, n=None, *, profiles=(), projection="absent", subject="Example"):
+        self.entries = {}
+        self.layers = {}
+        if n:
+            with ZipFile(filename(n)) as z:
+                self.entries = {p: z.read(p) for p in z.namelist()}
+            self.m = json.loads(self.entries.pop(MANIFEST_NAME))
+            for p in list(self.entries):
+                if p.startswith("layers/"):
+                    self.layers["sha256:" + Path(p).stem] = json.loads(self.entries.pop(p))
+            self.g = self.m["genesis_id"]
+        else:
+            self.g = self.add(layer("encounter", [], subject=subject))
+            self.m = dict(
+                format="auditum/1",
+                profiles=list(profiles),
+                required_profiles=[],
+                logical_ids=[],
+                media=[],
+                projection=projection,
+                genesis_id=self.g,
+                entries={},
+            )
+        self.md = bool(self.entries.pop(MARKDOWN_NAME, None)) if n else True
+        self.entries[MIMETYPE_NAME] = MIMETYPE_VALUE
+
+    def add(self, item, sign=False):
+        lid = sha256_jcs(item)
+        self.layers[lid] = item
+        if sign:
+            p, _, b = sign_layer_bytes(
+                canonicalize_bytes(item), TEST_ED25519_SEED, signed_at=item["created_at"]
+            )
+            self.entries[p] = b
+        return lid
+
+    def audio(self, data):
+        h = digest(data)
+        p = f"media/sha256/{h}.wav"
+        self.entries[p] = data
+        mid = f"m{len(self.m['media'])}"
+        self.m["media"].append(
+            dict(id=mid, status="embedded", sha256=h, bytes=len(data), mime="audio/wav", path=p)
+        )
+        return h
+
+    def grant(self, h, audiences, parents, clock="09:00", **fields):
+        l = layer(
+            "governance",
+            parents,
+            subtype="media_release",
+            authority="steward",
+            media_releases=[
+                dict(
+                    genesis_id=self.g,
+                    media_sha256=h,
+                    audience=a,
+                    authorized_by="steward",
+                    basis="consent",
+                    **fields,
+                )
+                for a in audiences
+            ],
+        )
+        l["created_at"] = f"2026-12-27T{clock}:00Z"
+        return self.add(l)
+
+    def receipt(self):
+        l = layer(
+            "governance",
+            tips(self.layers),
+            subtype="projection_receipt",
+            authority="steward",
+            target_projection="redacted",
+            stripped_disclosure_ids=[],
+            stripped_media_sha256=[],
+            absences=[],
+        )
+        l["created_at"] = "2026-12-27T10:00:00Z"
+        self.add(l)
+
+    def finish(self):
+        self.m["head_ids"] = tips(self.layers)
+        for k, l in self.layers.items():
+            self.entries[f"layers/sha256/{k[7:]}.json"] = canonicalize_bytes(l)
+        if self.md:
+            self.entries[MARKDOWN_NAME] = render_auditum_md(
+                self.m,
+                self.layers,
+                present_disclosure_ids=[p for p in self.entries if p.startswith("disclosures/")],
+            ).encode()
+        self.m["entries"] = {
+            p: dict(
+                bytes=len(raw),
+                sha256=digest(raw),
+                media_type=self.m["entries"].get(p, {}).get("media_type", media_type_for_path(p)),
+                role=role_for_path(p),
+                compression="stored" if default_compression_for_path(p) == 0 else "deflate",
+                **({"aligned_64": True} if p.startswith("media/") else {}),
+            )
+            for p, raw in self.entries.items()
+            if p != MIMETYPE_NAME
+        }
+        self.entries[MANIFEST_NAME] = canonicalize_bytes(self.m)
+
+    def save(self, n):
+        self.finish()
+        write_auditum_zip(self.entries, filename(n), overwrite=True, force_zip64=n in (15, 17))
+
+
+def signed(wav, mismatch=False):
+    r = Record(profiles=[GOV], projection="full")
+    r.m["required_profiles"] = [GOV]
+    h = r.audio(wav)
+    g = r.layers.pop(r.g)
+    g.update(
+        media_refs=["m0"],
+        media_bindings=[
+            dict(
+                media_id="m0", sha256=h, byte_length=len(wav) + int(mismatch), mime_type="audio/wav"
+            )
+        ],
+    )
+    r.g = r.m["genesis_id"] = r.add(g, True)
+    if not mismatch:
+        r.add(
+            layer(
+                "governance",
+                [r.g],
+                subtype="snapshot_attestation",
+                authority="steward",
+                snapshot_sha256=snapshot_digest(r.m, [r.g]),
+            ),
+            True,
+        )
+    return r
+
+
+def remaining_vectors(wav):
+    profile = "org.example.instrument/1"
+    r = Record(profiles=[profile])
+    r.add(
+        layer(
+            "org.example.instrument/calibration", [r.g], ext={profile: dict(result=[True, None, 2])}
+        )
+    )
+    r.entries[f"extensions/{profile}/result.bin"] = b"\x00\xff\x01"
+    r.save(9)
+    r = Record()
+    g = r.layers.pop(r.g)
+    g["legacy_digests"] = [
+        dict(alg="sha256", digest=digest(b"legacy-sample"), canonicalization="raw-utf8")
+    ]
+    r.m.update(genesis_id=r.add(g), logical_ids=["urn:example:recorder:17", "survey-42"])
+    r.save(10)
+    r = Record(projection="full")
+    r.audio(wav)
+    r.audio(make_pcm_wav(freq_hz=220))
+    r.add(
+        layer(
+            "derivation",
+            [r.g],
+            operation="downmix",
+            input_media_refs=["m0"],
+            output_media_refs=["m1"],
+            new_subject=True,
+            reversibility="lossy",
+        )
+    )
+    r.save(11)
+    r = Record(profiles=[GOV], subject="PUBLIC_SUBJECT_12")
+    a = r.add(observe([r.g], summary="PUBLIC_SUMMARY_12"))
+    b = r.add(
+        layer(
+            "annotation",
+            [a],
+            target_layer_ids=[a],
+            title="PUBLIC_TITLE_12",
+            annotation_type="curatorial",
+        )
+    )
+    r.add(
+        layer(
+            "governance",
+            [b],
+            authority="steward",
+            subtype="policy_ref",
+            policy_id="privacy",
+            policy_sha256="d" * 64,
+            content_included=False,
+            rules_applied=["no-untyped-prose"],
+        )
+    )
+    r.save(12)
+    for n in (13, 14):
+        r = Record(profiles=[GOV], projection="redacted")
+        h = r.audio(wav)
+        if n == 13:
+            r.grant(h, ["research"], [r.g], expires_at="2026-12-27T10:00:00Z")
+        else:
+            a = r.grant(h, ["research", "public"], [r.g])
+            r.grant(h, ["research"], [a], "09:30", revoked=True)
+            r.grant(h, ["research"], [a], "09:45")
+        r.receipt()
+        r.save(n)
+    r = Record(projection="full")
+    r.audio(wav)
+    r.save(15)
+    for n, count in [(16, 385), (17, 510)]:
+        r = Record()
+        prev = r.g
+        for i in range(count):
+            prev = r.add(observe([prev]))
+        r.save(n)
+        c = load_container(filename(n))
+        size = filename(n).stat().st_size
+        cd = (
+            size - c.zip_entries[MANIFEST_NAME].data_offset - c.zip_entries[MANIFEST_NAME].comp_size
+        )
+        assert (cd <= 65536) == (n == 16) and size - c.zip_entries[MARKDOWN_NAME].lfh_offset > 65536
+        if n == 16:
+            assert sum(c.zip_entries[k].comp_size for k in [MARKDOWN_NAME, MANIFEST_NAME]) <= 32768
+    signed(wav).save(18)
+    Record(subject=CONTRACT["markdown_contract"]["pos-19-subject"]).save(19)
+    for n in range(1, 41):
+        negative(n, wav)
+
+
+def negative(n, wav):
+    base = {6: 8, 9: 15, 18: 7, 26: 12, 27: 19, 28: 5, 31: 4, 34: 18, 39: 2, 40: 19}.get(n, 1)
+    r = Record(base)
+    m = r.m
+    d = dict(id="m0", status="absent", absence_kind="non_audio", attributed_to="gate")
+    if n == 5:
+        r.add(observe([MISSING]))
+    if n == 6:
+        p = next(p for p in r.entries if p.startswith("signatures/"))
+        sig = json.loads(r.entries[p])
+        sig["signature"] = ("A" if sig["signature"][0] != "A" else "B") + sig["signature"][1:]
+        r.entries[p] = canonicalize_bytes(sig)
+    if n == 9:
+        m["media"][0].update(
+            status="ephemeral_local", absence_kind="not_retained", attributed_to="gate"
+        )
+    if n == 10:
+        r = Record(profiles=[GOV], projection="redacted")
+        r.audio(wav)
+        r.receipt()
+    if n == 12:
+        m["profiles"] = m["required_profiles"] = ["org.example.unknown/1"]
+    if n in (13, 14):
+        m["profiles"] = [GOV]
+        m["projection"] = "full"
+        obj = dict(
+            schema="auditum.disclosure/1",
+            audience="private",
+            category="other",
+            payload={"value": 1},
+        )
+        if n == 13:
+            r.add(observe([r.g], disclosures=[sha256_jcs(obj)]))
+        else:
+            r.entries["disclosures/sha256/" + sha256_jcs(obj)[7:] + ".json"] = canonicalize_bytes(
+                obj
+            )
+    if n == 15:
+        m["media"] = [
+            dict(
+                d,
+                status="ephemeral_local",
+                soft_bindings=[
+                    dict(algorithm="test", value="v", resolver_uri="file:///example.wav")
+                ],
+            )
+        ]
+    if n == 16:
+        m["media"] = [d, dict(d, attributed_to="other")]
+    if n == 17:
+        m["profiles"] = ["org.example.instrument/1"]
+        r.add(layer("org.example.instrument/calibration", []))
+    if n == 18:
+        r.md = False
+    if n == 28:
+        p = next(p for p in r.entries if p.startswith("features/"))
+        q = p.replace(Path(p).stem, ZERO)
+        r.entries[q] = r.entries.pop(p)
+        l = r.layers.pop(m["head_ids"][0])
+        l["feature_refs"][0]["path"] = q
+        r.add(l)
+    if n == 29:
+        r.add(observe([r.g], media_ref="m9"))
+    if n == 30:
+        m["required_profiles"] = ["auditum.core/1"]
+    if n == 31:
+        l = r.layers.pop(m["head_ids"][0])
+        l["media_releases"] = [
+            dict(
+                genesis_id=r.g,
+                media_sha256=digest(wav),
+                audience="public",
+                authorized_by=l["authority"],
+                basis="consent",
+            )
+        ]
+        r.add(l)
+    if n == 32:
+        r.add(layer("annotation", [r.g], target_layer_ids=[MISSING], annotation_type="other"))
+    if n == 33:
+        m.update(
+            projection="thin",
+            media=[
+                dict(
+                    id="m0",
+                    status="external",
+                    sha256=digest(wav),
+                    bytes=len(wav),
+                    mime="audio/wav",
+                    resolvers=["https://127.0.0.1/example.wav"],
+                )
+            ],
+        )
+    if n == 34:
+        m["required_profiles"] = []
+    if n == 35:
+        r = signed(wav, True)
+    if n == 36:
+        m["media"] = [d]
+        r.add(
+            observe(
+                [r.g],
+                time_basis="media_offset_ms",
+                media_ref="m0",
+                tiers=[dict(name="events", events=[dict(label="x", start_ms=5, end_ms=4)])],
+            )
+        )
+    if n == 38:
+        m["logical_ids"] = [hashlib.shake_256(str(i).encode()).hexdigest(250) for i in range(3800)]
+    if n == 39:
+        l = r.layers.pop(m["head_ids"][0])
+        l["absences"] = []
+        r.add(l)
+    r.finish()
+    m, entries = r.m, r.entries
+    p = f"layers/sha256/{r.g[7:]}.json"
+    if n in (3, 11):
+        raw = entries.pop(p) + (b"\n" if n == 3 else b"")
+        h = digest(raw) if n == 3 else ZERO
+        q = f"layers/sha256/{h}.json"
+        entries[q] = raw
+        m["entries"][q] = dict(m["entries"].pop(p), sha256=digest(raw), bytes=len(raw))
+        m.update(genesis_id="sha256:" + h, head_ids=["sha256:" + h])
+    if n == 4:
+        m["entries"][p]["sha256"] = ZERO
+    if n in (7, 8):
+        entries["../escape.txt" if n == 7 else ".DS_Store"] = b"stray"
+    if n == 18:
+        m["head_ids"].remove(r.g)
+    if n == 20:
+        del m["entries"][p]["compression"]
+    if n in (26, 27, 40):
+        raw = entries[MARKDOWN_NAME]
+        if n == 26:
+            raw += b"PUBLIC_SUMMARY_12\n"
+        if n == 27:
+            raw = raw.replace(b"media_status: []", b'media_status: "absent"')
+        if n == 40:
+            raw = raw[raw.index(b"# Auditum Record") :]
+        entries[MARKDOWN_NAME] = raw
+        m["entries"][MARKDOWN_NAME].update(bytes=len(raw), sha256=digest(raw))
+    entries[MANIFEST_NAME] = canonicalize_bytes(m)
+    names = sorted(entries, key=section_order_key)
+    if n == 21:
+        names[-1], names[-2] = names[-2], names[-1]
+    specs = []
+    offset = 0
+    for name in names:
+        raw = entries[name]
+        method = default_compression_for_path(name)
+        if (n == 19 and name == MANIFEST_NAME) or (n == 20 and name == p):
+            method = 0
+        if n == 1 and name == MIMETYPE_NAME:
+            method = 8
+        extra = _align_extra_for(offset, name.encode()) if name.startswith("media/") else b""
+        if n == 2 and name == MIMETYPE_NAME:
+            extra = struct.pack("<HH", ALIGNMENT_EXTRA_ID, 0)
+        specs.append((name, raw, method, extra))
+        offset += 30 + len(name.encode()) + len(extra) + len(_deflate(raw) if method else raw)
+    path = _write_raw_custom_zip(filename(-n), specs)
+    data = bytearray(path.read_bytes())
+    e = len(data) - 22
+    size, cd = struct.unpack_from("<II", data, e + 12)
+    if n == 22:
+        data[65 + 14] ^= 1
+    if n == 23:
+        struct.pack_into("<I", data, e + 12, size + 1)
+        data[e:e] = b"\0"
+    if n == 24:
+        struct.pack_into("<I", data, e + 16, 0xFFFFFFFF)
+    if n == 25:
+        struct.pack_into("<H", data, e + 20, 1)
+        data += b"x"
+    if n == 37:
+        for off in (65 + 18, cd + 54 + 20):
+            struct.pack_into("<I", data, off, struct.unpack_from("<I", data, off)[0] + 1)
+    path.write_bytes(data)
+
+
 if __name__ == "__main__":
     idx = generate_all()
-    print(f"Generated {len(idx['positive'])} positive + {len(idx['negative'])} negative conformance vectors:")
-    for item in idx["positive"]:
-        print(f"  [PASS] {item['file']} ({item['bytes']} B, layers={item['layers']}, sigs={item['signatures_verified']})")
-    for item in idx["negative"]:
-        print(f"  [FAIL:{item['expected_error_code']}] {item['file']} ({item['bytes']} B)")
+    print(
+        len(idx["positive"]),
+        "positive,",
+        len(idx["negative"]),
+        "negative,",
+        len(idx["companions"]),
+        "companion",
+    )

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import stat
 import sys
 from pathlib import Path
 from typing import Any, Sequence
@@ -45,6 +47,37 @@ def _parse_key_hex(key_hex: str | None) -> bytes | None:
     return raw
 
 
+def _key_options(parser):
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--sign-key-file", help="Owner-only seed file (raw or hex), or - for stdin")
+    group.add_argument("--sign-key-fd", type=int, help="Open seed descriptor, 0 for stdin")
+    group.add_argument("--sign-key-hex", help="Deprecated. Visible to local process listings")
+
+
+def _signing_key(args):
+    if args.sign_key_hex is not None:
+        print("Deprecated --sign-key-hex. Use --sign-key-file or --sign-key-fd.", file=sys.stderr)
+        return _parse_key_hex(args.sign_key_hex)
+    if args.sign_key_file is not None and args.sign_key_file != "-":
+        fd = os.open(args.sign_key_file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    elif args.sign_key_fd is not None or args.sign_key_file == "-":
+        fd = os.dup(args.sign_key_fd or 0)
+    else:
+        return None
+    with os.fdopen(fd, "rb") as f:
+        st = os.fstat(fd)
+        if stat.S_ISREG(st.st_mode) and (st.st_uid != os.getuid() or st.st_mode & 0o077):
+            raise ValueError("Expected owner-only key file")
+        if args.sign_key_file not in (None, "-") and not stat.S_ISREG(st.st_mode):
+            raise ValueError("Expected regular file")
+        data = f.read(67)
+    if len(data) == 32:
+        return data
+    if len(data) > 66:
+        raise ValueError("Invalid seed length")
+    return _parse_key_hex(data.decode("ascii"))
+
+
 def _cmd_init(args: argparse.Namespace) -> int:
     media_files = None
     media_entries = None
@@ -53,7 +86,11 @@ def _cmd_init(args: argparse.Namespace) -> int:
         mpath = Path(args.media)
         ext = mpath.suffix.lstrip(".") or "bin"
         mime = args.media_mime or (
-            "audio/wav" if ext == "wav" else "audio/flac" if ext == "flac" else "application/octet-stream"
+            "audio/wav"
+            if ext == "wav"
+            else "audio/flac"
+            if ext == "flac"
+            else "application/octet-stream"
         )
         media_files = [(args.media_id, mpath, ext, mime)]
     elif args.absence_kind:
@@ -91,7 +128,11 @@ def _cmd_init(args: argparse.Namespace) -> int:
     if args.pack:
         pack(bundle, args.pack, overwrite=args.overwrite)
     if args.json:
-        print(json.dumps({"path": str(bundle), "genesis_id": genesis_id, "manifest": manifest}, indent=2))
+        print(
+            json.dumps(
+                {"path": str(bundle), "genesis_id": genesis_id, "manifest": manifest}, indent=2
+            )
+        )
     else:
         print(f"Initialized {bundle} (genesis_id={genesis_id})")
     return 0
@@ -105,7 +146,7 @@ def _cmd_inspect(args: argparse.Namespace) -> int:
         mf = info["manifest"]
         ver = info["verification"]
         print(f"Path:       {info['path']} ({'packed' if info['is_packed'] else 'unpacked'})")
-        print(f"Valid:      {ver['ok']}")
+        print(f"Valid:      {ver['ok']} ({ver['assurance']}, {ver['pruning']})")
         print(f"Format:     {mf['format']}")
         print(f"Projection: {mf['projection']}")
         print(f"Genesis:    {mf['genesis_id']}")
@@ -128,7 +169,7 @@ def _cmd_verify(args: argparse.Namespace) -> int:
     else:
         if report.ok:
             print(
-                f"OK: {args.path} ({report.layer_count} layers, {report.media_count} media, "
+                f"{report.assurance} ({report.pruning}): {args.path} ({report.layer_count} layers, {report.media_count} media, "
                 f"{report.disclosure_count} disclosures, {report.signatures_verified}/{report.signature_count} sigs verified)"
             )
             for w in report.warnings:
@@ -181,7 +222,7 @@ def _cmd_append(args: argparse.Namespace) -> int:
         layer,
         parent_ids=args.parent or None,
         created_at=args.created_at,
-        signing_private_key=_parse_key_hex(args.sign_key_hex),
+        signing_private_key=_signing_key(args),
         signer_label=args.signer_label,
     )
     if args.json:
@@ -201,11 +242,16 @@ def _cmd_fork(args: argparse.Namespace) -> int:
         parent_ids=args.parent,
         output_dir=args.out,
         created_at=args.created_at,
-        signing_private_key=_parse_key_hex(args.sign_key_hex),
+        signing_private_key=_signing_key(args),
         overwrite=args.overwrite,
     )
     if args.json:
-        print(json.dumps({"path": str(target), "layer_id": new_id, "head_ids": manifest["head_ids"]}, indent=2))
+        print(
+            json.dumps(
+                {"path": str(target), "layer_id": new_id, "head_ids": manifest["head_ids"]},
+                indent=2,
+            )
+        )
     else:
         print(f"Forked {target} with {new_id} (heads={len(manifest['head_ids'])})")
     return 0
@@ -246,12 +292,13 @@ def _cmd_project(args: argparse.Namespace) -> int:
         args.output_path,
         target_projection=args.projection,
         authority=args.authority,
+        context=parse_json_strict(Path(args.context).read_bytes()),
         strip_audiences=args.strip_audience or [],
         strip_disclosure_ids=args.strip_disclosure or [],
         strip_media=args.strip_media,
         media_absence_kind=args.media_absence_kind,
         created_at=args.created_at,
-        signing_private_key=_parse_key_hex(args.sign_key_hex),
+        signing_private_key=_signing_key(args),
         signer_label=args.signer_label,
         note=args.note,
         include_markdown=not args.no_markdown,
@@ -295,9 +342,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_init.add_argument("--media-id", default="m0", help="Media reference ID (default: m0)")
     p_init.add_argument("--media-mime", help="Explicit MIME type for embedded media")
     p_init.add_argument("--media-status", choices=["absent", "withheld", "ephemeral_local"])
-    p_init.add_argument("--absence-kind", choices=["refused", "not_retained", "unavailable", "forgotten", "non_audio"])
+    p_init.add_argument(
+        "--absence-kind",
+        choices=["refused", "not_retained", "unavailable", "forgotten", "non_audio"],
+    )
     p_init.add_argument("--attributed-to", help="Governing rule/actor attributing media absence")
-    p_init.add_argument("--no-markdown", action="store_true", help="Omit optional AUDITUM.md (minimal bare Tier 0)")
+    p_init.add_argument(
+        "--no-markdown", action="store_true", help="Omit optional AUDITUM.md (minimal bare Tier 0)"
+    )
     p_init.add_argument("--pack", help="Also pack directly to the given .auditum output path")
     p_init.add_argument("--overwrite", action="store_true")
     p_init.add_argument("--json", action="store_true")
@@ -315,7 +367,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_ver.add_argument("--json", action="store_true")
     p_ver.set_defaults(func=_cmd_verify)
 
-    p_pack = sub.add_parser("pack", help="Pack a .auditum.d/ directory into an immutable .auditum archive")
+    p_pack = sub.add_parser(
+        "pack", help="Pack a .auditum.d/ directory into an immutable .auditum archive"
+    )
     p_pack.add_argument("source_dir")
     p_pack.add_argument("output_archive")
     p_pack.add_argument("--overwrite", action="store_true")
@@ -329,31 +383,39 @@ def build_parser() -> argparse.ArgumentParser:
     p_unp.add_argument("--skip-signatures", action="store_true")
     p_unp.set_defaults(func=_cmd_unpack)
 
-    p_app = sub.add_parser("append", help="Append a new immutable layer to an unpacked .auditum.d/ bundle")
+    p_app = sub.add_parser(
+        "append", help="Append a new immutable layer to an unpacked .auditum.d/ bundle"
+    )
     p_app.add_argument("bundle_dir")
-    p_app.add_argument("--kind", help="Layer kind (observation, annotation, dispute, governance, etc.)")
+    p_app.add_argument(
+        "--kind", help="Layer kind (observation, annotation, dispute, governance, etc.)"
+    )
     p_app.add_argument("--layer-file", help="JSON file with layer body")
     p_app.add_argument("--layer-json", help="Inline JSON string with layer body")
-    p_app.add_argument("--parent", action="append", help="Explicit parent layer ID (default: current head_ids)")
+    p_app.add_argument(
+        "--parent", action="append", help="Explicit parent layer ID (default: current head_ids)"
+    )
     p_app.add_argument("--created-at", help="RFC 3339 creation timestamp")
     p_app.add_argument("--listener-type", choices=["human", "model", "sensor", "ensemble"])
     p_app.add_argument("--listener-id", help="Listener identifier (for quick observation append)")
     p_app.add_argument("--time-basis", choices=["media_offset_ms", "utc_iso", "unanchored"])
     p_app.add_argument("--summary", help="Observation summary")
-    p_app.add_argument("--sign-key-hex", help="32-byte Ed25519 private key seed as 64 hex chars")
+    _key_options(p_app)
     p_app.add_argument("--signer-label", help="Optional signer label for signature metadata")
     p_app.add_argument("--json", action="store_true")
     p_app.set_defaults(func=_cmd_append)
 
     p_fork = sub.add_parser("fork", help="Fork a plural branch off an explicit ancestor layer")
     p_fork.add_argument("source_path")
-    p_fork.add_argument("--parent", action="append", required=True, help="Ancestor layer ID(s) to branch from")
+    p_fork.add_argument(
+        "--parent", action="append", required=True, help="Ancestor layer ID(s) to branch from"
+    )
     p_fork.add_argument("--kind", help="Layer kind")
     p_fork.add_argument("--layer-file", help="JSON file with layer body")
     p_fork.add_argument("--layer-json", help="Inline JSON string with layer body")
     p_fork.add_argument("--out", help="Optional destination .auditum.d/ copy")
     p_fork.add_argument("--created-at", help="RFC 3339 creation timestamp")
-    p_fork.add_argument("--sign-key-hex", help="32-byte Ed25519 private key seed as 64 hex chars")
+    _key_options(p_fork)
     p_fork.add_argument("--overwrite", action="store_true")
     p_fork.add_argument("--json", action="store_true")
     p_fork.set_defaults(func=_cmd_fork)
@@ -366,21 +428,32 @@ def build_parser() -> argparse.ArgumentParser:
     p_diff.add_argument("--json", action="store_true")
     p_diff.set_defaults(func=_cmd_diff)
 
-    p_proj = sub.add_parser("project", help="Emit a projected/redacted snapshot preserving ancestor hashes")
+    p_proj = sub.add_parser(
+        "project", help="Emit a projected/redacted snapshot preserving ancestor hashes"
+    )
     p_proj.add_argument("input_path")
     p_proj.add_argument("output_path")
-    p_proj.add_argument("--projection", required=True, choices=["full", "thin", "redacted", "absent"])
-    p_proj.add_argument("--authority", required=True, help="Governing authority/rule for projection receipt")
-    p_proj.add_argument("--strip-audience", action="append", help="Disclosure audience scope to strip")
-    p_proj.add_argument("--strip-disclosure", action="append", help="Specific sha256:<hex> disclosure ID to strip")
+    p_proj.add_argument(
+        "--projection", required=True, choices=["full", "thin", "redacted", "absent"]
+    )
+    p_proj.add_argument("--context", required=True, help="Trusted host export context JSON file")
+    p_proj.add_argument(
+        "--authority", required=True, help="Governing authority/rule for projection receipt"
+    )
+    p_proj.add_argument(
+        "--strip-audience", action="append", help="Disclosure audience scope to strip"
+    )
+    p_proj.add_argument(
+        "--strip-disclosure", action="append", help="Specific sha256:<hex> disclosure ID to strip"
+    )
     p_proj.add_argument("--strip-media", action="store_true", help="Strip embedded media bytes")
     p_proj.add_argument(
         "--media-absence-kind",
-        default="refused",
-        choices=["refused", "not_retained", "unavailable", "forgotten", "non_audio"],
+        default="unavailable",
+        choices=["unavailable"],
     )
     p_proj.add_argument("--created-at", help="RFC 3339 timestamp for projection receipt")
-    p_proj.add_argument("--sign-key-hex", help="32-byte Ed25519 private key seed as 64 hex chars")
+    _key_options(p_proj)
     p_proj.add_argument("--signer-label")
     p_proj.add_argument("--note")
     p_proj.add_argument("--no-markdown", action="store_true")
@@ -395,6 +468,15 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.func is _cmd_init:
+        if args.media and (args.media_status or args.absence_kind or args.attributed_to):
+            parser.error("--media conflicts with absence declarations")
+        if args.media_mime and not args.media:
+            parser.error("--media-mime requires --media")
+        if (args.media_status or args.absence_kind or args.attributed_to) and not (
+            args.absence_kind and args.attributed_to
+        ):
+            parser.error("Absences require --absence-kind and --attributed-to")
     try:
         return int(args.func(args))
     except AuditumError as exc:

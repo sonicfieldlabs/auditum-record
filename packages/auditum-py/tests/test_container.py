@@ -8,8 +8,8 @@ import stat
 import struct
 import zlib
 from pathlib import Path
-import pytest
 
+import pytest
 from auditum.container import (
     FIXED_DOS_DATE,
     FIXED_DOS_TIME,

@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import builtins
 import hashlib
-import pytest
 
+import pytest
 from auditum.errors import (
     AUDITUM_E_CRYPTO_UNAVAILABLE,
     AUDITUM_E_INVALID_SIGNATURE,
@@ -14,7 +14,6 @@ from auditum.errors import (
 from auditum.jcs import canonicalize_bytes
 from auditum.sign import (
     decode_public_key,
-    encode_public_key_b64url,
     generate_ed25519_keypair,
     has_crypto,
     key_fingerprint,

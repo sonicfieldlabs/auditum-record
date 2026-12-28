@@ -12,29 +12,12 @@ export type Rfc3339Timestamp = string;
 
 export type Projection = "full" | "thin" | "redacted" | "absent";
 
-export type AbsenceKind =
-  | "refused"
-  | "not_retained"
-  | "unavailable"
-  | "forgotten"
-  | "non_audio";
+export type AbsenceKind = "refused" | "not_retained" | "unavailable" | "forgotten" | "non_audio";
 
-export type MediaStatus =
-  | "embedded"
-  | "external"
-  | "ephemeral_local"
-  | "withheld"
-  | "absent";
+export type MediaStatus = "embedded" | "external" | "ephemeral_local" | "withheld" | "absent";
 
 export type EntryRole =
-  | "media"
-  | "feature"
-  | "preview"
-  | "disclosure"
-  | "layer"
-  | "signature"
-  | "summary"
-  | "extension";
+  "media" | "feature" | "preview" | "disclosure" | "layer" | "signature" | "summary" | "extension";
 
 export type EntryCompression = "stored" | "deflate";
 
@@ -108,10 +91,7 @@ export interface WithheldOrAbsentMediaEntry extends MediaEntryBase {
 }
 
 export type MediaEntry =
-  | EmbeddedMediaEntry
-  | ExternalMediaEntry
-  | EphemeralLocalMediaEntry
-  | WithheldOrAbsentMediaEntry;
+  EmbeddedMediaEntry | ExternalMediaEntry | EphemeralLocalMediaEntry | WithheldOrAbsentMediaEntry;
 
 export interface AuditumManifest {
   format: "auditum/1";
@@ -154,12 +134,7 @@ export interface FeatureRef {
   path?: string;
 }
 
-export type ClaimBasis =
-  | "observed"
-  | "measured"
-  | "inferred"
-  | "interpreted"
-  | "uncertain";
+export type ClaimBasis = "observed" | "measured" | "inferred" | "interpreted" | "uncertain";
 
 export interface TierEvent {
   label: string;
@@ -214,7 +189,14 @@ export interface EncounterEnvironment {
   notes?: string;
 }
 
+export interface MediaBinding {
+  media_id: string;
+  sha256: string;
+  byte_length: number;
+  mime_type: string;
+}
 export interface EncounterLayer extends LayerBase {
+  media_bindings?: MediaBinding[];
   kind: "encounter";
   parent_ids: [];
   subject: string;
@@ -249,12 +231,7 @@ export interface ObservationLayer extends LayerBase {
   limits?: string[];
 }
 
-export type AnnotationType =
-  | "curatorial"
-  | "evaluation"
-  | "relation"
-  | "attestation"
-  | "other";
+export type AnnotationType = "curatorial" | "evaluation" | "relation" | "attestation" | "other";
 
 export interface AnnotationRelation {
   relation_type: string;
@@ -317,10 +294,7 @@ export interface DisputeLayer extends LayerBase {
 }
 
 export type GovernanceSubtype =
-  | "policy_ref"
-  | "refusal"
-  | "media_release"
-  | "projection_receipt";
+  "policy_ref" | "refusal" | "media_release" | "projection_receipt" | "snapshot_attestation";
 
 export interface GovernanceLayer extends LayerBase {
   kind: "governance";
@@ -337,6 +311,9 @@ export interface GovernanceLayer extends LayerBase {
   media_releases?: MediaRelease[];
   target_projection?: Projection;
   stripped_disclosure_ids?: Sha256Ref[];
+  media_bindings?: MediaBinding[];
+  snapshot_sha256?: string;
+  stripped_feature_sha256?: string[];
   stripped_media_sha256?: Sha256Hex[];
   absences?: AbsenceRecord[];
   note?: string;
@@ -344,6 +321,7 @@ export interface GovernanceLayer extends LayerBase {
 
 export interface ForgettingLayer extends LayerBase {
   kind: "forgetting";
+  scope?: "store" | "encounter";
   pruned_layer_ids: Sha256Ref[];
   pruned_media_sha256: Sha256Hex[];
   pruned_disclosure_ids: Sha256Ref[];
@@ -377,12 +355,7 @@ export type AuditumLayer =
   | ExtensionLayer;
 
 export type DisclosureCategory =
-  | "location"
-  | "identity"
-  | "private_note"
-  | "policy_prose"
-  | "ungranted_summary"
-  | "other";
+  "location" | "identity" | "private_note" | "policy_prose" | "ungranted_summary" | "other";
 
 export interface RedactionHint {
   absence_kind: AbsenceKind;
@@ -401,12 +374,7 @@ export interface AuditumDisclosure {
   ext?: ExtMap;
 }
 
-export type SignaturePurpose =
-  | "authorship"
-  | "attestation"
-  | "governance"
-  | "custody"
-  | "other";
+export type SignaturePurpose = "authorship" | "attestation" | "governance" | "custody" | "other";
 
 export interface AuditumSignature {
   schema: "auditum.signature/1";
@@ -423,6 +391,9 @@ export interface AuditumSignature {
 }
 
 export interface ParserLimits {
+  maxDirectoryBytes: number;
+  maxMemoryBytes: number;
+  maxMediaBytes: number;
   maxEntries: number;
   maxMetadataBytes: number;
   maxJsonEntryBytes: number;
@@ -433,6 +404,9 @@ export interface ParserLimits {
 }
 
 export const DEFAULT_PARSER_LIMITS: ParserLimits = {
+  maxDirectoryBytes: 16 * 1024 * 1024,
+  maxMemoryBytes: 512 * 1024 * 1024,
+  maxMediaBytes: Number.MAX_SAFE_INTEGER,
   maxEntries: 10_000,
   maxMetadataBytes: 256 * 1024 * 1024, // 256 MiB
   maxJsonEntryBytes: 16 * 1024 * 1024, // 16 MiB
@@ -443,6 +417,7 @@ export const DEFAULT_PARSER_LIMITS: ParserLimits = {
 };
 
 export interface MediaSlice {
+  integrity: "unverified";
   dataStart: number;
   dataEnd: number;
   byteLength: number;
@@ -481,6 +456,13 @@ export interface VerificationResult {
   layers?: Map<Sha256Ref, AuditumLayer>;
   disclosures?: Map<Sha256Ref, AuditumDisclosure>;
   signatures?: VerifiedSignatureInfo[];
+  pruning?: "intact" | "declared_pruned" | "authorized_pruned";
+  registryDependent?: boolean;
+  assurance: "complete" | "skipped" | "unavailable" | "incomplete";
+  verifiedTargets?: Sha256Ref[];
+  signedMedia?: string[];
+  authenticatedMedia?: string[];
+  currentSnapshot?: boolean;
   prunedLayerIds?: Set<Sha256Ref>;
   prunedMediaSha256?: Set<Sha256Hex>;
   prunedDisclosureIds?: Set<Sha256Ref>;

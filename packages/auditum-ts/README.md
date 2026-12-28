@@ -2,13 +2,13 @@
 
 Zero-dependency, zero-WASM, browser-safe and Node-safe TypeScript reference codec for **Auditum Record (`auditum/1`)**.
 
-Uses only Web Standards APIs (`crypto.subtle` for SHA-256 & Ed25519, `CompressionStream`/`DecompressionStream` for raw DEFLATE/INFLATE, `TextEncoder`/`TextDecoder`, `Blob.slice()`), running identically in modern browsers (including local `file://` without a Service Worker) and Node 22+.
+Uses only Web Standards APIs (`crypto.subtle` for SHA-256 & Ed25519, `CompressionStream`/`DecompressionStream` for raw DEFLATE/INFLATE, `TextEncoder`/`TextDecoder`, `Blob.slice()`), targeting compatible modern browsers and Node 22+. Browser codec and file-origin support require separate qualification.
 
 ## Capabilities
 
 - **RFC 8785 JCS (`canonicalizeJcs`, `sha256Jcs`, `verifyCanonicalJcsBytes`)**: Exact UTF-16 code-unit sorting and ECMAScript IEEE-754 serialization.
 - **Strict OCF-ZIP64 Container (`readZipArchive`, `writeZipArchive`)**: Enforces fixed-offset `mimetype` magic bytes (`0` / `30` / `38`), 64-byte aligned `STORED` media, fixed DOS timestamps (`1980-01-01 00:00:00`), ZIP64 extra fields & EOCD, NFC UTF-8 POSIX path safety, symlink/encryption/ZSTD rejection, and streaming zip-bomb limits.
-- **Zero-Copy Browser Local Playback (`locateMediaSlice`, `sliceMediaBlob`)**: Locates embedded `STORED` media offsets via targeted `Blob.slice()` reads without loading audio payloads into RAM, returning a `Blob` ready for `URL.createObjectURL()`.
+- **Zero-Copy Browser Local Playback (`locateMediaSlice`, `sliceMediaBlob`)**: The locator checks bounded header, directory and manifest ranges before exposing offsets. `sliceMediaBlob` returns the exact playback slice for `URL.createObjectURL()`. The locator reports `integrity: "unverified"`. Payload verification and media decoding require separate work.
 - **Tier 0 & Tier 1 Verification (`verifyAuditumBytes`, `verifyAuditumEntries`)**: Validates manifest structure, exact entry coverage, layer JCS hashes, DAG parents + `forgetting` tombstones, `ephemeral_local` fail-closed rules, decoupled `media_releases[]`, `content_included: false` invariants, and native WebCrypto Ed25519 detached signatures.
 - **Projection & Deterministic Markdown (`projectAuditum`, `renderAuditumMarkdown`, `packAuditum`, `unpackAuditum`, `signLayerEd25519`)**: Strips targeted Merkle-isolated `disclosures/` while preserving all prior layer digests and signatures byte-for-byte.
 
@@ -23,6 +23,14 @@ async function playLocalAuditum(file: File, mediaSha256: string, audioEl: HTMLAu
   audioEl.src = URL.createObjectURL(mediaBlob);
 }
 ```
+
+## Verification and export
+
+`verifyAuditumBytes` and `verifyAuditumEntries` run offline. Check `valid` together with `assurance`, `pruning`, `signedMedia`, `authenticatedMedia` and `currentSnapshot`. `trustedMediaKeys` contains canonical base64url full public keys approved by the host for the claim. Pruning evidence uses `approvedPruning` objects with `genesisId`, `receiptId` and `scope`. Each `tombstoneLedger` is scoped to its explicit `genesisId`. Store-wide enforcement belongs to the host.
+
+Use `await authorizeExport(bytes, context)` before crossing a trust boundary, including a `full` transfer. `projectAuditum(bytes, { targetProjection: "redacted", authority: "gate", context })` constructs and revalidates a derivative. The [host context and allowlists](../auditum-py/README.md#authorizing-a-transfer) are shared across languages. Default projection strips disclosures and other optional artifacts. The host must review immutable public fields independently.
+
+In-memory APIs default to a 512 MiB input and logical-size ceiling. Set `limits.maxMemoryBytes` and `limits.maxMediaBytes` for the host. Use the Blob locator for bounded playback reads. Repacking preserves the logical bytes of every entry. DEFLATE output can differ between encoders.
 
 ## Scripts
 

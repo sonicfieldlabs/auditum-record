@@ -21,7 +21,7 @@ keywords:
   - rfc-8785
 abstract: >
   Auditum Record (.auditum) is a vendor-agnostic, open, self-contained file
-  format specification for registered listening encounters, built on an
-  OCF-profile ZIP64 container with lossless directory isomorphism, RFC 8785
-  JCS content-addressed append-only layers, Merkle-isolated disclosures,
-  revocable media payloads, and multi-mode playback semantics.
+  format specification for registered listening encounters. The draft
+  defines a ZIP container with ZIP64 support, a lossless directory form,
+  RFC 8785 JCS content-addressed append-only layers, separately stored
+  disclosures, media release rules and four playback modes.

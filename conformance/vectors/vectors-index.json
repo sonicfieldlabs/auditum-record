@@ -16,58 +16,146 @@
     {
       "id": "pos-02-bioacoustics-audiomoth-birdnet-redacted",
       "file": "pos-02-bioacoustics-audiomoth-birdnet-redacted.auditum",
-      "bytes": 6856,
-      "sha256": "c885d4f7e9b44465e3391a3c9b4938ad4687cebdf8af9b29457c79ee4c3e791d",
+      "bytes": 6401,
+      "sha256": "323c2ed11b2356a668acf1e07e830292aaf5e8b2259c891ef4aff3738e628fde",
       "layers": 6,
       "signatures_verified": 0
     },
     {
       "id": "pos-03-whisper-asr-redacted-speech",
       "file": "pos-03-whisper-asr-redacted-speech.auditum",
-      "bytes": 3380,
-      "sha256": "eb8bf0e303912b178385464c1b6674055e17de41f242a2b003f601950387a7ee",
-      "layers": 3,
+      "bytes": 3681,
+      "sha256": "3a898984b106d6cb9fc41747e629d4c6cab1278adfa7aa61512cf31eb206c99c",
+      "layers": 4,
       "signatures_verified": 0
     },
     {
       "id": "pos-04-decision-only-refusal",
       "file": "pos-04-decision-only-refusal.auditum",
-      "bytes": 2295,
-      "sha256": "b851137dcf107b250d2bb37540d661c61869b13855a70a0dc590be9062a0aaf5",
+      "bytes": 2120,
+      "sha256": "4f93894d263d026d50484a4fbe015da7e7ac6342aa540dd85122740bf3014b3a",
       "layers": 2,
       "signatures_verified": 0
     },
     {
       "id": "pos-05-non-audio-inscription",
       "file": "pos-05-non-audio-inscription.auditum",
-      "bytes": 2866,
-      "sha256": "34e401e318bc28b2c133477f8c8bfd34b6ceb8c0f5fb9601099ab6e6233c7a47",
+      "bytes": 2699,
+      "sha256": "218dce40ea69a606a6b183a24754181ccad3f519534021e6f73cac2fe07173aa",
       "layers": 2,
       "signatures_verified": 0
     },
     {
       "id": "pos-06-plural-disagreement-fork",
       "file": "pos-06-plural-disagreement-fork.auditum",
-      "bytes": 5015,
-      "sha256": "4a079fc4ddf6b602a302f8a7e160f2ae128630aecbba16a27a39ef3347492293",
-      "layers": 6,
+      "bytes": 4157,
+      "sha256": "031b4887a48054b0c2170f3a264255c74daabacec15eb72dc6829c01860b8cf2",
+      "layers": 5,
       "signatures_verified": 0
     },
     {
       "id": "pos-07-pruned-ancestor-forgetting",
       "file": "pos-07-pruned-ancestor-forgetting.auditum",
-      "bytes": 3049,
-      "sha256": "5785d0ce8aae056de6b0a57a2e4c003adaa080bf4e261d1d2cc40a1c24bceb82",
+      "bytes": 2911,
+      "sha256": "ea1de5357b953955fe65edc509c242b8e8e06af1c489da43c9d83cf37a5d4db5",
       "layers": 3,
       "signatures_verified": 0
     },
     {
       "id": "pos-08-ed25519-signed-chain",
       "file": "pos-08-ed25519-signed-chain.auditum",
-      "bytes": 5601,
-      "sha256": "7a3506fb8a8468303b508e51c3f0d9b77b7399f85e467474ea0700bbaf1f3295",
+      "bytes": 5459,
+      "sha256": "948279c7fff43936353a97288cb021dc12bf867072f9fe33a14512384f8df828",
       "layers": 3,
       "signatures_verified": 3
+    },
+    {
+      "id": "pos-09-unknown-extension",
+      "file": "pos-09-unknown-extension.auditum",
+      "bytes": 2091,
+      "sha256": "85dc3d69bfcbdbde98b1b777b306b057ed26af91de9b8f0c4b67c16fb221230f",
+      "layers": 2,
+      "signatures_verified": 0
+    },
+    {
+      "id": "pos-10-legacy-digests-logical-ids",
+      "file": "pos-10-legacy-digests-logical-ids.auditum",
+      "bytes": 1397,
+      "sha256": "374872785d62d2f3705089566a1963bcc67d3b165bf6506b8404f87dde757d2a",
+      "layers": 1,
+      "signatures_verified": 0
+    },
+    {
+      "id": "pos-11-derivation",
+      "file": "pos-11-derivation.auditum",
+      "bytes": 2945,
+      "sha256": "b6dc09c7af83af8bf9f4634e7ffc69edccd7c2b3c1fc6c79f85008998da71cde",
+      "layers": 2,
+      "signatures_verified": 0
+    },
+    {
+      "id": "pos-12-markdown-suppressed",
+      "file": "pos-12-markdown-suppressed.auditum",
+      "bytes": 2895,
+      "sha256": "dcdeaca72ffb08ce77fbe3f9451fa498f4b1ed6c56a26bbcbaeb9fc19c74fbc5",
+      "layers": 4,
+      "signatures_verified": 0
+    },
+    {
+      "id": "pos-13-expiring-release",
+      "file": "pos-13-expiring-release.auditum",
+      "bytes": 3054,
+      "sha256": "44aeb8998c826dc287691fe169a9a7c76b424dc8d5d4aec08cba9b95915f747f",
+      "layers": 3,
+      "signatures_verified": 0
+    },
+    {
+      "id": "pos-14-concurrent-revocation",
+      "file": "pos-14-concurrent-revocation.auditum",
+      "bytes": 4309,
+      "sha256": "c31fe9d5f06eb2f64dc6c7ca59b2e16187b414c9d21651550cb64f61bccd1d26",
+      "layers": 5,
+      "signatures_verified": 0
+    },
+    {
+      "id": "pos-15-zip64-alignment",
+      "file": "pos-15-zip64-alignment.auditum",
+      "bytes": 2190,
+      "sha256": "5d9079a5c0ad3169e570a70c14c16520a8e723dadb14e5bea4e13222edcbe179",
+      "layers": 1,
+      "signatures_verified": 0
+    },
+    {
+      "id": "pos-16-tail-boundary",
+      "file": "pos-16-tail-boundary.auditum",
+      "bytes": 186599,
+      "sha256": "78e53497e324375845167079a7d1d4905912c5f0e92e04c0791bf0ae91620d8e",
+      "layers": 386,
+      "signatures_verified": 0
+    },
+    {
+      "id": "pos-17-zip64-large-directory",
+      "file": "pos-17-zip64-large-directory.auditum",
+      "bytes": 271450,
+      "sha256": "aeacbd00f9de0d8e4c8a311f45252e671d79698ece275153d79ebdb0e8edbbcd",
+      "layers": 511,
+      "signatures_verified": 0
+    },
+    {
+      "id": "pos-18-snapshot-attestation",
+      "file": "pos-18-snapshot-attestation.auditum",
+      "bytes": 3857,
+      "sha256": "a60e9f0752248e0a75604e666bfde4172322853686f38d1755c7a8f730eff9bd",
+      "layers": 2,
+      "signatures_verified": 2
+    },
+    {
+      "id": "pos-19-markdown-escaped",
+      "file": "pos-19-markdown-escaped.auditum",
+      "bytes": 1327,
+      "sha256": "8be775d2722bbfe2f34630590c10f66d6ab12554c25c4d494802d6dbf6e37938",
+      "layers": 1,
+      "signatures_verified": 0
     }
   ],
   "negative": [
@@ -88,65 +176,275 @@
     {
       "id": "neg-03-non-canonical-jcs",
       "file": "neg-03-non-canonical-jcs.auditum",
-      "bytes": 867,
-      "sha256": "7e04ce57fe4977f670320fb6ef6725783e57088c0101d8a303b8aea30e115a2e",
+      "bytes": 985,
+      "sha256": "eddeb51b982af252613b7e2b14f6cb63385b05917d96cb3d7e87da4678f5fb6b",
       "expected_error_code": "AUDITUM_E_NON_CANONICAL_JCS"
     },
     {
       "id": "neg-04-tampered-ancestor-hash",
       "file": "neg-04-tampered-ancestor-hash.auditum",
-      "bytes": 988,
-      "sha256": "e2bda54893614f928ace6d43a9c90a66e69f2f563ff8297f631c1d7bb85d5ce4",
+      "bytes": 985,
+      "sha256": "0ebeb715d21ac7c8524b552e30b087d3e49664789dbc5f95110e702e5b7636a8",
       "expected_error_code": "AUDITUM_E_DIGEST_MISMATCH"
     },
     {
       "id": "neg-05-unexcused-missing-parent",
       "file": "neg-05-unexcused-missing-parent.auditum",
-      "bytes": 1475,
-      "sha256": "5190b0cdc92fac97b63aa371dc4e95c1a2839990363806c838d68504507c53df",
+      "bytes": 1440,
+      "sha256": "c9a9717d605ab57016fe01174c4a3125e5c2048426a2375dbfa163c407133daf",
       "expected_error_code": "AUDITUM_E_MISSING_PARENT"
     },
     {
       "id": "neg-06-invalid-ed25519-signature",
       "file": "neg-06-invalid-ed25519-signature.auditum",
-      "bytes": 5600,
-      "sha256": "d419f1e38c0106a95eb218c3ed274a4098c4ac17993151fcc7802cad82b541d1",
+      "bytes": 5456,
+      "sha256": "8d1ac678bb2d8057d05e9d9be78cf0c513a639e6fa15d4217a0d236edf14caad",
       "expected_error_code": "AUDITUM_E_INVALID_SIGNATURE"
     },
     {
       "id": "neg-07-zip-slip-traversal",
       "file": "neg-07-zip-slip-traversal.auditum",
-      "bytes": 1102,
-      "sha256": "2ecb935ec56be627718cb5b8f01a92013e794b5097b9a57070aef3b0859995d3",
+      "bytes": 1093,
+      "sha256": "4937bd52098821f7534609276d086ca4abf24d12104748141212c3f71c68c425",
       "expected_error_code": "AUDITUM_E_UNSAFE_PATH"
     },
     {
       "id": "neg-08-undeclared-ds-store",
       "file": "neg-08-undeclared-ds-store.auditum",
-      "bytes": 1086,
-      "sha256": "d4ef51009bd31a520ebb84105c33308ab1b49660a5575f499366ef2d4760d129",
+      "bytes": 1085,
+      "sha256": "0a372a79ea2560b84afb2f67b582c1ead7abb79f7e34666459a1943c83bbc3c8",
       "expected_error_code": "AUDITUM_E_UNDECLARED_ENTRY"
     },
     {
       "id": "neg-09-packed-ephemeral-local",
       "file": "neg-09-packed-ephemeral-local.auditum",
-      "bytes": 1525,
-      "sha256": "924f6ef6a8c667a076c9aa1ab2e4e3d535b3056614a9f4264b6b61e93e6047e6",
+      "bytes": 1923,
+      "sha256": "5a7e35fdea34989b6e3737a7dbb6c20d29af1447fb85029f5a64ef62119475e5",
       "expected_error_code": "AUDITUM_E_EPHEMERAL_MEDIA_EXPORT"
     },
     {
       "id": "neg-10-unreleased-nonlocal-audio",
       "file": "neg-10-unreleased-nonlocal-audio.auditum",
-      "bytes": 1488,
-      "sha256": "df9453d7b2ec7486a20a1047f078e3e9a7c72ecbb3c104446797637945c89e37",
+      "bytes": 2470,
+      "sha256": "869cb25aefaa689240f230751bd6cb92e947378eee4a9c2e003391145f60b968",
       "expected_error_code": "AUDITUM_E_MISSING_MEDIA_RELEASE"
+    },
+    {
+      "id": "neg-11-layer-filename-digest",
+      "file": "neg-11-layer-filename-digest.auditum",
+      "bytes": 985,
+      "sha256": "8d490bf328b68e3681e056d47d7fc2256ccd3649dc00c999497e54a08725052f",
+      "expected_error_code": "AUDITUM_E_DIGEST_MISMATCH"
+    },
+    {
+      "id": "neg-12-unsupported-required-profile",
+      "file": "neg-12-unsupported-required-profile.auditum",
+      "bytes": 1002,
+      "sha256": "cb608c1e145ca81338d431da124d8fbddc1387c1054692985b6aca532cba80c4",
+      "expected_error_code": "AUDITUM_E_UNSUPPORTED_REQUIRED_PROFILE"
+    },
+    {
+      "id": "neg-13-missing-disclosure",
+      "file": "neg-13-missing-disclosure.auditum",
+      "bytes": 1542,
+      "sha256": "195f9f78adc113e7706966eab7207615bd3b6ab45e2e3b78636edeb472e96b2f",
+      "expected_error_code": "AUDITUM_E_DISCLOSURE_INVALID"
+    },
+    {
+      "id": "neg-14-orphan-disclosure",
+      "file": "neg-14-orphan-disclosure.auditum",
+      "bytes": 1400,
+      "sha256": "5e8edc29136649e23efae2e07ddb282696091c8b8ef7aef0e6ef027685d71e60",
+      "expected_error_code": "AUDITUM_E_DISCLOSURE_INVALID"
+    },
+    {
+      "id": "neg-15-ephemeral-resolver-uri",
+      "file": "neg-15-ephemeral-resolver-uri.auditum",
+      "bytes": 1085,
+      "sha256": "3b8e5bf3965a9a3dcce72335a589021e43226b40fb42a2f5193ed2a62a9285b1",
+      "expected_error_code": "AUDITUM_E_EPHEMERAL_MEDIA_EXPORT"
+    },
+    {
+      "id": "neg-16-duplicate-media-id",
+      "file": "neg-16-duplicate-media-id.auditum",
+      "bytes": 1040,
+      "sha256": "c240bc37ef1e23424592055678e1f0c8623a3523cd13b0aa1432ad42461fcd13",
+      "expected_error_code": "AUDITUM_E_INVALID_MEDIA_ENTRY"
+    },
+    {
+      "id": "neg-17-extension-root",
+      "file": "neg-17-extension-root.auditum",
+      "bytes": 1421,
+      "sha256": "c91d86db7dae9d5b0c488a368a26ee722b4b46c814837e41f666f0eda5d2cc4b",
+      "expected_error_code": "AUDITUM_E_INVALID_LAYER"
+    },
+    {
+      "id": "neg-18-wrong-heads-after-pruning",
+      "file": "neg-18-wrong-heads-after-pruning.auditum",
+      "bytes": 2301,
+      "sha256": "d9aa1e9dc3f87af33aaab324a5b9cdbb7ab2a9748589c09aae848601ab2914f0",
+      "expected_error_code": "AUDITUM_E_HEAD_INVALID"
+    },
+    {
+      "id": "neg-19-stored-manifest",
+      "file": "neg-19-stored-manifest.auditum",
+      "bytes": 1309,
+      "sha256": "c90b657b4c919b706ad953cce3bcc6f610dd5b2952ac464db46073887f5cf3cc",
+      "expected_error_code": "AUDITUM_E_UNSUPPORTED_COMPRESSION"
+    },
+    {
+      "id": "neg-20-stored-layer",
+      "file": "neg-20-stored-layer.auditum",
+      "bytes": 1112,
+      "sha256": "43e5f2fab9c249815d0bb858be63be8c10db7a12c1324081dd23b0d1239031ea",
+      "expected_error_code": "AUDITUM_E_UNSUPPORTED_COMPRESSION"
+    },
+    {
+      "id": "neg-21-manifest-not-last",
+      "file": "neg-21-manifest-not-last.auditum",
+      "bytes": 984,
+      "sha256": "d1a505d210d459c696fe65842fbc452bc41c516f508746ec8e9a16895af74d4c",
+      "expected_error_code": "AUDITUM_E_MANIFEST_NOT_LAST"
+    },
+    {
+      "id": "neg-22-local-central-mismatch",
+      "file": "neg-22-local-central-mismatch.auditum",
+      "bytes": 984,
+      "sha256": "d103718ca4543d20bd779671608df096e8d8d1ed0829de74ad15e98c72e3359e",
+      "expected_error_code": "AUDITUM_E_INVALID_ZIP"
+    },
+    {
+      "id": "neg-23-cd-surplus",
+      "file": "neg-23-cd-surplus.auditum",
+      "bytes": 985,
+      "sha256": "9e433855b0669eda59b47908aad980a9f0cb9541feab751998ba008f10529d16",
+      "expected_error_code": "AUDITUM_E_INVALID_ZIP"
+    },
+    {
+      "id": "neg-24-zip64-sentinel",
+      "file": "neg-24-zip64-sentinel.auditum",
+      "bytes": 984,
+      "sha256": "c640085c3476c4ace5a9d77fa4d89cdd8df0dd39449b7e83caa57864da4e922c",
+      "expected_error_code": "AUDITUM_E_INVALID_ZIP"
+    },
+    {
+      "id": "neg-25-archive-comment",
+      "file": "neg-25-archive-comment.auditum",
+      "bytes": 985,
+      "sha256": "45445f59aec79eeea8a43e9e08ba0ee87ecd29d0abc09b2cd99c46e034ee35e0",
+      "expected_error_code": "AUDITUM_E_INVALID_ZIP"
+    },
+    {
+      "id": "neg-26-markdown-policy",
+      "file": "neg-26-markdown-policy.auditum",
+      "bytes": 2917,
+      "sha256": "7e872a4eeed5464c91f7cfa4ebd6cfa9c0b394923bd174157529470b663f83f2",
+      "expected_error_code": "AUDITUM_E_MARKDOWN_INVALID"
+    },
+    {
+      "id": "neg-27-markdown-frontmatter",
+      "file": "neg-27-markdown-frontmatter.auditum",
+      "bytes": 1328,
+      "sha256": "179d494bbbd63869c0236407b2c9d6c2bb13ac9361ab437a8c76c862493d7620",
+      "expected_error_code": "AUDITUM_E_MARKDOWN_INVALID"
+    },
+    {
+      "id": "neg-28-feature-digest",
+      "file": "neg-28-feature-digest.auditum",
+      "bytes": 2699,
+      "sha256": "55e5acaa49c4933dc4f58423d3f453d6b858f836b358f7940f575dac7b5946a6",
+      "expected_error_code": "AUDITUM_E_DIGEST_MISMATCH"
+    },
+    {
+      "id": "neg-29-unknown-media-ref",
+      "file": "neg-29-unknown-media-ref.auditum",
+      "bytes": 1491,
+      "sha256": "a3473418c834690ce9b1421ab3c151b86b522e796fad99716fc2aaa9abc2b115",
+      "expected_error_code": "AUDITUM_E_INVALID_MEDIA_ENTRY"
+    },
+    {
+      "id": "neg-30-required-not-declared",
+      "file": "neg-30-required-not-declared.auditum",
+      "bytes": 993,
+      "sha256": "d963a9c047fb0b476c78855ab6884dc8caee9e547dbe1561a32de0a0b15c56b0",
+      "expected_error_code": "AUDITUM_E_INVALID_MANIFEST"
+    },
+    {
+      "id": "neg-31-release-on-refusal",
+      "file": "neg-31-release-on-refusal.auditum",
+      "bytes": 2219,
+      "sha256": "e5838ab769cc9b07c1ac019c2e1f2b7ffa82c17b1e03dd7ebf1de31d804398a6",
+      "expected_error_code": "AUDITUM_E_INVALID_LAYER"
+    },
+    {
+      "id": "neg-32-unresolved-target",
+      "file": "neg-32-unresolved-target.auditum",
+      "bytes": 1459,
+      "sha256": "0856666cb9f4ed8f4143d713f9aa023ddbf0036597f332810592222184b1f57e",
+      "expected_error_code": "AUDITUM_E_INVALID_LAYER"
+    },
+    {
+      "id": "neg-33-local-external-resolver",
+      "file": "neg-33-local-external-resolver.auditum",
+      "bytes": 1092,
+      "sha256": "f061d743242c4d254668f70bcd5bf59d5ebbbd6155a5d310016ce33764d62ad8",
+      "expected_error_code": "AUDITUM_E_INVALID_MEDIA_ENTRY"
+    },
+    {
+      "id": "neg-34-snapshot-mismatch",
+      "file": "neg-34-snapshot-mismatch.auditum",
+      "bytes": 3857,
+      "sha256": "8fa8e419ebdb8c537f1cb0bbab58e2d6524cbd14ab00fb2e8bb893dfdd18f639",
+      "expected_error_code": "AUDITUM_E_DIGEST_MISMATCH"
+    },
+    {
+      "id": "neg-35-media-binding-mismatch",
+      "file": "neg-35-media-binding-mismatch.auditum",
+      "bytes": 2662,
+      "sha256": "c32f45544061669f6a4f033c88aed860af41220e5e8a7efd4ab038c9a160634b",
+      "expected_error_code": "AUDITUM_E_DIGEST_MISMATCH"
+    },
+    {
+      "id": "neg-36-reversed-interval",
+      "file": "neg-36-reversed-interval.auditum",
+      "bytes": 1570,
+      "sha256": "be3000637bd50859240d7f7f60f3389bf40a68223b478e8fda2c87686b840bd3",
+      "expected_error_code": "AUDITUM_E_INVALID_LAYER"
+    },
+    {
+      "id": "neg-37-zip-overlap",
+      "file": "neg-37-zip-overlap.auditum",
+      "bytes": 984,
+      "sha256": "9ebc368f4bfd95e5456ef48466e2139157402a72cb2ce951e4a24753a486d4f1",
+      "expected_error_code": "AUDITUM_E_INVALID_ZIP"
+    },
+    {
+      "id": "neg-38-tail-too-large",
+      "file": "neg-38-tail-too-large.auditum",
+      "bytes": 1090609,
+      "sha256": "92d8447944387e4e29b8b5546507a7e95a938ff8ca6695d308a8b117123b9d3e",
+      "expected_error_code": "AUDITUM_E_TAIL_TOO_LARGE"
+    },
+    {
+      "id": "neg-39-unstated-projection-absence",
+      "file": "neg-39-unstated-projection-absence.auditum",
+      "bytes": 6352,
+      "sha256": "bb4361926b137ce3b42c7a3926d13309c1dea9e761dedf82907213bd9bb3133d",
+      "expected_error_code": "AUDITUM_E_DISCLOSURE_INVALID"
+    },
+    {
+      "id": "neg-40-markdown-no-frontmatter",
+      "file": "neg-40-markdown-no-frontmatter.auditum",
+      "bytes": 1198,
+      "sha256": "b5927b37976c84ee3841320674c4bc41364b9d82d665f7a4d95729cc3ac8dc90",
+      "expected_error_code": "AUDITUM_E_MARKDOWN_INVALID"
     }
   ],
   "companions": [
     {
       "file": "pairs/pos-02-bioacoustics-audiomoth-birdnet-full.auditum",
-      "bytes": 6668,
-      "sha256": "2bcdc4a1c548721c1f6e135d4b8a6846b06ca8787f7497f33cf7d4b348ad18a1"
+      "bytes": 6319,
+      "sha256": "20f686bf061c809445da5512c7782452fb614229de4a4755e1a971ff1cd2464c"
     }
   ]
 }

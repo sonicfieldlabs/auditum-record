@@ -15,6 +15,7 @@ from .container import (
 from .dag import (
     SUPPORTED_PROFILES,
     append_layer,
+    authorize_export,
     diff_records,
     forget_items,
     fork_branch,
@@ -107,6 +108,7 @@ __all__ = [
     "VerificationIssue",
     "VerificationReport",
     "append_layer",
+    "authorize_export",
     "canonicalize",
     "canonicalize_bytes",
     "decode_public_key",

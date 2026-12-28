@@ -6,6 +6,8 @@ import {
   AUDITUM_MIMETYPE,
   FIXED_DOS_DATE,
   FIXED_DOS_TIME,
+  buildAuditumEntries,
+  writeZipArchive,
   bytesEqual,
   computeDisclosureId,
   computeLayerId,
@@ -271,7 +273,13 @@ test("pos-02-bioacoustics-audiomoth-birdnet-redacted: 64B-aligned WAV, Blob.slic
     targetProjection: "redacted",
     authority: "endangered-species-protection-policy",
     createdAt: "2026-12-27T10:00:00Z",
-    stripAudiences: ["conservation_stewards"],
+    context: {
+      reviewed_profiles: ["org.birdnet.bioacoustics/1"],
+      destination_audience: "public_open_science",
+      evaluation_time: "2026-12-27T10:00:00Z",
+      public_fields_reviewed: true,
+      approved_receipts: [releaseInfo.id],
+    },
   });
 
   const redactedVerify = await verifyAuditumBytes(projected.bytes);
@@ -298,7 +306,7 @@ test("pos-02-bioacoustics-audiomoth-birdnet-redacted: 64B-aligned WAV, Blob.slic
   assert.ok(projected.markdown !== undefined);
   assert.equal(projected.markdown.includes("SECRET_NEST_COORDINATES"), false);
   assert.equal(projected.markdown.includes("6.42191"), false);
-  assert.equal(projected.markdown.includes("endangered-species-protection-policy"), true);
+  assert.equal(projected.markdown.includes("- Unavailable: 1"), true);
 
   // Verify zero-copy WAV extraction still works on redacted archive AND never reads audio bytes during locateMediaSlice
   const redactedBlob = new Blob([projected.bytes], { type: AUDITUM_MIMETYPE });
@@ -314,6 +322,9 @@ test("pos-02-bioacoustics-audiomoth-birdnet-redacted: 64B-aligned WAV, Blob.slic
   assert.equal(redactedSlice.aligned64, true);
   // Prove zero-copy: on a large archive (>64 KiB) or even here, sliceMediaBlob returns exact WAV bytes
   assert.ok(readRanges.length >= 2);
+  assert.ok(
+    readRanges.every(([s, e]) => s >= redactedSlice.dataEnd || e <= redactedSlice.dataStart),
+  );
   const redactedWav = new Uint8Array(
     await sliceMediaBlob(redactedBlob, redactedSlice).arrayBuffer(),
   );
@@ -370,9 +381,7 @@ test("pos-02-bioacoustics-audiomoth-birdnet-redacted: 64B-aligned WAV, Blob.slic
     totalBytesRead < largeWav.byteLength,
     `Expected zero-copy locateMediaSlice to read less than WAV size (${largeWav.byteLength}B), read ${totalBytesRead}B`,
   );
-  const slicedLargeWav = new Uint8Array(
-    await sliceMediaBlob(largeBlob, largeSlice).arrayBuffer(),
-  );
+  const slicedLargeWav = new Uint8Array(await sliceMediaBlob(largeBlob, largeSlice).arrayBuffer());
   assert.equal(bytesEqual(slicedLargeWav, largeWav), true);
 });
 
@@ -416,7 +425,7 @@ test("pos-03-whisper-asr-redacted-speech: withheld audio, content_included: fals
         ],
       },
     ],
-    summary: "PRIVATE_VERBATIM_SPEECH_SUMMARY_MUST_BE_SUPPRESSED",
+    summary: "PUBLIC_SPEECH_SUMMARY_MUST_BE_SUPPRESSED",
     ext: {
       "org.speech.asr/1": { language: "es", beam_size: 5 },
     },
@@ -436,7 +445,7 @@ test("pos-03-whisper-asr-redacted-speech: withheld audio, content_included: fals
     rules_applied: ["no_raw_speech_export", "no_untyped_prose"],
     withheld: [
       {
-        absence_kind: "refused",
+        absence_kind: "not_retained",
         subject: "raw_speech_audio",
         attributed_to: "speech-non-retention-v2",
       },
@@ -451,11 +460,27 @@ test("pos-03-whisper-asr-redacted-speech: withheld audio, content_included: fals
         id: "speech0",
         status: "withheld",
         duration_ms: 4200,
-        absence_kind: "refused",
+        absence_kind: "not_retained",
         attributed_to: "speech-non-retention-v2",
       },
     ],
-    layers: [encounter, asrObs, policyRef],
+    layers: [
+      encounter,
+      asrObs,
+      policyRef,
+      {
+        schema: "auditum.layer/1",
+        kind: "governance",
+        subtype: "projection_receipt",
+        authority: "steward",
+        created_at: "2026-12-27T06:00:00Z",
+        parent_ids: [(await computeLayerId(policyRef)).id],
+        target_projection: "redacted",
+        absences: [],
+        stripped_disclosure_ids: [],
+        stripped_media_sha256: [],
+      },
+    ],
   });
 
   const res = await verifyAuditumBytes(archive);
@@ -463,10 +488,10 @@ test("pos-03-whisper-asr-redacted-speech: withheld audio, content_included: fals
 
   const unpacked = await unpackAuditum(archive);
   assert.ok(unpacked.markdown !== undefined);
-  assert.equal(unpacked.markdown.includes("PRIVATE_VERBATIM_SPEECH_SUMMARY"), false);
+  assert.equal(unpacked.markdown.includes("PUBLIC_SPEECH_SUMMARY"), false);
   assert.equal(unpacked.markdown.includes('projection: "redacted"'), true);
-  assert.equal(unpacked.markdown.includes('media_status: "withheld"'), true);
-  assert.equal(unpacked.markdown.includes("speech-non-retention-v2"), true);
+  assert.equal(unpacked.markdown.includes('media_status: ["speech0:withheld"]'), true);
+  assert.equal(unpacked.markdown.includes("- Not retained: 2"), true);
 });
 
 test("pos-04-decision-only-refusal: zero-audio pre-capture refusal archive", async () => {
@@ -593,7 +618,12 @@ test("pos-06-plural-disagreement-fork: multiple head_ids, open & resolved disput
     listener: { type: "human", id: "bioacoustician-a" },
     time_basis: "media_offset_ms",
     media_ref: "m0",
-    tiers: [{ name: "calls", events: [{ label: "Pristimantis sp.", start_ms: 1000, end_ms: 2500, basis: "observed" }] }],
+    tiers: [
+      {
+        name: "calls",
+        events: [{ label: "Pristimantis sp.", start_ms: 1000, end_ms: 2500, basis: "observed" }],
+      },
+    ],
   };
   const humanInfo = await computeLayerId(humanObs);
 
@@ -605,7 +635,20 @@ test("pos-06-plural-disagreement-fork: multiple head_ids, open & resolved disput
     listener: { type: "model", id: "amphibian-net-1" },
     time_basis: "media_offset_ms",
     media_ref: "m0",
-    tiers: [{ name: "calls", events: [{ label: "Orthoptera stridulation", start_ms: 1000, end_ms: 2500, confidence: 0.72, basis: "inferred" }] }],
+    tiers: [
+      {
+        name: "calls",
+        events: [
+          {
+            label: "Orthoptera stridulation",
+            start_ms: 1000,
+            end_ms: 2500,
+            confidence: 0.72,
+            basis: "inferred",
+          },
+        ],
+      },
+    ],
   };
   const modelInfo = await computeLayerId(modelObs);
 
@@ -631,7 +674,8 @@ test("pos-06-plural-disagreement-fork: multiple head_ids, open & resolved disput
     status: "resolved",
     actor: { type: "human", id: "curator-c" },
     note: "Cross-checked with regional reference voucher.",
-    resolution_note: "Confirmed Pristimantis chorus harmonics at 3.2 kHz; model layer retained for calibration audit.",
+    resolution_note:
+      "Confirmed Pristimantis chorus harmonics at 3.2 kHz; model layer retained for calibration audit.",
   };
   const resolvedInfo = await computeLayerId(resolvedDispute);
 
@@ -644,7 +688,20 @@ test("pos-06-plural-disagreement-fork: multiple head_ids, open & resolved disput
     listener: { type: "model", id: "amphibian-net-2" },
     time_basis: "media_offset_ms",
     media_ref: "m0",
-    tiers: [{ name: "calls", events: [{ label: "Pristimantis sp.", start_ms: 1000, end_ms: 2500, confidence: 0.91, basis: "inferred" }] }],
+    tiers: [
+      {
+        name: "calls",
+        events: [
+          {
+            label: "Pristimantis sp.",
+            start_ms: 1000,
+            end_ms: 2500,
+            confidence: 0.91,
+            basis: "inferred",
+          },
+        ],
+      },
+    ],
   };
   const reListenInfo = await computeLayerId(reListen);
 
@@ -743,7 +800,8 @@ test("pos-07-pruned-ancestor-forgetting: pruned parent accepted via forgetting t
         media: [],
         layers: [encounter, purgedObs, downstreamAnnotation, forgetting],
       }),
-    (err: unknown) => err instanceof Error && err.message.includes("Resurrected layer"),
+    (err: unknown) =>
+      err instanceof Error && "code" in err && err.code === AUDITUM_ERRORS.FORGETTING_INVALID,
   );
 });
 
@@ -768,8 +826,8 @@ test("pos-08-ed25519-signed-chain: WebCrypto Ed25519 detached signatures & ZIP64
     parent_ids: [encInfo.id],
     created_at: "2026-12-27T11:01:00Z",
     listener: { type: "sensor", id: "spl-meter-01" },
-    time_basis: "media_offset_ms",
-    tiers: [{ name: "levels", events: [{ label: "1kHz ref", start_ms: 0, end_ms: 1000, value: -18.0, basis: "measured" }] }],
+    time_basis: "unanchored",
+    tiers: [{ name: "levels", events: [{ label: "1kHz ref", value: -18.0, basis: "measured" }] }],
   };
   const obsInfo = await computeLayerId(obs);
 
@@ -815,7 +873,10 @@ test("pos-08-ed25519-signed-chain: WebCrypto Ed25519 detached signatures & ZIP64
   const res = await verifyAuditumBytes(archive);
   assert.equal(res.valid, true, JSON.stringify(res.errors));
   assert.equal(res.signatures?.length, 3);
-  assert.equal(res.signatures?.every((s) => s.valid), true);
+  assert.equal(
+    res.signatures?.every((s) => s.valid),
+    true,
+  );
   assert.deepEqual(res.layers?.get(encInfo.id)?.ext?.["org.example.custom/1"], {
     room_temp_c: 21.4,
     calibrated: true,
@@ -836,7 +897,7 @@ test("pos-08-ed25519-signed-chain: WebCrypto Ed25519 detached signatures & ZIP64
   }
   const didKeySig = { ...sig1.signature, public_key: `did:key:z${b58}` };
   const didKeyArchive = await packAuditum({
-    profiles: ["auditum.governance/1"],
+    profiles: ["auditum.governance/1", "org.example.custom/1"],
     projection: "full",
     media: [],
     layers: [encounter],
@@ -848,18 +909,15 @@ test("pos-08-ed25519-signed-chain: WebCrypto Ed25519 detached signatures & ZIP64
   assert.equal(didKeyRes.signatures?.[0]?.valid, true);
 
   // Verify unsupported required_profiles fails closed
-  const badRequired = await packAuditum(
-    {
-      profiles: ["org.unknown.profile/1"],
-      requiredProfiles: ["org.unknown.profile/1"],
-      projection: "absent",
-      media: [],
-      layers: [encounter],
-      includeMarkdown: false,
-    },
-    { verify: false },
-  );
-  const reqRes = await verifyAuditumBytes(badRequired);
+  const badRequired = await buildAuditumEntries({
+    profiles: ["org.unknown.profile/1"],
+    requiredProfiles: ["org.unknown.profile/1"],
+    projection: "absent",
+    media: [],
+    layers: [encounter],
+    includeMarkdown: false,
+  });
+  const reqRes = await verifyAuditumBytes(await writeZipArchive(badRequired.entries));
   assert.equal(reqRes.valid, false);
   assert.ok(reqRes.errors.some((e) => e.code === AUDITUM_ERRORS.UNSUPPORTED_PROFILE));
 });

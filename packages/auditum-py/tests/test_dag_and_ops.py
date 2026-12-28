@@ -5,9 +5,9 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
-import pytest
 
-from auditum.container import MANIFEST_NAME, load_container, write_auditum_zip
+import pytest
+from auditum.container import MANIFEST_NAME
 from auditum.dag import (
     append_layer,
     diff_records,
@@ -29,7 +29,9 @@ from auditum.errors import (
 from auditum.jcs import canonicalize_bytes
 
 
-def test_unknown_ext_and_extension_kind_preserved_while_required_profile_fails_closed(tmp_path: Path) -> None:
+def test_unknown_ext_and_extension_kind_preserved_while_required_profile_fails_closed(
+    tmp_path: Path,
+) -> None:
     bdir = tmp_path / "ext.auditum.d"
     _, _, gen_id = init_bundle(
         bdir,
@@ -72,12 +74,19 @@ def test_media_release_revocation_fails_closed(tmp_path: Path) -> None:
         projection="full",
         media_files=[("m0", wav, "wav", "audio/wav")],
     )
+    ctx = dict(
+        destination_audience="public",
+        evaluation_time="2026-12-27T00:05:00Z",
+        public_fields_reviewed=True,
+        approved_receipts=[],
+    )
     # Without a media_release, projecting embedded audio into redacted MUST fail closed
     with pytest.raises(AuditumError) as ei:
         project(
             bdir,
             tmp_path / "blocked.auditum",
             target_projection="redacted",
+            context=ctx,
             authority="policy-gate",
             created_at="2026-12-27T00:01:00Z",
         )
@@ -104,19 +113,21 @@ def test_media_release_revocation_fails_closed(tmp_path: Path) -> None:
         parent_ids=[gen_id],
         created_at="2026-12-27T00:02:00Z",
     )
+    ctx["approved_receipts"].append(rel_id)
     # Works while active
     ok_out = tmp_path / "released.auditum"
     project(
         bdir,
         ok_out,
         target_projection="redacted",
+        context=ctx,
         authority="steward",
         created_at="2026-12-27T00:03:00Z",
     )
     assert verify(ok_out).ok
 
     # Now append revocation
-    append_layer(
+    revoked, _ = append_layer(
         bdir,
         {
             "kind": "governance",
@@ -136,11 +147,13 @@ def test_media_release_revocation_fails_closed(tmp_path: Path) -> None:
         parent_ids=[rel_id],
         created_at="2026-12-27T00:04:00Z",
     )
+    ctx["approved_receipts"].append(revoked)
     with pytest.raises(AuditumError) as ei:
         project(
             bdir,
             tmp_path / "revoked.auditum",
             target_projection="redacted",
+            context=ctx,
             authority="steward",
             created_at="2026-12-27T00:05:00Z",
         )
@@ -149,7 +162,9 @@ def test_media_release_revocation_fails_closed(tmp_path: Path) -> None:
 
 def test_content_included_false_enforced_and_resolved_dispute_requires_note(tmp_path: Path) -> None:
     bdir = tmp_path / "gov.auditum.d"
-    _, _, gen_id = init_bundle(bdir, subject="Governance enforcement", created_at="2026-12-27T00:00:00Z")
+    _, _, gen_id = init_bundle(
+        bdir, subject="Governance enforcement", created_at="2026-12-27T00:00:00Z"
+    )
 
     # policy_ref with content_included=True rejected
     with pytest.raises(AuditumError) as ei:

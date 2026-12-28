@@ -50,12 +50,10 @@ export {
 } from "./zip.ts";
 export type { ParsedZipArchive, ZipWriteEntry, ZipWriteOptions } from "./zip.ts";
 
-export {
-  computeActiveMediaReleases,
-  verifyAuditumBytes,
-  verifyAuditumEntries,
-} from "./verify.ts";
-export type { TombstoneLedger, VerifyEntriesOptions, VerifyOptions } from "./verify.ts";
+export { authorizeExport, verifyAuditumBytes, verifyAuditumEntries } from "./verify.ts";
+export type { TombstoneLedger, ExportContext, HostEvidence } from "./graph.ts";
+export { snapshotDigest } from "./graph.ts";
+export type { VerifyEntriesOptions, VerifyOptions } from "./verify.ts";
 
 export { hasProseSuppressionRule, renderAuditumMarkdown } from "./markdown.ts";
 export type { RenderMarkdownOptions } from "./markdown.ts";
@@ -118,6 +116,7 @@ export type {
   GovernanceSubtype,
   LayerBase,
   LegacyDigest,
+  MediaBinding,
   MediaEntry,
   MediaEntryBase,
   MediaRefId,

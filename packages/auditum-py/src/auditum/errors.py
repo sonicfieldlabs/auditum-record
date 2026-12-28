@@ -103,6 +103,13 @@ class VerificationReport:
     disclosure_count: int = 0
     signature_count: int = 0
     signatures_verified: int = 0
+    assurance: str = "incomplete"
+    pruning: str = "intact"
+    registry_dependent: bool = False
+    signed_media: list[str] = field(default_factory=list)
+    authenticated_media: list[str] = field(default_factory=list)
+    verified_targets: list[str] = field(default_factory=list)
+    current_snapshot: bool = False
 
     @property
     def error_codes(self) -> list[str]:
@@ -116,6 +123,13 @@ class VerificationReport:
     def to_dict(self) -> dict[str, Any]:
         return {
             "ok": self.ok,
+            "assurance": self.assurance,
+            "pruning": self.pruning,
+            "registry_dependent": self.registry_dependent,
+            "signed_media": self.signed_media,
+            "authenticated_media": self.authenticated_media,
+            "current_snapshot": self.current_snapshot,
+            "verified_targets": self.verified_targets,
             "errors": [e.to_dict() for e in self.errors],
             "warnings": [w.to_dict() for w in self.warnings],
             "layer_count": self.layer_count,

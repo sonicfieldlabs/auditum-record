@@ -88,7 +88,7 @@ function serializeJcsNumber(value: number): string {
 }
 
 function serializeJcsValue(value: unknown, depth: number, maxDepth: number): string {
-  if (depth > maxDepth) {
+  if (depth >= maxDepth && value !== null && typeof value === "object") {
     throw new AuditumError(
       AUDITUM_ERRORS.LIMIT_EXCEEDED,
       `JSON nesting depth exceeds limit of ${maxDepth}`,
@@ -131,9 +131,7 @@ function serializeJcsValue(value: unknown, depth: number, maxDepth: number): str
       if (prop === undefined) {
         continue;
       }
-      parts.push(
-        serializeJcsString(key) + ":" + serializeJcsValue(prop, depth + 1, maxDepth),
-      );
+      parts.push(serializeJcsString(key) + ":" + serializeJcsValue(prop, depth + 1, maxDepth));
     }
     return "{" + parts.join(",") + "}";
   }
@@ -200,11 +198,14 @@ export async function sha256Jcs(
 /**
  * Check JSON nesting depth of a parsed JS value without allocating recursion frames beyond maxDepth.
  */
-export function checkJsonDepth(value: unknown, maxDepth = DEFAULT_PARSER_LIMITS.maxJsonDepth): void {
+export function checkJsonDepth(
+  value: unknown,
+  maxDepth = DEFAULT_PARSER_LIMITS.maxJsonDepth,
+): void {
   const stack: Array<{ val: unknown; depth: number }> = [{ val: value, depth: 0 }];
   while (stack.length > 0) {
     const current = stack.pop()!;
-    if (current.depth > maxDepth) {
+    if (current.depth >= maxDepth && current.val !== null && typeof current.val === "object") {
       throw new AuditumError(
         AUDITUM_ERRORS.LIMIT_EXCEEDED,
         `JSON nesting depth exceeds limit of ${maxDepth}`,
@@ -268,11 +269,10 @@ export function verifyCanonicalJcsBytes(
   try {
     parsed = JSON.parse(text);
   } catch (cause) {
-    throw new AuditumError(
-      AUDITUM_ERRORS.NON_CANONICAL_JCS,
-      "Malformed JSON payload",
-      { path, cause },
-    );
+    throw new AuditumError(AUDITUM_ERRORS.NON_CANONICAL_JCS, "Malformed JSON payload", {
+      path,
+      cause,
+    });
   }
 
   checkJsonDepth(parsed, maxDepth);
@@ -299,6 +299,8 @@ export function verifyCanonicalJcsBytes(
 }
 
 function assertRawJsonNestingBound(text: string, maxDepth: number, path?: string): void {
+  const keys: Set<string>[] = [];
+  let start = 0;
   let depth = 0;
   let inString = false;
   let escaped = false;
@@ -311,12 +313,28 @@ function assertRawJsonNestingBound(text: string, maxDepth: number, path?: string
         escaped = true;
       } else if (ch === 0x22) {
         inString = false;
+        let j = i + 1;
+        while (j < text.length && /[ \t\n\r]/.test(text[j]!)) j++;
+        if (text[j] === ":" && keys.length) {
+          let key: string;
+          try {
+            key = JSON.parse(text.slice(start, i + 1));
+          } catch {
+            throw new AuditumError(AUDITUM_ERRORS.JCS_ERROR, "Invalid JSON key", { path });
+          }
+          const seen = keys.at(-1)!;
+          if (seen.has(key))
+            throw new AuditumError(AUDITUM_ERRORS.JCS_ERROR, "Duplicate key", { path });
+          seen.add(key);
+        }
       }
       continue;
     }
     if (ch === 0x22) {
+      start = i;
       inString = true;
     } else if (ch === 0x7b || ch === 0x5b) {
+      keys.push(new Set());
       depth++;
       if (depth > maxDepth) {
         throw new AuditumError(
@@ -326,6 +344,7 @@ function assertRawJsonNestingBound(text: string, maxDepth: number, path?: string
         );
       }
     } else if (ch === 0x7d || ch === 0x5d) {
+      keys.pop();
       depth--;
     }
   }

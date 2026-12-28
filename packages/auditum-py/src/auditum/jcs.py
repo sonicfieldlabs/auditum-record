@@ -47,7 +47,7 @@ def _serialize_number(value: int | float) -> str:
         except OverflowError as exc:
             raise AuditumError(
                 AUDITUM_E_INVALID_JSON,
-                f"Integer outside IEEE-754 double range: {value}",
+                "Integer outside IEEE-754 double range",
             ) from exc
     else:
         fval = value
@@ -144,7 +144,7 @@ def _utf16_sort_key(key: str) -> bytes:
 
 
 def _canonicalize_value(value: Any, depth: int, max_depth: int) -> str:
-    if depth > max_depth:
+    if depth >= max_depth and isinstance(value, (dict, list, tuple)):
         raise AuditumError(
             AUDITUM_E_LIMIT_EXCEEDED,
             f"JSON nesting depth exceeds maximum limit ({max_depth})",
@@ -205,26 +205,22 @@ def sha256_jcs(value: Any, *, max_depth: int = MAX_JSON_DEPTH) -> str:
     return f"sha256:{sha256_jcs_hex(value, max_depth=max_depth)}"
 
 
-def _check_depth(value: Any, max_depth: int) -> None:
-    """Iterative depth check avoiding Python recursion limits on malicious JSON."""
-    stack: list[tuple[Any, int]] = [(value, 0)]
-    while stack:
-        current, depth = stack.pop()
-        if depth > max_depth:
-            raise AuditumError(
-                AUDITUM_E_LIMIT_EXCEEDED,
-                f"JSON nesting depth exceeds maximum limit ({max_depth})",
-            )
-        if isinstance(current, dict):
-            next_depth = depth + 1
-            for item in current.values():
-                if isinstance(item, (dict, list)):
-                    stack.append((item, next_depth))
-        elif isinstance(current, list):
-            next_depth = depth + 1
-            for item in current:
-                if isinstance(item, (dict, list)):
-                    stack.append((item, next_depth))
+def _preflight(text: str, limit: int) -> None:
+    depth = 0
+    quoted = escaped = False
+    for char in text:
+        if escaped:
+            escaped = False
+        elif quoted and char == "\\":
+            escaped = True
+        elif char == '"':
+            quoted = not quoted
+        elif not quoted and char in "[{":
+            depth += 1
+            if depth > limit:
+                raise AuditumError(AUDITUM_E_LIMIT_EXCEEDED, "JSON depth limit")
+        elif not quoted and char in "]}":
+            depth -= 1
 
 
 def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -269,6 +265,7 @@ def parse_json_strict(
         ) from exc
 
     try:
+        _preflight(text, max_depth)
         parsed = json.loads(
             text,
             object_pairs_hook=_reject_duplicate_keys,
@@ -282,7 +279,7 @@ def parse_json_strict(
             f"JSON nesting depth exceeds maximum limit ({max_depth})",
             path=path,
         ) from exc
-    except json.JSONDecodeError as exc:
+    except (ValueError, TypeError) as exc:
         raise AuditumError(
             AUDITUM_E_INVALID_JSON,
             f"Malformed JSON: {exc}",
@@ -290,7 +287,7 @@ def parse_json_strict(
         ) from exc
 
     try:
-        _check_depth(parsed, max_depth)
+        canonicalize(parsed, max_depth=max_depth)
     except AuditumError as exc:
         raise AuditumError(exc.code, exc.message, path=path) from exc
 

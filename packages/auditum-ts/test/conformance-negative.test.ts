@@ -11,6 +11,7 @@ import {
   encodeBase64Url,
   generateEd25519KeyPair,
   packAuditum,
+  authorizeExport,
   projectAuditum,
   sha256Hex,
   signLayerEd25519,
@@ -58,7 +59,8 @@ async function makeMinimalValidEntries(): Promise<{
 
 test("neg-01-compressed-mimetype -> AUDITUM_E_MIMETYPE_COMPRESSED", async () => {
   const { entries } = await makeMinimalValidEntries();
-  const badZip = await writeZipArchive(entries, { mimetypeCompression: "deflate" });
+  const badZip = await writeZipArchive(entries);
+  badZip[8] = 8;
   const res = await verifyAuditumBytes(badZip);
   assert.equal(res.valid, false);
   assert.ok(
@@ -69,9 +71,8 @@ test("neg-01-compressed-mimetype -> AUDITUM_E_MIMETYPE_COMPRESSED", async () => 
 
 test("neg-02-nonzero-mimetype-extra -> AUDITUM_E_MIMETYPE_EXTRA_FIELD", async () => {
   const { entries } = await makeMinimalValidEntries();
-  const badZip = await writeZipArchive(entries, {
-    mimetypeExtra: new Uint8Array([0x55, 0x41, 0x00, 0x00]),
-  });
+  const badZip = await writeZipArchive(entries);
+  badZip[28] = 4;
   const res = await verifyAuditumBytes(badZip);
   assert.equal(res.valid, false);
   assert.ok(
@@ -219,10 +220,23 @@ test("neg-06-invalid-ed25519-signature -> AUDITUM_E_INVALID_SIGNATURE", async ()
 });
 
 test("neg-07-zip-slip-traversal -> AUDITUM_E_UNSAFE_PATH (.., leading /, backslash, non-NFC)", async () => {
-  for (const unsafePath of ["../escape.txt", "/etc/passwd", "layers\\evil.json", "caf\u0065\u0301.txt"]) {
+  for (const unsafePath of [
+    "../escape.txt",
+    "/etc/passwd",
+    "layers\\evil.json",
+    "caf\u0065\u0301.txt",
+  ]) {
     const { entries } = await makeMinimalValidEntries();
     entries.set(unsafePath, enc.encode("bad"));
-    const badZip = await writeZipArchive(entries, { allowUnsafePaths: true });
+    await assert.rejects(() => writeZipArchive(entries), { code: AUDITUM_ERRORS.UNSAFE_PATH });
+    const raw = enc.encode(unsafePath);
+    entries.delete(unsafePath);
+    entries.set("a".repeat(raw.length), enc.encode("bad"));
+    const badZip = await writeZipArchive(entries);
+    const cd = findSignatureOffset(badZip, 0x02014b50, 65);
+    const second = findSignatureOffset(badZip, 0x02014b50, cd + 46);
+    const third = findSignatureOffset(badZip, 0x02014b50, second + 46);
+    badZip.set(raw, third + 46);
     const res = await verifyAuditumBytes(badZip);
     assert.equal(res.valid, false, `Expected failure for unsafe path "${unsafePath}"`);
     assert.ok(
@@ -392,6 +406,11 @@ test("neg-10-unreleased-nonlocal-audio -> AUDITUM_E_MISSING_MEDIA_RELEASE (missi
       projectAuditum(fullArchive, {
         targetProjection: "redacted",
         authority: "export-gate",
+        context: {
+          destination_audience: "public",
+          evaluation_time: "2026-12-27T08:00:00Z",
+          public_fields_reviewed: true,
+        },
       }),
     (err: unknown) =>
       err instanceof AuditumError && err.code === AUDITUM_ERRORS.MISSING_MEDIA_RELEASE,
@@ -462,7 +481,7 @@ test("neg-10-unreleased-nonlocal-audio -> AUDITUM_E_MISSING_MEDIA_RELEASE (missi
   };
   const builtRevoked = await buildAuditumEntries({
     profiles: ["auditum.governance/1"],
-    projection: "redacted",
+    projection: "full",
     media: [
       {
         id: "m0",
@@ -479,10 +498,16 @@ test("neg-10-unreleased-nonlocal-audio -> AUDITUM_E_MISSING_MEDIA_RELEASE (missi
   });
   const revokedZip = await writeZipArchive(builtRevoked.entries);
   const revokedRes = await verifyAuditumBytes(revokedZip);
-  assert.equal(revokedRes.valid, false);
-  assert.ok(
-    revokedRes.errors.some((e) => e.code === AUDITUM_ERRORS.MISSING_MEDIA_RELEASE),
-    JSON.stringify(revokedRes.errors),
+  assert.equal(revokedRes.valid, true, JSON.stringify(revokedRes.errors));
+  await assert.rejects(
+    () =>
+      authorizeExport(revokedZip, {
+        destination_audience: "public",
+        evaluation_time: "2026-12-27T07:00:00Z",
+        public_fields_reviewed: true,
+        approved_receipts: [grantInfo.id, ...revokedRes.manifest!.head_ids],
+      }),
+    { code: AUDITUM_ERRORS.MISSING_MEDIA_RELEASE },
   );
 });
 
@@ -519,7 +544,8 @@ test("ZIP security hardening: rejects symlinks, encryption, Method 93 (ZSTD), zi
   // 4. Zip-bomb expansion ratio > 100:1 (64 KiB of zeroes compresses to ~75 bytes -> ~870:1)
   const bombEntries = new Map(entries);
   bombEntries.set("features/sha256/" + "0".repeat(64) + ".bin", new Uint8Array(65536));
-  const bombZip = await writeZipArchive(bombEntries);
+  await assert.rejects(() => writeZipArchive(bombEntries), { code: AUDITUM_ERRORS.LIMIT_EXCEEDED });
+  const bombZip = await writeZipArchive(bombEntries, { limits: { maxDeflateRatio: 2000 } });
   const bombRes = await verifyAuditumBytes(bombZip);
   assert.equal(bombRes.valid, false);
   assert.ok(bombRes.errors.some((e) => e.code === AUDITUM_ERRORS.LIMIT_EXCEEDED));

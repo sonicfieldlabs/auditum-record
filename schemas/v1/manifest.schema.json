@@ -40,7 +40,7 @@
       "items": {
         "$ref": "#/$defs/profileId"
       },
-      "description": "Profiles a reader MUST support to interpret this archive safely; fail closed if unsupported."
+      "description": "Must be a subset of profiles. Unknown required profiles prevent interpretation."
     },
     "genesis_id": {
       "$ref": "#/$defs/sha256Ref",
@@ -53,7 +53,7 @@
       "items": {
         "$ref": "#/$defs/sha256Ref"
       },
-      "description": "Current DAG tip layer digest(s). Multiple entries indicate unmerged plural branches."
+      "description": "Set of all present layer IDs minus present IDs referenced by parent_ids, including surviving tips after pruning."
     },
     "logical_ids": {
       "type": "array",
@@ -63,7 +63,7 @@
         "minLength": 1,
         "maxLength": 512
       },
-      "description": "Optional external stable identifiers (URNs, DOIs, sensor IDs) bridged without vendor coupling."
+      "description": "Stable identifiers, opaque to Core. Use an empty array when none apply."
     },
     "projection": {
       "type": "string",
@@ -80,7 +80,7 @@
       "items": {
         "$ref": "#/$defs/mediaEntry"
       },
-      "description": "Zero or more media descriptors participating in this bounded encounter."
+      "description": "IDs must be unique within the encounter. Resolve references and compare bindings in the semantic pass."
     },
     "entries": {
       "type": "object",
@@ -90,7 +90,8 @@
       "additionalProperties": {
         "$ref": "#/$defs/archiveEntry"
       },
-      "description": "Exact integrity coverage map for every entry in the archive except mimetype and manifest.json."
+      "description": "Exact integrity coverage map for every entry in the archive except mimetype and manifest.json.",
+      "minProperties": 1
     }
   },
   "$defs": {
@@ -104,7 +105,7 @@
     },
     "profileId": {
       "type": "string",
-      "pattern": "^[a-z0-9][a-z0-9.-]+/[0-9]+(\\.[0-9]+)?(-[a-z0-9.-]+)?$",
+      "pattern": "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+/[0-9]+(?:\\.[0-9]+)?$",
       "maxLength": 128
     },
     "absenceKind": {
@@ -121,7 +122,7 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 1024,
-      "pattern": "^(?!/)(?!.*\\\\)(?!.*(?:^|/)\\.\\.(?:/|$))(?!.*(?:^|/)\\.(?:/|$))(?!.*//)(?!mimetype$)(?!manifest\\.json$)[^\\u0000-\\u001f]+$"
+      "pattern": "^(?!mimetype$)(?!manifest\\.json$)(?![A-Za-z]:)(?!(?:[\\s\\S]*/)?\\.{1,2}(?:/|$))[^/\\\\\\u0000-\\u001f\\u007f-\\u009f]+(?:/[^/\\\\\\u0000-\\u001f\\u007f-\\u009f]+)*$"
     },
     "archiveEntry": {
       "type": "object",
@@ -135,7 +136,8 @@
       "properties": {
         "bytes": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         },
         "sha256": {
           "$ref": "#/$defs/sha256Hex"
@@ -189,9 +191,7 @@
           "maxLength": 4096
         },
         "resolver_uri": {
-          "type": "string",
-          "format": "uri",
-          "maxLength": 2048
+          "$ref": "#/$defs/resolverUri"
         }
       }
     },
@@ -222,7 +222,8 @@
         },
         "bytes": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         },
         "mime": {
           "type": "string",
@@ -250,10 +251,9 @@
           "minItems": 1,
           "uniqueItems": true,
           "items": {
-            "type": "string",
-            "format": "uri",
-            "maxLength": 2048
-          }
+            "$ref": "#/$defs/resolverUri"
+          },
+          "description": "Only external media may contain resolvers. Apply the offline authority and scheme checks in section 5.2."
         },
         "seektable_present": {
           "type": "boolean"
@@ -303,22 +303,17 @@
               "sha256": true,
               "bytes": true,
               "mime": true,
-              "path": true
+              "path": true,
+              "absence_kind": false,
+              "attributed_to": false,
+              "resolvers": false
             },
             "required": [
               "sha256",
               "bytes",
               "mime",
               "path"
-            ],
-            "not": {
-              "properties": {
-                "absence_kind": true
-              },
-              "required": [
-                "absence_kind"
-              ]
-            }
+            ]
           }
         },
         {
@@ -337,22 +332,17 @@
               "sha256": true,
               "bytes": true,
               "mime": true,
-              "resolvers": true
+              "resolvers": true,
+              "path": false,
+              "absence_kind": false,
+              "attributed_to": false
             },
             "required": [
               "sha256",
               "bytes",
               "mime",
               "resolvers"
-            ],
-            "not": {
-              "properties": {
-                "path": true
-              },
-              "required": [
-                "path"
-              ]
-            }
+            ]
           }
         },
         {
@@ -369,32 +359,23 @@
           "then": {
             "properties": {
               "absence_kind": true,
-              "attributed_to": true
+              "attributed_to": true,
+              "path": false,
+              "resolvers": false,
+              "soft_bindings": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "resolver_uri": false
+                  }
+                }
+              }
             },
             "required": [
               "absence_kind",
               "attributed_to"
-            ],
-            "not": {
-              "anyOf": [
-                {
-                  "properties": {
-                    "path": true
-                  },
-                  "required": [
-                    "path"
-                  ]
-                },
-                {
-                  "properties": {
-                    "resolvers": true
-                  },
-                  "required": [
-                    "resolvers"
-                  ]
-                }
-              ]
-            }
+            ]
           }
         },
         {
@@ -414,23 +395,33 @@
           "then": {
             "properties": {
               "absence_kind": true,
-              "attributed_to": true
+              "attributed_to": true,
+              "path": false,
+              "resolvers": false,
+              "soft_bindings": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "resolver_uri": false
+                  }
+                }
+              }
             },
             "required": [
               "absence_kind",
               "attributed_to"
-            ],
-            "not": {
-              "properties": {
-                "path": true
-              },
-              "required": [
-                "path"
-              ]
-            }
+            ]
           }
         }
       ]
+    },
+    "resolverUri": {
+      "type": "string",
+      "format": "uri",
+      "maxLength": 2048,
+      "pattern": "^(?:https://(?![^/?#]*@)(?!(?:[^/?#:]+\\.)?(?:localhost|local|localdomain|internal|lan|home\\.arpa)(?:[:/?]|$))(?!(?:127|10|192\\.168|172\\.(?:1[6-9]|2[0-9]|3[0-1])|169\\.254)\\.[0-9.]+(?:[:/?]|$))(?!\\[::1\\])(?:[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)+|\\[[0-9A-Fa-f:.]+\\])(?::[0-9]+)?(?:[/?][^\\s#\\\\]*)?|cas:sha256:[0-9a-f]{64})$",
+      "description": "Apply the full case-insensitive host, address range, port and digest checks in section 5.2 after schema validation."
     }
   }
 }

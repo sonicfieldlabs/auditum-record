@@ -111,6 +111,16 @@ def test_cli_end_to_end_workflow(tmp_path: Path, capsys) -> None:
     capsys.readouterr()
 
     # 5. project + diff
+    context = tmp_path / "context.json"
+    context.write_text(
+        json.dumps(
+            dict(
+                destination_audience="public",
+                evaluation_time="2026-12-27T10:03:00Z",
+                public_fields_reviewed=True,
+            )
+        )
+    )
     assert (
         cli_main(
             [
@@ -119,6 +129,8 @@ def test_cli_end_to_end_workflow(tmp_path: Path, capsys) -> None:
                 str(projected),
                 "--projection",
                 "redacted",
+                "--context",
+                str(context),
                 "--authority",
                 "cli-redaction-policy",
                 "--created-at",

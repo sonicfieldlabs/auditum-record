@@ -28,15 +28,18 @@ interface JcsVector {
 const vectorFile = JSON.parse(readFileSync(JCS_VECTORS_PATH, "utf-8")) as {
   schema: string;
   vectors: JcsVector[];
+  rejection_vectors: { id: string; input_hex?: string; input_json_raw?: string }[];
 };
 
-test("conformance/jcs-vectors.json has all 7 vectors", () => {
+test("conformance/jcs-vectors.json has all 20 vectors", () => {
+  assert.equal(vectorFile.rejection_vectors.length, 9);
   assert.equal(vectorFile.schema, "auditum.conformance.jcs-vectors/1");
-  assert.equal(vectorFile.vectors.length, 7);
+  assert.equal(vectorFile.vectors.length, 11);
 });
 
 for (const vec of vectorFile.vectors) {
   test(`RFC 8785 JCS vector: ${vec.id}`, async () => {
+    assert.equal((await sha256Jcs(vec.input)).sha256, vec.sha256);
     const inputValue =
       vec.input_json_raw !== undefined ? JSON.parse(vec.input_json_raw) : vec.input;
     const res = await sha256Jcs(inputValue);
@@ -78,29 +81,25 @@ test("RFC 8785 JCS rejects non-finite numbers, lone surrogates, BOM, trailing ne
   const withBom = new Uint8Array([0xef, 0xbb, 0xbf, ...validBytes]);
   assert.throws(
     () => verifyCanonicalJcsBytes(withBom),
-    (err: unknown) =>
-      err instanceof AuditumError && err.code === AUDITUM_ERRORS.NON_CANONICAL_JCS,
+    (err: unknown) => err instanceof AuditumError && err.code === AUDITUM_ERRORS.NON_CANONICAL_JCS,
   );
 
   // Trailing newline rejected
   assert.throws(
     () => verifyCanonicalJcsBytes(enc.encode('{"a":1,"b":2}\n')),
-    (err: unknown) =>
-      err instanceof AuditumError && err.code === AUDITUM_ERRORS.NON_CANONICAL_JCS,
+    (err: unknown) => err instanceof AuditumError && err.code === AUDITUM_ERRORS.NON_CANONICAL_JCS,
   );
 
   // Unsorted keys rejected
   assert.throws(
     () => verifyCanonicalJcsBytes(enc.encode('{"b":2,"a":1}')),
-    (err: unknown) =>
-      err instanceof AuditumError && err.code === AUDITUM_ERRORS.NON_CANONICAL_JCS,
+    (err: unknown) => err instanceof AuditumError && err.code === AUDITUM_ERRORS.NON_CANONICAL_JCS,
   );
 
   // Duplicate keys rejected
   assert.throws(
     () => verifyCanonicalJcsBytes(enc.encode('{"a":1,"a":2}')),
-    (err: unknown) =>
-      err instanceof AuditumError && err.code === AUDITUM_ERRORS.NON_CANONICAL_JCS,
+    (err: unknown) => err instanceof AuditumError && err.code === AUDITUM_ERRORS.JCS_ERROR,
   );
 
   // Excessive nesting (> 128) rejected
@@ -110,3 +109,11 @@ test("RFC 8785 JCS rejects non-finite numbers, lone surrogates, BOM, trailing ne
     (err: unknown) => err instanceof AuditumError && err.code === AUDITUM_ERRORS.LIMIT_EXCEEDED,
   );
 });
+
+for (const v of vectorFile.rejection_vectors)
+  test(v.id, () => {
+    const input = v.input_hex
+      ? Uint8Array.from(v.input_hex.match(/../g)!, (x) => parseInt(x, 16))
+      : new TextEncoder().encode(v.input_json_raw);
+    assert.throws(() => verifyCanonicalJcsBytes(input), AuditumError);
+  });

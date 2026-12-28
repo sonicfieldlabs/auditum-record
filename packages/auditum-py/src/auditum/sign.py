@@ -19,33 +19,11 @@ from .errors import (
     AUDITUM_E_SIGNATURE_INVALID_FORMAT,
     AuditumError,
 )
-from .jcs import canonicalize_bytes
+from .jcs import canonicalize_bytes, verify_canonical_jcs
+from .schema import validate
 
-_SHA256_REF_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 _B64URL_PUBKEY_RE = re.compile(r"^[A-Za-z0-9_-]{43}$")
 _DID_KEY_RE = re.compile(r"^did:key:z[1-9A-HJ-NP-Za-km-z]{40,128}$")
-_KEY_FP_RE = re.compile(r"^[0-9a-f]{16}$")
-_B64URL_SIG_RE = re.compile(r"^[A-Za-z0-9_-]{86}$")
-_RFC3339_RE = re.compile(
-    r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$"
-)
-_PROFILE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9.-]+/[0-9]+(\.[0-9]+)?(-[a-z0-9.-]+)?$")
-_SIG_PURPOSES = frozenset({"authorship", "attestation", "governance", "custody", "other"})
-_SIG_ALLOWED_KEYS = frozenset(
-    {
-        "schema",
-        "alg",
-        "target_layer_id",
-        "public_key",
-        "key_fingerprint",
-        "signature",
-        "signed_at",
-        "signer_label",
-        "signer_uri",
-        "purpose",
-        "ext",
-    }
-)
 _BASE58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 _BASE58_INDEX = {ch: idx for idx, ch in enumerate(_BASE58_ALPHABET)}
 
@@ -75,7 +53,9 @@ def _b64url_encode(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
 
 
-def _b64url_decode(text: str, expected_len: int, *, field_name: str, path: str | None = None) -> bytes:
+def _b64url_decode(
+    text: str, expected_len: int, *, field_name: str, path: str | None = None
+) -> bytes:
     pad_len = (-len(text)) % 4
     try:
         raw = base64.urlsafe_b64decode(text + ("=" * pad_len))
@@ -127,9 +107,9 @@ def encode_public_key_b64url(raw_public_key: bytes) -> str:
 
 def decode_public_key(public_key: str, *, path: str | None = None) -> bytes:
     """Decode an Ed25519 public key from 43-char base64url or did:key:z... multicodec."""
-    if _B64URL_PUBKEY_RE.match(public_key):
+    if isinstance(public_key, str) and _B64URL_PUBKEY_RE.fullmatch(public_key):
         return _b64url_decode(public_key, 32, field_name="public_key", path=path)
-    if _DID_KEY_RE.match(public_key):
+    if isinstance(public_key, str) and _DID_KEY_RE.fullmatch(public_key):
         try:
             decoded = _base58btc_decode(public_key[len("did:key:z") :])
         except ValueError as exc:
@@ -205,6 +185,10 @@ def sign_layer_bytes(
 
     Returns (archive_path, signature_object, canonical_jcs_bytes).
     """
+    canonical, layer = verify_canonical_jcs(layer_jcs_bytes)
+    if not canonical:
+        raise AuditumError(AUDITUM_E_INVALID_SIGNATURE, "Signing requires canonical layer bytes")
+    validate(layer, "layer", AUDITUM_E_INVALID_SIGNATURE)
     if len(raw_private_key) != 32:
         raise ValueError(f"Ed25519 private key seed must be 32 bytes, got {len(raw_private_key)}")
     ed25519 = _require_ed25519()
@@ -235,13 +219,12 @@ def sign_layer_bytes(
     if signer_uri is not None:
         sig_obj["signer_uri"] = signer_uri
     if purpose is not None:
-        if purpose not in _SIG_PURPOSES:
-            raise ValueError(f"Invalid signature purpose: {purpose!r}")
         sig_obj["purpose"] = purpose
     if ext is not None:
         sig_obj["ext"] = ext
 
     sig_path = f"signatures/{layer_hex}.{fp}.sig.json"
+    validate_signature_structure(sig_obj)
     sig_bytes = canonicalize_bytes(sig_obj)
     return sig_path, sig_obj, sig_bytes
 
@@ -255,128 +238,13 @@ def validate_signature_structure(
 
     Returns (raw_public_key_32, raw_signature_64).
     """
-    if not isinstance(sig_obj, dict):
+    validate(sig_obj, "signature", AUDITUM_E_INVALID_SIGNATURE, path)
+    raw_pub = decode_public_key(sig_obj["public_key"], path=path)
+    if sig_obj["key_fingerprint"] != key_fingerprint(raw_pub):
         raise AuditumError(
-            AUDITUM_E_SIGNATURE_INVALID_FORMAT,
-            "Signature JSON must be an object",
-            path=path,
+            AUDITUM_E_INVALID_SIGNATURE, "Public key fingerprint mismatch", path=path
         )
-
-    unknown = set(sig_obj.keys()) - _SIG_ALLOWED_KEYS
-    if unknown:
-        raise AuditumError(
-            AUDITUM_E_SIGNATURE_INVALID_FORMAT,
-            f"Unexpected fields in signature object: {sorted(unknown)}",
-            path=path,
-        )
-
-    required = ("schema", "alg", "target_layer_id", "public_key", "key_fingerprint", "signature", "signed_at")
-    for req in required:
-        if req not in sig_obj:
-            raise AuditumError(
-                AUDITUM_E_SIGNATURE_INVALID_FORMAT,
-                f"Missing required signature field {req!r}",
-                path=path,
-            )
-
-    if sig_obj["schema"] != "auditum.signature/1":
-        raise AuditumError(
-            AUDITUM_E_SIGNATURE_INVALID_FORMAT,
-            f"Invalid signature schema {sig_obj['schema']!r}",
-            path=path,
-        )
-    if sig_obj["alg"] != "Ed25519":
-        raise AuditumError(
-            AUDITUM_E_SIGNATURE_INVALID_FORMAT,
-            f"Unsupported signature algorithm {sig_obj['alg']!r}",
-            path=path,
-        )
-
-    target_layer_id = sig_obj["target_layer_id"]
-    if not isinstance(target_layer_id, str) or not _SHA256_REF_RE.match(target_layer_id):
-        raise AuditumError(
-            AUDITUM_E_SIGNATURE_INVALID_FORMAT,
-            f"Invalid target_layer_id {target_layer_id!r}",
-            path=path,
-        )
-
-    public_key = sig_obj["public_key"]
-    if not isinstance(public_key, str):
-        raise AuditumError(
-            AUDITUM_E_SIGNATURE_INVALID_FORMAT,
-            "public_key must be a string",
-            path=path,
-        )
-    raw_pub = decode_public_key(public_key, path=path)
-
-    fp = sig_obj["key_fingerprint"]
-    if not isinstance(fp, str) or not _KEY_FP_RE.match(fp):
-        raise AuditumError(
-            AUDITUM_E_SIGNATURE_INVALID_FORMAT,
-            f"Invalid key_fingerprint {fp!r}",
-            path=path,
-        )
-    computed_fp = key_fingerprint(raw_pub)
-    if fp != computed_fp:
-        raise AuditumError(
-            AUDITUM_E_INVALID_SIGNATURE,
-            f"key_fingerprint {fp} does not match SHA-256(public_key)[:16] ({computed_fp})",
-            path=path,
-        )
-
-    sig_b64 = sig_obj["signature"]
-    if not isinstance(sig_b64, str) or not _B64URL_SIG_RE.match(sig_b64):
-        raise AuditumError(
-            AUDITUM_E_SIGNATURE_INVALID_FORMAT,
-            "signature must be an 86-character unpadded base64url string",
-            path=path,
-        )
-    raw_sig = _b64url_decode(sig_b64, 64, field_name="signature", path=path)
-
-    signed_at = sig_obj["signed_at"]
-    if not isinstance(signed_at, str) or not _RFC3339_RE.match(signed_at):
-        raise AuditumError(
-            AUDITUM_E_SIGNATURE_INVALID_FORMAT,
-            f"Invalid RFC 3339 signed_at timestamp {signed_at!r}",
-            path=path,
-        )
-
-    if "signer_label" in sig_obj:
-        if not isinstance(sig_obj["signer_label"], str) or len(sig_obj["signer_label"]) > 256:
-            raise AuditumError(
-                AUDITUM_E_SIGNATURE_INVALID_FORMAT,
-                "signer_label must be a string of at most 256 characters",
-                path=path,
-            )
-    if "signer_uri" in sig_obj:
-        if not isinstance(sig_obj["signer_uri"], str) or len(sig_obj["signer_uri"]) > 2048:
-            raise AuditumError(
-                AUDITUM_E_SIGNATURE_INVALID_FORMAT,
-                "signer_uri must be a string of at most 2048 characters",
-                path=path,
-            )
-    if "purpose" in sig_obj and sig_obj["purpose"] not in _SIG_PURPOSES:
-        raise AuditumError(
-            AUDITUM_E_SIGNATURE_INVALID_FORMAT,
-            f"Invalid signature purpose {sig_obj['purpose']!r}",
-            path=path,
-        )
-    if "ext" in sig_obj:
-        ext = sig_obj["ext"]
-        if not isinstance(ext, dict):
-            raise AuditumError(
-                AUDITUM_E_SIGNATURE_INVALID_FORMAT,
-                "signature ext must be an object",
-                path=path,
-            )
-        for k, v in ext.items():
-            if not isinstance(k, str) or len(k) > 128 or not _PROFILE_ID_RE.match(k) or not isinstance(v, dict):
-                raise AuditumError(
-                    AUDITUM_E_SIGNATURE_INVALID_FORMAT,
-                    f"Invalid signature ext entry {k!r}",
-                    path=path,
-                )
-
+    raw_sig = _b64url_decode(sig_obj["signature"], 64, field_name="signature", path=path)
     return raw_pub, raw_sig
 
 

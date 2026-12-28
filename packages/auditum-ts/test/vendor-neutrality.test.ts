@@ -8,7 +8,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const SRC_DIR = resolve(__dirname, "../src");
 const PKG_JSON_PATH = resolve(__dirname, "../package.json");
 
-const FORBIDDEN_VENDOR_TOKENS = ["akm_", "earworm", "oida", "khipu", "akouo"];
+const FORBIDDEN_VENDOR_TOKENS = ["akm_", "earworm", "oida", "khipu", "akouo", "masa", "akousmata"];
 
 function collectTsFiles(dir: string): string[] {
   const out: string[] = [];
@@ -16,7 +16,10 @@ function collectTsFiles(dir: string): string[] {
     const full = join(dir, entry.name);
     if (entry.isDirectory()) {
       out.push(...collectTsFiles(full));
-    } else if (entry.isFile() && (entry.name.endsWith(".ts") || entry.name.endsWith(".js"))) {
+    } else if (
+      entry.isFile() &&
+      (entry.name.endsWith(".ts") || /\.(js|json|md)$/.test(entry.name))
+    ) {
       out.push(full);
     }
   }
@@ -24,7 +27,11 @@ function collectTsFiles(dir: string): string[] {
 }
 
 test("vendor-neutrality: zero vendor-lock-in tokens in packages/auditum-ts/src/", () => {
-  const files = collectTsFiles(SRC_DIR);
+  const files = [
+    SRC_DIR,
+    resolve(__dirname, "../../../schemas"),
+    resolve(__dirname, "../../../spec"),
+  ].flatMap(collectTsFiles);
   assert.ok(files.length >= 6, `Expected >= 6 source files in ${SRC_DIR}`);
 
   for (const file of files) {

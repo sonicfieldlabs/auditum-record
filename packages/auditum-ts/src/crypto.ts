@@ -5,13 +5,9 @@
  * Zero npm dependencies, zero WASM — runs natively in Node 22+ and modern browsers.
  */
 
+import { validate } from "./schema.ts";
 import { AUDITUM_ERRORS, AuditumError } from "./errors.ts";
-import {
-  canonicalizeJcsBytes,
-  sha256Hex,
-  toOwnedBuffer,
-  verifyCanonicalJcsBytes,
-} from "./jcs.ts";
+import { canonicalizeJcsBytes, sha256Hex, toOwnedBuffer, verifyCanonicalJcsBytes } from "./jcs.ts";
 import type {
   AuditumLayer,
   AuditumSignature,
@@ -28,8 +24,7 @@ for (let i = 0; i < BASE58_ALPHABET.length; i++) {
 
 // RFC 8410 PKCS#8 DER prefix for a raw 32-byte Ed25519 private seed
 const ED25519_PKCS8_PREFIX = new Uint8Array([
-  0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06,
-  0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20,
+  0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20,
 ]);
 
 export function encodeBase64Url(bytes: Uint8Array): string {
@@ -53,16 +48,16 @@ export function decodeBase64Url(encoded: string): Uint8Array {
   try {
     binary = atob(base64);
   } catch (cause) {
-    throw new AuditumError(
-      AUDITUM_ERRORS.INVALID_SIGNATURE,
-      "Malformed base64url encoding",
-      { cause },
-    );
+    throw new AuditumError(AUDITUM_ERRORS.INVALID_SIGNATURE, "Malformed base64url encoding", {
+      cause,
+    });
   }
   const out = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) {
     out[i] = binary.charCodeAt(i);
   }
+  if (encodeBase64Url(out) !== encoded)
+    throw new AuditumError(AUDITUM_ERRORS.INVALID_SIGNATURE, "Noncanonical base64url");
   return out;
 }
 
@@ -106,7 +101,7 @@ function decodeBase58Btc(input: string): Uint8Array {
  * or multicodec `did:key:z...` (0xed 0x01 + 32-byte key) per signature.schema.json.
  */
 export function decodeEd25519PublicKey(publicKey: string): Uint8Array {
-  if (publicKey.startsWith("did:key:z")) {
+  if (/^did:key:z[1-9A-HJ-NP-Za-km-z]{40,128}$/.test(publicKey)) {
     const decoded = decodeBase58Btc(publicKey.slice("did:key:z".length));
     if (decoded.byteLength !== 34 || decoded[0] !== 0xed || decoded[1] !== 0x01) {
       throw new AuditumError(
@@ -159,11 +154,10 @@ export interface GeneratedEd25519KeyPair {
  * Generate a new Ed25519 key pair via native WebCrypto SubtleCrypto.
  */
 export async function generateEd25519KeyPair(): Promise<GeneratedEd25519KeyPair> {
-  const pair = (await crypto.subtle.generateKey(
-    { name: "Ed25519" },
-    true,
-    ["sign", "verify"],
-  )) as CryptoKeyPair;
+  const pair = (await crypto.subtle.generateKey({ name: "Ed25519" }, true, [
+    "sign",
+    "verify",
+  ])) as CryptoKeyPair;
   const rawPublicKey = new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey));
   const publicKeyBase64Url = encodeBase64Url(rawPublicKey);
   const keyFingerprint = await computeEd25519KeyFingerprint(rawPublicKey);
@@ -222,6 +216,7 @@ export async function signLayerEd25519(
     rawLayerBytes = canonicalizeJcsBytes(layerOrRawBytes);
   }
 
+  validate(verifyCanonicalJcsBytes(rawLayerBytes).value, "layer", AUDITUM_ERRORS.INVALID_LAYER);
   const layerSha256 = await sha256Hex(rawLayerBytes);
   const rawPub =
     publicKey instanceof Uint8Array
@@ -264,6 +259,7 @@ export async function signLayerEd25519(
   if (options?.purpose !== undefined) sigObj.purpose = options.purpose;
   if (options?.ext !== undefined) sigObj.ext = options.ext;
 
+  validate(sigObj, "signature", AUDITUM_ERRORS.INVALID_SIGNATURE);
   const bytes = canonicalizeJcsBytes(sigObj);
   const path = `signatures/${layerSha256}.${keyFingerprint}.sig.json`;
 
@@ -320,7 +316,9 @@ export async function verifyEd25519DetachedSignature(
       toOwnedBuffer(sigBytes),
       toOwnedBuffer(targetLayerRawBytes),
     );
-  } catch {
+  } catch (err) {
+    if (err instanceof Error && err.name === "NotSupportedError")
+      throw new AuditumError(AUDITUM_ERRORS.CRYPTO_UNAVAILABLE, "Ed25519 unavailable");
     return false;
   }
 }
