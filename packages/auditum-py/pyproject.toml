@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "auditum"
-version = "0.1.0"
+version = "0.2.0"
 description = "Zero-dependency reference codec, verifier, and CLI for Auditum Record (auditum/1)."
 readme = "README.md"
 license = "Apache-2.0"

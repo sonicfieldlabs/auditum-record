@@ -155,11 +155,13 @@ The planned mapping keeps four roles distinct.
    - `logical_ids` would carry `urn:sfl:akousma:akm_<ULID>` alongside the content-addressed `genesis_id`.
    - `ext["org.sonicfieldlabs.akousma/1"]` would carry approved claim categories, covenant digest bindings, Earworm state and MASA operation references.
    - `legacy_digests` would preserve historical digest and canonicalization information without rewriting the original receipt.
-4. The following application integrations are planned.
-   - **Oída** would emit profiled records and append observations on re-listening.
-   - **Khipu** would orchestrate human and model listening passes and compose encounters through the planned collection profile.
-   - **Akousmata** would index and play both plain third-party Core records and profiled records. Network synchronization is a planned capability.
-   - **GERM** would record derivations with new subjects. **Algophony** and **AuditumSWE** could consume records for evaluation. AuditumSWE remains a separate machine-listening benchmark suite.
+4. The following application integrations and companion profiles layer cleanly onto Core and Tier 2:
+   - **`org.sonicfieldlabs.akouo/1` (`AKOÚŌ`):** Maps 17 listening modes, `akouo/agent-report/v0.1`, `akouo/representation-route/v1`, and `LISTENING.md` profile digests (`orientation_sha256`) onto model-native `observation` layers with `claim_permissions` (`heard_allowed: false` for machine passes), typed `value_status`, and second-order `report_of_layer_ids`.
+   - **`org.sonicfieldlabs.cesta/1` (`Cesta`):** Exports field-recording Items as self-contained `.auditum` archives or lightweight external sidecars (separating sounds, human/model listening accounts, non-destructive edit `derivation` layers, and GPS `disclosures/`) and exports time-based Listening Scores with coded silence as `auditum.collection/1` (`collection_kind: "listening_score"`).
+   - **Oída** emits profiled records with input-rendition provenance and appends observations on re-listening.
+   - **Khipu** orchestrates human and model listening passes (`context_policy: "independent" | "informed"`) and composes multi-role runs as `auditum.collection/1` (`collection_kind: "session_weave"`).
+   - **Akousmata** indexes and plays both plain third-party Core records and profiled records, computes model-free kinship over standardized `features/sha256/*.f32` embeddings, and exports curated Constellations as `auditum.collection/1` (`collection_kind: "constellation"`). Network synchronization is a planned capability.
+   - **GERM** records generative derivations (`new_subject: true`, `source_genesis_ids`, `conditioning_layer_ids`, `prompt_sha256`). **Algophony** and **AuditumSWE** consume records for evaluation. AuditumSWE remains a separate machine-listening benchmark suite.
 
 A recorder, archive or research pipeline can implement the Core without adopting any of these mappings.
 

@@ -233,6 +233,31 @@ export async function checkGraph(
         "Missing target",
       );
     }
+    if (l.kind === "annotation") {
+      for (const rel of l.relations ?? []) {
+        if (rel.source_time_range_ms) {
+          check(
+            rel.source_time_range_ms[0]! <= rel.source_time_range_ms[1]!,
+            bad,
+            "Reversed relation range",
+          );
+        }
+        if (rel.target_time_range_ms) {
+          check(
+            rel.target_time_range_ms[0]! <= rel.target_time_range_ms[1]!,
+            bad,
+            "Reversed relation range",
+          );
+        }
+      }
+    }
+    if (l.kind === "derivation") {
+      const condIds = l.conditioning_layer_ids ?? [];
+      for (const cid of condIds) {
+        check(cid !== id && (layers.has(cid) || pl.has(cid)), bad, "Invalid conditioning layer ref");
+      }
+      registryDependent ||= condIds.some((k) => ledgerLayers.has(k));
+    }
     const range =
       l.kind === "dispute"
         ? l.time_range_ms
@@ -241,8 +266,63 @@ export async function checkGraph(
           : undefined;
     if (range) check(range[0]! <= range[1]!, bad, "Reversed endpoints");
     if (l.kind === "observation") {
+      const cids = l.context_layer_ids ?? [];
+      if (l.context_policy === "independent") {
+        check(cids.length === 0, bad, "Independent observation must not declare context_layer_ids");
+      } else if (l.context_policy === "informed") {
+        check(cids.length > 0, bad, "Informed observation requires context_layer_ids");
+      }
+      for (const cid of cids) {
+        check(cid !== id && (layers.has(cid) || pl.has(cid)), bad, "Invalid context layer ref");
+      }
+      registryDependent ||= cids.some((k) => ledgerLayers.has(k));
+      const rids = l.report_of_layer_ids ?? [];
+      for (const rid of rids) {
+        check(rid !== id && (layers.has(rid) || pl.has(rid)), bad, "Invalid report_of_layer_ids ref");
+      }
+      registryDependent ||= rids.some((k) => ledgerLayers.has(k));
+      if (l.input_rendition) {
+        if (
+          l.input_rendition.start_sample !== undefined &&
+          l.input_rendition.end_sample !== undefined
+        ) {
+          check(
+            l.input_rendition.start_sample < l.input_rendition.end_sample,
+            bad,
+            "Invalid rendition sample range",
+          );
+        }
+        if (l.input_rendition.start_ms !== undefined && l.input_rendition.end_ms !== undefined) {
+          check(
+            l.input_rendition.start_ms <= l.input_rendition.end_ms,
+            bad,
+            "Reversed rendition millisecond range",
+          );
+        }
+      }
+      const perms = l.claim_permissions;
       for (const t of l.tiers)
         for (const e of t.events) {
+          if (
+            e.value_status === "unknown" ||
+            e.value_status === "withheld" ||
+            e.value_status === "unavailable" ||
+            e.value_status === "not_applicable"
+          ) {
+            check(!Object.hasOwn(e, "value"), bad, "Value prohibited when value_status is absent");
+            check(
+              typeof e.absence_reason === "string" && e.absence_reason.length > 0,
+              bad,
+              "absence_reason required when value_status is absent",
+            );
+          }
+          if (perms && e.basis) {
+            if (perms.heard_allowed === false) check(e.basis !== "observed", bad, "Basis observed disallowed");
+            if (perms.measured_allowed === false) check(e.basis !== "measured", bad, "Basis measured disallowed");
+            if (perms.inferred_allowed === false) check(e.basis !== "inferred", bad, "Basis inferred disallowed");
+            if (perms.interpreted_allowed === false) check(e.basis !== "interpreted", bad, "Basis interpreted disallowed");
+            if (perms.speculative_allowed === false) check(e.basis !== "speculative", bad, "Basis speculative disallowed");
+          }
           if (e.start_ms !== undefined) {
             const end = e.end_ms ?? e.start_ms;
             check(
@@ -262,12 +342,23 @@ export async function checkGraph(
             );
         }
       for (const f of l.feature_refs ?? []) {
+        if (f.window_ms) check(f.window_ms[0]! <= f.window_ms[1]!, bad, "Reversed feature window");
         reference("feature:sha256:" + f.sha256, id);
         const paths = features.get(f.sha256) ?? [];
         const matches = paths.filter(
           (p) => (!f.path || f.path === p) && m.entries[p]!.media_type === f.mime,
         );
         check(!paths.length || matches.length === 1, bad, "Feature reference mismatch");
+        if (matches.length === 1 && f.embedding_space) {
+          const mp = matches[0]!;
+          if (f.dtype === "float32" || mp.endsWith(".f32")) {
+            check(
+              m.entries[mp]!.bytes === f.embedding_space.dimensions * 4,
+              bad,
+              "Embedding float32 byte length mismatch",
+            );
+          }
+        }
         for (const path of matches) used.add(path);
       }
     }

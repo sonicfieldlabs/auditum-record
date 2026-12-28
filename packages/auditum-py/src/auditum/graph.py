@@ -59,11 +59,56 @@ def snapshot_digest(m, parents):
     return sha256_jcs_hex(state)
 
 
+_ABSENT_VALUE_STATUSES = frozenset({"unknown", "withheld", "unavailable", "not_applicable"})
+_CLAIM_PERMISSION_BASIS = (
+    ("heard_allowed", "observed"),
+    ("measured_allowed", "measured"),
+    ("inferred_allowed", "inferred"),
+    ("interpreted_allowed", "interpreted"),
+    ("speculative_allowed", "speculative"),
+)
+
+
 def check_time(l, media):
     for pair in (l.get("time_range_ms"), l.get("apparatus", {}).get("aperture_hz")):
         require(not pair or pair[0] <= pair[1], BAD, "Reversed endpoints")
+    rendition = l.get("input_rendition")
+    if isinstance(rendition, dict):
+        if "start_sample" in rendition and "end_sample" in rendition:
+            require(
+                rendition["start_sample"] < rendition["end_sample"],
+                BAD,
+                "Invalid rendition sample range",
+            )
+        if "start_ms" in rendition and "end_ms" in rendition:
+            require(
+                rendition["start_ms"] <= rendition["end_ms"],
+                BAD,
+                "Reversed rendition millisecond range",
+            )
+    for rel in l.get("relations", []):
+        for key in ("source_time_range_ms", "target_time_range_ms"):
+            pair = rel.get(key)
+            require(not pair or pair[0] <= pair[1], BAD, "Reversed relation range")
+    for f in l.get("feature_refs", []):
+        pair = f.get("window_ms")
+        require(not pair or pair[0] <= pair[1], BAD, "Reversed feature window")
+    perms = l.get("claim_permissions") if isinstance(l.get("claim_permissions"), dict) else {}
     for tier in l.get("tiers", []):
         for event in tier["events"]:
+            vstatus = event.get("value_status")
+            if vstatus in _ABSENT_VALUE_STATUSES:
+                require("value" not in event, BAD, "Value prohibited when value_status is absent")
+                require(
+                    bool(event.get("absence_reason")),
+                    BAD,
+                    "absence_reason required when value_status is absent",
+                )
+            ev_basis = event.get("basis")
+            if ev_basis:
+                for perm_key, blocked_basis in _CLAIM_PERMISSION_BASIS:
+                    if perms.get(perm_key) is False:
+                        require(ev_basis != blocked_basis, BAD, f"Basis {blocked_basis} disallowed by claim_permissions")
             for unit, basis in (("ms", "media_offset_ms"), ("utc", "utc_iso")):
                 start = event.get("start_" + unit)
                 end = event.get("end_" + unit, start)
@@ -175,6 +220,25 @@ def check_graph(m, layers, disclosures, signatures, *, registry=None, approved_p
             "Missing target",
         )
         dependent |= not ledger_layers.isdisjoint(l.get("target_layer_ids", []))
+        if kind == "observation":
+            cpol = l.get("context_policy")
+            cids = l.get("context_layer_ids", [])
+            if cpol == "independent":
+                require(not cids, BAD, "Independent observation must not declare context_layer_ids")
+            elif cpol == "informed":
+                require(bool(cids), BAD, "Informed observation requires context_layer_ids")
+            for cid in cids:
+                require(cid != lid and (cid in layers or cid in pl), BAD, "Invalid context layer ref")
+            dependent |= not ledger_layers.isdisjoint(cids)
+            rids = l.get("report_of_layer_ids", [])
+            for rid in rids:
+                require(rid != lid and (rid in layers or rid in pl), BAD, "Invalid report_of_layer_ids ref")
+            dependent |= not ledger_layers.isdisjoint(rids)
+        if kind == "derivation":
+            cond_ids = l.get("conditioning_layer_ids", [])
+            for cid in cond_ids:
+                require(cid != lid and (cid in layers or cid in pl), BAD, "Invalid conditioning layer ref")
+            dependent |= not ledger_layers.isdisjoint(cond_ids)
         check_time(l, media)
         for f in l.get("feature_refs", []):
             h = f["sha256"]
@@ -185,6 +249,14 @@ def check_graph(m, layers, disclosures, signatures, *, registry=None, approved_p
                 if p == f.get("path", p) and entries[p]["media_type"] == f["mime"]
             ]
             require(not features[h] or len(matches) == 1, BAD, "Feature reference mismatch")
+            if matches and isinstance(f.get("embedding_space"), dict):
+                mp = matches[0]
+                if f.get("dtype") == "float32" or mp.endswith(".f32"):
+                    require(
+                        entries[mp]["bytes"] == f["embedding_space"]["dimensions"] * 4,
+                        BAD,
+                        "Embedding float32 byte length mismatch",
+                    )
             used.update(matches)
         for b in l.get("media_bindings", []):
             mid = b["media_id"]

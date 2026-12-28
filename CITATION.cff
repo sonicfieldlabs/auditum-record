@@ -2,7 +2,7 @@ cff-version: 1.2.0
 title: "Auditum Record: Open File Format Specification for Registered Listening"
 message: "If you cite or implement the Auditum Record (.auditum) specification, please cite it using this metadata."
 type: software
-version: "1.0.0-draft"
+version: "1.0.0-draft2"
 date-released: "2026-12-27"
 license: Apache-2.0
 repository-code: "https://github.com/sonicfieldlabs/auditum-record"

@@ -84,6 +84,43 @@ export type {
   UnpackedAuditum,
 } from "./project.ts";
 
+export {
+  EMBEDDING_MIME,
+  buildEmbeddingFeature,
+  compareEmbeddings,
+  cosineSimilarity,
+  decodeEmbeddingF32,
+  embeddingSpaceId,
+  encodeEmbeddingF32,
+  extractEmbeddings,
+  extractEmbeddingsFromVerified,
+  validateEmbeddingSpace,
+} from "./embeddings.ts";
+export type { BuiltEmbeddingFeature, ExtractedEmbedding } from "./embeddings.ts";
+
+export {
+  evaluateScoreAtTime,
+  scoreDurationMs,
+  validateCollection,
+} from "./collections.ts";
+export type {
+  ActiveScoreCue,
+  AuditumCollection,
+  CollectionKind,
+  CollectionMember,
+  CollectionMemberStatus,
+  CollectionMove,
+  CollectionTie,
+  ScoreAutomationLane,
+  ScoreCue,
+  ScoreEvaluation,
+  ScoreTrack,
+  ScoreTrackKind,
+} from "./collections.ts";
+
+export { createSidecar, materializeSidecar, verifySidecarMedia } from "./sidecar.ts";
+export type { CreateSidecarOptions, VerifiedSidecarMedia } from "./sidecar.ts";
+
 export { DEFAULT_PARSER_LIMITS } from "./types.ts";
 export type {
   AbsenceKind,
@@ -101,6 +138,8 @@ export type {
   AuditumSignature,
   CaptureApparatus,
   ClaimBasis,
+  ClaimPermissions,
+  ConfidenceKind,
   CoreLayerKind,
   DerivationLayer,
   DerivationSoftware,
@@ -108,6 +147,8 @@ export type {
   DisputeLayer,
   DisputeStatus,
   EmbeddedMediaEntry,
+  EmbeddingMetric,
+  EmbeddingSpace,
   EncounterEnvironment,
   EncounterLayer,
   EntryCompression,
@@ -116,10 +157,12 @@ export type {
   ExtMap,
   ExtensionLayer,
   ExternalMediaEntry,
+  FeatureDtype,
   FeatureRef,
   ForgettingLayer,
   GovernanceLayer,
   GovernanceSubtype,
+  InputRendition,
   LayerBase,
   LegacyDigest,
   MediaBinding,
@@ -133,9 +176,13 @@ export type {
   ObservationLayer,
   ObservationTier,
   ParserLimits,
+  PassTelemetry,
   ProfileId,
   Projection,
+  ReadingConvention,
   RedactionHint,
+  ReidentificationRisk,
+  RepresentationForm,
   Reversibility,
   Rfc3339Timestamp,
   Sha256Hex,
@@ -144,6 +191,7 @@ export type {
   SoftBinding,
   TierEvent,
   TimeBasis,
+  ValueStatus,
   VerificationResult,
   VerifiedSignatureInfo,
   WithheldOrAbsentMediaEntry,

@@ -1,6 +1,6 @@
 {
   "name": "@auditum/core",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Zero-dependency, zero-WASM browser-safe and Node-safe TypeScript reference codec for Auditum Record (auditum/1).",
   "license": "Apache-2.0",
   "repository": {

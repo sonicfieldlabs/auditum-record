@@ -366,10 +366,40 @@ Conforming players `SHOULD` support four playback modes over the same `.auditum`
 
 ---
 
-## 9. Planned Higher Tiers (Non-Normative Draft)
+## 9. Model-Native Observation, Dense Embeddings, Sidecars, and Tier 2 Collections (`v1.0-draft2`)
 
-- **Tier 2 (`auditum.collection/1`)**: Draft schema at [`schemas/v1/collection.schema.json`](../schemas/v1/collection.schema.json) defines composable multi-encounter timelines and cross-encounter ties referencing member `genesis_id` and `head_ids` digests.
-- **Tier 2 (`auditum.acoulogy/1`)**: Planned profile for ADM ITU-R BS.2076 spatial object trajectories, dense binary `features/` layouts, and declarative choreographed replay cues.
+### 9.1 Model-Native `observation` Semantics
+
+All fields below are optional on Core `observation` layers so minimal Tier 0 archives remain unchanged:
+
+- **Input rendition binding (`input_rendition`)**: Declares what the listener or model actually processed (`submitted_sha256`, `representation_form`, `sample_rate_hz`, `channels`, `start_sample` / `end_sample`, `start_ms` / `end_ms`, `encoding`, `transformations[]`, and `binding_basis`). When sample bounds are present, `start_sample < end_sample`; when millisecond bounds are present, `start_ms <= end_ms`.
+- **Model & orientation attribution**: `apparatus` MAY declare `provider_id`, `model_id`, `requested_model_id`, `deployment_id`, `revision`, `runtime_backend`, and `prompt_sha256`. Layers MAY declare `listening_mode`, `reading_convention` (`{ id, revision }`), and `orientation_sha256` (digest of a prospective orientation document such as `LISTENING.md`, without inlining its prose).
+- **Independence and second-order listening**: `context_policy` (`"independent"` | `"informed"`) paired with `context_layer_ids[]` distinguishes blind passes from passes conditioned on earlier layers. An `"independent"` observation `MUST NOT` carry non-empty `context_layer_ids`; an `"informed"` observation `MUST` list at least one present or pruned layer other than itself. `target_kind` (`"media"` | `"representation"` | `"layer"`) and `report_of_layer_ids[]` distinguish first-order audio/representation listening from second-order synthesis over prior layers.
+- **Claim permission guards & typed values**: `claim_permissions` MAY disallow specific `basis` values (e.g. `heard_allowed: false` prohibits `basis: "observed"` on non-embodied or representation-only passes). Each event MAY declare `value_status` (`"known"`, `"unknown"`, `"withheld"`, `"unavailable"`, `"not_applicable"`), `unit`, `absence_reason`, and `confidence_kind`. Absent `value_status` entries `MUST` omit `value` and provide a non-empty `absence_reason`.
+- **Execution telemetry (`telemetry`)**: Optional non-authoritative run status (`complete` | `abstained` | `failed` | `cancelled`), `latency_ms`, token counts, and `cost_usd`.
+
+### 9.2 Standardized Dense Float32 Embeddings (`features/sha256/*.f32`)
+
+An `observation` layer MAY attach dense numeric vectors as little-endian IEEE-754 `float32` blobs under `features/sha256/<sha256>.f32` (`mime: "application/octet-stream"`, `dtype: "float32"`) paired with `embedding_space` (`model`, `revision`, `preprocessing_sha256`, `dimensions`, `pooling`, `metric`) and optional `window_ms` / `reidentification_risk`. Validators `MUST` verify `entry.bytes == embedding_space.dimensions * 4` when the binary entry is present and `MUST` reject cross-space similarity comparisons unless the JCS SHA-256 of `embedding_space` matches exactly.
+
+### 9.3 Sub-Clip Relations, Conditioning Provenance, and Sidecars
+
+- `annotation.relations[]` MAY include `target_layer_id`, `source_time_range_ms`, and `target_time_range_ms` (each `start <= end`) to link bounded moments across encounters while keeping causal lineage (`derivation` / `parent_ids`) separate from kinship.
+- `derivation` layers MAY include `source_genesis_ids[]`, `conditioning_layer_ids[]` (each resolving to a present or pruned layer other than itself), and `prompt_sha256`.
+- **Sidecar mode**: A lightweight `.auditum` sidecar binds sibling audio via `status: "external"`, `sha256`, `bytes`, `mime`, and `resolvers: ["cas:sha256:<hex>"]` with zero audio duplication and zero local path leakage. Materializing a verified sidecar embeds the audio `STORED` (64B-aligned) while preserving every existing layer digest.
+
+### 9.4 Tier 2 Composable Collections (`auditum.collection/1`)
+
+[`schemas/v1/collection.schema.json`](../schemas/v1/collection.schema.json) composes multiple encounters without collapsing them into one archive, supporting four `collection_kind` patterns:
+
+- **`corpus`**: General multi-encounter index with optional `ties[]` (including sub-clip time ranges).
+- **`constellation`**: Curated ordered walks; under `missing_member_policy: "surface_absence"`, forgotten, withheld, or unavailable members remain visible with `status` and `absence_reason` rather than vanishing silently (`"fail_closed"` rejects non-present members).
+- **`session_weave`**: Multi-role runs recording ordered `moves[]` across `listening`, `reasoning`, `sounding`, `decision`, and `evaluation`.
+- **`listening_score`**: Multi-track time-based scores (`score_tracks[]` with `sound`, `listening`, `text`, and `coded_silence` tracks, cues, and gain/pan automation). Active `coded_silence` cues with `overrides_sound !== false` suppress overlapping sound cues on the continuous playhead without skipping time.
+
+### 9.5 Planned Higher Tiers (Non-Normative Draft)
+
+- **Tier 2 (`auditum.acoulogy/1`)**: Planned profile for ADM ITU-R BS.2076 spatial object trajectories and dense multi-band spectral descriptors.
 - **Tier 3 (`auditum.sync/1`)**: Planned federated transport for `thin` manifest negotiation, content-addressed blob sync, optional CARv2 bulk graph exchange, catalog indexing, and read-only MCP query surfaces.
 
 ---

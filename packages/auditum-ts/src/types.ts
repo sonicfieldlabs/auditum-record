@@ -127,14 +127,42 @@ export interface LegacyDigest {
   canonicalization: string;
 }
 
+export type EmbeddingMetric = "cosine" | "l2" | "dot";
+
+export interface EmbeddingSpace {
+  model: string;
+  revision: string;
+  preprocessing_sha256: Sha256Hex;
+  dimensions: number;
+  pooling: string;
+  metric: EmbeddingMetric;
+}
+
+export type FeatureDtype = "float32" | "float16" | "int16" | "uint8" | "json";
+export type ReidentificationRisk = "high" | "medium" | "low" | "unknown";
+
 export interface FeatureRef {
   sha256: Sha256Hex;
   mime: string;
   kind: string;
   path?: string;
+  dtype?: FeatureDtype;
+  embedding_space?: EmbeddingSpace;
+  window_ms?: [number, number];
+  reidentification_risk?: ReidentificationRisk;
 }
 
-export type ClaimBasis = "observed" | "measured" | "inferred" | "interpreted" | "uncertain";
+export type ClaimBasis =
+  | "observed"
+  | "measured"
+  | "inferred"
+  | "interpreted"
+  | "speculative"
+  | "uncertain"
+  | "undetermined";
+
+export type ValueStatus = "known" | "unknown" | "withheld" | "unavailable" | "not_applicable";
+export type ConfidenceKind = "not_provided" | "uncalibrated_score" | "calibrated_probability";
 
 export interface TierEvent {
   label: string;
@@ -143,7 +171,11 @@ export interface TierEvent {
   start_utc?: Rfc3339Timestamp;
   end_utc?: Rfc3339Timestamp;
   value?: unknown;
+  value_status?: ValueStatus;
+  unit?: string;
+  absence_reason?: string;
   confidence?: number;
+  confidence_kind?: ConfidenceKind;
   uncertainty?: string;
   basis?: ClaimBasis;
   notes?: string;
@@ -210,11 +242,62 @@ export interface EncounterLayer extends LayerBase {
 
 export type TimeBasis = "media_offset_ms" | "utc_iso" | "unanchored";
 
+export type RepresentationForm =
+  | "waveform"
+  | "spectrogram"
+  | "mel_spectrogram"
+  | "transcript"
+  | "features"
+  | "symbolic"
+  | "other";
+
+export interface InputRendition {
+  submitted_sha256?: Sha256Hex;
+  representation_form?: RepresentationForm;
+  sample_rate_hz?: number;
+  channels?: number;
+  start_sample?: number;
+  end_sample?: number;
+  start_ms?: number;
+  end_ms?: number;
+  encoding?: string;
+  transformations?: string[];
+  binding_basis?: "verified" | "unknown";
+}
+
+export interface ClaimPermissions {
+  heard_allowed?: boolean;
+  measured_allowed?: boolean;
+  inferred_allowed?: boolean;
+  interpreted_allowed?: boolean;
+  speculative_allowed?: boolean;
+}
+
+export interface PassTelemetry {
+  status: "complete" | "abstained" | "failed" | "cancelled";
+  latency_ms?: number;
+  input_tokens?: number;
+  output_tokens?: number;
+  cost_usd?: number;
+}
+
+export interface ReadingConvention {
+  id: string;
+  revision: string;
+}
+
 export interface ObservationApparatus {
   name?: string;
   version?: string;
+  provider_id?: string;
+  model_id?: string;
+  requested_model_id?: string;
+  deployment_id?: string;
+  revision?: string;
+  runtime_backend?: string;
   weights_sha256?: Sha256Hex;
   input_sha256?: Sha256Hex;
+  prompt_sha256?: Sha256Hex;
   aperture_hz?: [number, number];
   notes?: string;
 }
@@ -225,6 +308,16 @@ export interface ObservationLayer extends LayerBase {
   time_basis: TimeBasis;
   media_ref?: MediaRefId;
   apparatus?: ObservationApparatus;
+  listening_mode?: string;
+  reading_convention?: ReadingConvention;
+  orientation_sha256?: Sha256Hex;
+  target_kind?: "media" | "representation" | "layer";
+  report_of_layer_ids?: Sha256Ref[];
+  context_policy?: "independent" | "informed";
+  context_layer_ids?: Sha256Ref[];
+  input_rendition?: InputRendition;
+  claim_permissions?: ClaimPermissions;
+  telemetry?: PassTelemetry;
   tiers: ObservationTier[];
   feature_refs?: FeatureRef[];
   summary?: string;
@@ -236,7 +329,10 @@ export type AnnotationType = "curatorial" | "evaluation" | "relation" | "attesta
 export interface AnnotationRelation {
   relation_type: string;
   target_genesis_id?: Sha256Ref;
+  target_layer_id?: Sha256Ref;
   target_logical_id?: string;
+  source_time_range_ms?: [number, number];
+  target_time_range_ms?: [number, number];
   note?: string;
 }
 
@@ -276,6 +372,9 @@ export interface DerivationLayer extends LayerBase {
   parameters?: Record<string, unknown>;
   input_media_refs?: MediaRefId[];
   output_media_refs?: MediaRefId[];
+  source_genesis_ids?: Sha256Ref[];
+  conditioning_layer_ids?: Sha256Ref[];
+  prompt_sha256?: Sha256Hex;
   software?: DerivationSoftware;
   note?: string;
 }

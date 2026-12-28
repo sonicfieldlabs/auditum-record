@@ -1,5 +1,11 @@
 """Zero-dependency reference codec and verifier for Auditum Record (auditum/1)."""
 
+from .collections import (
+    ABSENT_MEMBER_STATUSES,
+    evaluate_score_at_time,
+    score_duration_ms,
+    validate_collection,
+)
 from .container import (
     DEFAULT_LIMITS,
     MIMETYPE_NAME,
@@ -27,6 +33,18 @@ from .dag import (
     unpack,
     verify,
     verify_container,
+)
+from .embeddings import (
+    EMBEDDING_MIME,
+    ExtractedEmbedding,
+    build_embedding_feature,
+    compare_embeddings,
+    cosine_similarity,
+    decode_embedding_f32,
+    embedding_space_id,
+    encode_embedding_f32,
+    extract_embeddings,
+    validate_embedding_space,
 )
 from .errors import (
     AUDITUM_E_CONTENT_INCLUDED_FORBIDDEN,
@@ -80,6 +98,11 @@ from .jcs import (
     sha256_jcs_hex,
     verify_canonical_jcs,
 )
+from .sidecar import (
+    create_sidecar,
+    materialize_sidecar,
+    verify_sidecar_media,
+)
 from .sign import (
     decode_public_key,
     encode_public_key_b64url,
@@ -93,27 +116,39 @@ from .sign import (
     verify_signature_object,
 )
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 __all__ = [
     "__version__",
+    "ABSENT_MEMBER_STATUSES",
     "DEFAULT_LIMITS",
+    "EMBEDDING_MIME",
     "MIMETYPE_NAME",
     "MIMETYPE_VALUE",
     "SUPPORTED_PROFILES",
     "AuditumError",
     "ContainerData",
     "ContainerLimits",
+    "ExtractedEmbedding",
     "MediaSlice",
     "VerificationIssue",
     "VerificationReport",
     "append_layer",
     "authorize_export",
+    "build_embedding_feature",
     "canonicalize",
     "canonicalize_bytes",
+    "compare_embeddings",
+    "cosine_similarity",
+    "create_sidecar",
+    "decode_embedding_f32",
     "decode_public_key",
     "diff_records",
+    "embedding_space_id",
+    "encode_embedding_f32",
     "encode_public_key_b64url",
+    "evaluate_score_at_time",
+    "extract_embeddings",
     "forget_items",
     "fork_branch",
     "generate_ed25519_keypair",
@@ -123,20 +158,25 @@ __all__ = [
     "key_fingerprint",
     "load_container",
     "locate_media_slice",
+    "materialize_sidecar",
     "pack",
     "parse_json_strict",
     "project",
     "public_key_from_private",
     "render_auditum_md",
+    "score_duration_ms",
     "sha256_jcs",
     "sha256_jcs_hex",
     "sign_layer_bytes",
     "unpack",
     "validate_archive_path",
+    "validate_collection",
+    "validate_embedding_space",
     "validate_signature_structure",
     "verify",
     "verify_canonical_jcs",
     "verify_container",
+    "verify_sidecar_media",
     "verify_signature_bytes",
     "verify_signature_object",
     "write_auditum_zip",

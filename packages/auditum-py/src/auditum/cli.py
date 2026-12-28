@@ -10,6 +10,7 @@ import sys
 from pathlib import Path
 from typing import Any, Sequence
 
+from .collections import validate_collection
 from .dag import (
     append_layer,
     diff_records,
@@ -23,6 +24,7 @@ from .dag import (
 )
 from .errors import AuditumError
 from .jcs import parse_json_strict
+from .sidecar import create_sidecar, materialize_sidecar, verify_sidecar_media
 
 
 def _load_layer_arg(layer_file: str | None, layer_json: str | None) -> dict[str, Any]:
@@ -462,7 +464,89 @@ def build_parser() -> argparse.ArgumentParser:
     p_proj.add_argument("--json", action="store_true")
     p_proj.set_defaults(func=_cmd_project)
 
+    p_side = sub.add_parser(
+        "sidecar", help="Create a lightweight external-binding .auditum sidecar for an audio file"
+    )
+    p_side.add_argument("audio_path")
+    p_side.add_argument("output_path")
+    p_side.add_argument("--subject", required=True)
+    p_side.add_argument("--media-id", default="m0")
+    p_side.add_argument("--media-mime")
+    p_side.add_argument("--created-at")
+    p_side.add_argument("--occurred-at")
+    p_side.add_argument("--time-zone")
+    p_side.add_argument("--profile", action="append")
+    p_side.add_argument("--logical-id", action="append")
+    p_side.add_argument("--no-markdown", action="store_true")
+    p_side.add_argument("--overwrite", action="store_true")
+    p_side.add_argument("--json", action="store_true")
+    p_side.set_defaults(func=_cmd_sidecar)
+
+    p_mat = sub.add_parser(
+        "materialize", help="Embed a verified sibling audio file into a self-contained .auditum"
+    )
+    p_mat.add_argument("auditum_path")
+    p_mat.add_argument("audio_path")
+    p_mat.add_argument("output_path")
+    p_mat.add_argument("--media-id", default="m0")
+    p_mat.add_argument("--overwrite", action="store_true")
+    p_mat.add_argument("--json", action="store_true")
+    p_mat.set_defaults(func=_cmd_materialize)
+
+    p_col = sub.add_parser("validate-collection", help="Validate an auditum.collection/1 JSON file")
+    p_col.add_argument("collection_path")
+    p_col.add_argument("--json", action="store_true")
+    p_col.set_defaults(func=_cmd_validate_collection)
+
     return parser
+
+
+def _cmd_sidecar(args: argparse.Namespace) -> int:
+    out, manifest, genesis_id = create_sidecar(
+        args.audio_path,
+        args.output_path,
+        subject=args.subject,
+        media_id=args.media_id,
+        mime=args.media_mime,
+        created_at=args.created_at,
+        occurred_at=args.occurred_at,
+        time_zone=args.time_zone,
+        profiles=args.profile or [],
+        logical_ids=args.logical_id or [],
+        include_markdown=not args.no_markdown,
+        overwrite=args.overwrite,
+    )
+    if args.json:
+        print(json.dumps({"path": str(out), "genesis_id": genesis_id, "manifest": manifest}, indent=2))
+    else:
+        print(f"Created sidecar {out} (genesis_id={genesis_id})")
+    return 0
+
+
+def _cmd_materialize(args: argparse.Namespace) -> int:
+    out, manifest = materialize_sidecar(
+        args.auditum_path,
+        args.audio_path,
+        args.output_path,
+        media_id=args.media_id,
+        overwrite=args.overwrite,
+    )
+    if args.json:
+        print(json.dumps({"path": str(out), "manifest": manifest}, indent=2))
+    else:
+        print(f"Materialized {out} (projection={manifest['projection']})")
+    return 0
+
+
+def _cmd_validate_collection(args: argparse.Namespace) -> int:
+    raw = Path(args.collection_path).read_bytes()
+    doc = parse_json_strict(raw, path=args.collection_path)
+    col = validate_collection(doc)
+    if args.json:
+        print(json.dumps({"ok": True, "collection_id": col["collection_id"], "kind": col.get("collection_kind")}, indent=2))
+    else:
+        print(f"Valid auditum.collection/1: {col['collection_id']} ({len(col['members'])} member(s))")
+    return 0
 
 
 def main(argv: Sequence[str] | None = None) -> int:

@@ -1,4 +1,4 @@
-"""Embed the four normative schemas in both standalone distributions."""
+"""Embed all five normative schemas in both standalone distributions."""
 
 import json
 import sys
@@ -7,7 +7,7 @@ from pathlib import Path
 root = Path(__file__).resolve().parents[1]
 schemas = {
     name: json.loads((root / f"schemas/v1/{name}.schema.json").read_bytes())
-    for name in ("manifest", "layer", "signature", "disclosure")
+    for name in ("manifest", "layer", "signature", "disclosure", "collection")
 }
 # Preserve property names even if they coincide with annotation keywords.
 for doc in schemas.values():
