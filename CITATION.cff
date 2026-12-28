@@ -5,6 +5,7 @@ type: software
 version: "1.0.0-draft"
 date-released: "2026-12-27"
 license: Apache-2.0
+repository-code: "https://github.com/sonicfieldlabs/auditum-record"
 authors:
   - name: "Sonic Field Labs"
 keywords:

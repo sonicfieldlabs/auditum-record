@@ -370,8 +370,8 @@ test("vendor-neutrality, license parity, and OS standards validation", () => {
   }
 });
 
-test("Phase 3 audit regressions: skipped signatures, ETag mismatch, honest absence, release declarations, coalesced Range, and server hardening", async () => {
-  // P3-1: Skipped signature verification MUST NOT allow playback of neg-06
+test("security, HTTP Range, honest absence, release declarations, coalesced reads, and server hardening", async () => {
+  // Skipped signature verification MUST NOT allow playback of neg-06
   const neg06Skipped = await openAuditumSession(readVector("neg-06-invalid-ed25519-signature.auditum"), {
     verifySignatures: false,
   });
@@ -379,7 +379,7 @@ test("Phase 3 audit regressions: skipped signatures, ETag mismatch, honest absen
   assert.equal(neg06Skipped.tracks.every((t) => !t.playableLocal), true);
   await assert.rejects(() => getPlayableMediaBlob(neg06Skipped, "m0"), AuditumError);
 
-  // P3-3: Honest absence duration & attribution across pos-03, pos-04, pos-12, pos-19
+  // Honest absence duration & attribution across pos-03, pos-04, pos-12, pos-19
   const pos03 = await openAuditumSession(readVector("pos-03-whisper-asr-redacted-speech.auditum"));
   assert.equal(pos03.durationMs, 3890);
   assert.ok(pos03.apertures.some((c) => c.tStartMs === 320 && c.tEndMs === 3890));
@@ -398,12 +398,12 @@ test("Phase 3 audit regressions: skipped signatures, ETag mismatch, honest absen
   assert.equal(pos19.absences.length, 0);
   assert.equal(pos19.emptyMediaFallback, "No media attached. No absence reason recorded.");
 
-  // P3-4: Release declarations stay unassessed without claiming host authorization
+  // Release declarations stay unassessed without claiming host authorization
   const pos14 = await openAuditumSession(readVector("pos-14-concurrent-revocation.auditum"));
   assert.ok(pos14.tracks[0]?.releaseDeclarations.some((d) => d.audience === "research" && d.revoked));
   assert.ok(pos14.tracks[0]?.releaseDeclarationSummary.includes("unassessed without host policy"));
 
-  // P3-9: Per-track cue filtering in multi-track archive
+  // Per-track cue filtering in multi-track archive
   const wavA = new Uint8Array(64);
   wavA.set(new TextEncoder().encode("RIFF\x38\x00\x00\x00WAVEfmt "), 0);
   const wavB = new Uint8Array(64);
@@ -465,7 +465,7 @@ test("Phase 3 audit regressions: skipped signatures, ETag mismatch, honest absen
   assert.deepEqual(m0Active.map((c) => c.label), ["Cue M0"]);
   assert.equal(getCuesForTrack(twoTrack, "m1").some((c) => c.label === "Cue M0"), false);
 
-  // P3-2: Strong ETag change mid-session fails closed
+  // Strong ETag change mid-session fails closed
   const pos02 = readVector("pos-02-bioacoustics-audiomoth-birdnet-redacted.auditum");
   let callNum = 0;
   const mutatingEtagServer = http.createServer((req, res) => {
@@ -499,7 +499,7 @@ test("Phase 3 audit regressions: skipped signatures, ETag mismatch, honest absen
     mutatingEtagServer.close();
   }
 
-  // P3-7: HTTP 200 fallback larger than maxCachedBytes succeeds (dedicated fullBody)
+  // HTTP 200 fallback larger than maxCachedBytes succeeds (dedicated fullBody)
   const fullServer = http.createServer((_req, res) => {
     res.writeHead(200, {
       "Content-Type": "application/vnd.auditum+zip",
@@ -519,9 +519,9 @@ test("Phase 3 audit regressions: skipped signatures, ETag mismatch, honest absen
     fullServer.close();
   }
 
-  // P3-8: Coalesced window reads on large multi-entry archives pos-16 and pos-17 (<= 10 requests!)
-  //       + P3-10 server edge cases (bad % encoding, symlink escape, 0-byte Range, huge end Range)
-  const tmpDir = fs.mkdtempSync("/tmp/auditum-p3-serve-");
+  // Coalesced window reads on large multi-entry archives pos-16 and pos-17 (<= 10 requests)
+  // plus server edge cases (bad % encoding, symlink escape, 0-byte Range, huge end Range)
+  const tmpDir = fs.mkdtempSync("/tmp/auditum-player-serve-");
   const outsideFile = path.join("/tmp", `auditum-outside-${Date.now()}.txt`);
   fs.writeFileSync(outsideFile, "secret");
   fs.symlinkSync(outsideFile, path.join(tmpDir, "escape.txt"));
@@ -580,7 +580,7 @@ test("Phase 3 audit regressions: skipped signatures, ETag mismatch, honest absen
     fs.rmSync(outsideFile, { force: true });
   }
 
-  // P3-8: Probe rejects out-of-bounds Content-Range, mismatched 206 Content-Length, malformed 200 Content-Length
+  // Probe rejects out-of-bounds Content-Range, mismatched 206 Content-Length, malformed 200 Content-Length
   const badProbeServer = http.createServer((req, res) => {
     if (req.url === "/overshoot") {
       const body = new Uint8Array(5000);
@@ -621,13 +621,13 @@ test("Phase 3 audit regressions: skipped signatures, ETag mismatch, honest absen
     badProbeServer.close();
   }
 
-  // P3-5: Service worker cache cleanup only touches auditum-player-shell-* prefix
+  // Service worker cache cleanup only touches auditum-player-shell-* prefix
   const swText = fs.readFileSync(path.join(REPO_ROOT, "packages/auditum-player/public/sw.js"), "utf8");
   assert.ok(swText.includes('const CACHE_PREFIX = "auditum-player-shell-";'));
   assert.ok(swText.includes("k.startsWith(CACHE_PREFIX)"));
 });
 
-test("P3-3 §8 neutral fallback: timed dispute with prose suppression, annotation-only pruning, and ASCII governance refusals", async () => {
+test("§8 neutral fallback: timed dispute with prose suppression, annotation-only pruning, and ASCII governance refusals", async () => {
   // Minimal DOM harness to verify renderAbsenceMode output directly
   class FakeEl {
     tagName: string;

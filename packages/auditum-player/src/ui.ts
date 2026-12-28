@@ -895,7 +895,7 @@ export function mountAuditumPlayer(): void {
         "p",
         "mono-muted",
         timedAbsenceCues.length > 0
-          ? `${timedAbsenceCues.length} timed observation(s) recorded over ${formatMs(scoreDur)} without audio.`
+          ? `${timedAbsenceCues.length} timed cue(s) recorded over ${formatMs(scoreDur)} without audio.`
           : `Recorded duration: ${formatMs(scoreDur)} (no embedded audio).`,
       );
 
@@ -950,7 +950,7 @@ export function mountAuditumPlayer(): void {
       score.appendChild(clockBox);
 
       if (timedAbsenceCues.length > 0) {
-        score.appendChild(el("h3", "sub-title", `Timed Observations Without Audio (${timedAbsenceCues.length})`));
+        score.appendChild(el("h3", "sub-title", `Timed Cues Without Audio (${timedAbsenceCues.length})`));
         const ul = el("ul", "cue-list");
         for (const cue of timedAbsenceCues) {
           const li = el("li", `cue-item basis-${cue.basis}`);

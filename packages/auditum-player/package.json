@@ -3,6 +3,11 @@
   "version": "0.1.0",
   "description": "Zero-install browser and PWA four-mode player and inspector for Auditum Record (.auditum) archives.",
   "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/sonicfieldlabs/auditum-record.git",
+    "directory": "packages/auditum-player"
+  },
   "type": "module",
   "sideEffects": false,
   "engines": {

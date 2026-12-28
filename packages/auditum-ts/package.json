@@ -3,6 +3,11 @@
   "version": "0.1.0",
   "description": "Zero-dependency, zero-WASM browser-safe and Node-safe TypeScript reference codec for Auditum Record (auditum/1).",
   "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/sonicfieldlabs/auditum-record.git",
+    "directory": "packages/auditum-ts"
+  },
   "type": "module",
   "sideEffects": false,
   "engines": {
