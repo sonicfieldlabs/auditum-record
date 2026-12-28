@@ -505,3 +505,79 @@ def test_draft2_conformance_regressions(tmp_path: Path) -> None:
     with pytest.raises(a.AuditumError) as exc_mat:
         a.materialize_sidecar(sc_with_rcpt, wav_path, tmp_path / "should-fail.auditum")
     assert exc_mat.value.code == a.AUDITUM_E_DISCLOSURE_INVALID
+
+    # Oversized Python int normalizes to AuditumError
+    with pytest.raises(a.AuditumError) as exc_big:
+        a.encode_embedding_f32([10**400, 0])
+    assert exc_big.value.code == a.AUDITUM_E_INVALID_LAYER
+
+    # Legacy 4-byte scalar .f32 with neither dtype nor embedding_space stays accepted
+    sc4_dir, _, sc4_gid = a.init_bundle(tmp_path / "scalar4.auditum.d", subject="Scalar4", projection="absent")
+    scalar4 = struct.pack("<f", 0.75)
+    sc4_sha = hashlib.sha256(scalar4).hexdigest()
+    a.append_layer(
+        sc4_dir,
+        {
+            "kind": "observation",
+            "listener": {"type": "sensor", "id": "s1"},
+            "time_basis": "unanchored",
+            "feature_refs": [{"sha256": sc4_sha, "mime": "application/octet-stream", "kind": "scalar"}],
+            "tiers": [],
+        },
+        parent_ids=[sc4_gid],
+        features=[(scalar4, "f32", "application/octet-stream")],
+    )
+    assert a.verify(sc4_dir).ok
+
+    # Contradictory numeric dtype MIME (int16 + text/plain, float16 + application/json, uint8 + application/json) rejected
+    for bad_dtype, bad_mime, bad_raw in [
+        ("float16", "application/json", b"\x00" * 8),
+        ("int16", "text/plain", b"\x00" * 8),
+        ("uint8", "application/json", b"\x00" * 4),
+    ]:
+        bm_dir, _, bm_gid = a.init_bundle(tmp_path / f"bm-{bad_dtype}.auditum.d", subject="BadMime", projection="absent")
+        with pytest.raises(a.AuditumError) as exc_bm:
+            a.append_layer(
+                bm_dir,
+                {
+                    "kind": "observation",
+                    "listener": {"type": "model", "id": "m"},
+                    "time_basis": "unanchored",
+                    "feature_refs": [
+                        {
+                            "sha256": hashlib.sha256(bad_raw).hexdigest(),
+                            "mime": bad_mime,
+                            "kind": "embedding",
+                            "dtype": bad_dtype,
+                            "embedding_space": _CLAP_SPACE,
+                        }
+                    ],
+                    "tiers": [],
+                },
+                parent_ids=[bm_gid],
+                features=[(bad_raw, "bin", bad_mime)],
+            )
+        assert exc_bm.value.code == a.AUDITUM_E_INVALID_LAYER
+
+    # compare_embeddings rejects vectors whose length mismatches declared dimensions
+    short_a = a.ExtractedEmbedding(
+        layer_id=extracted[0].layer_id,
+        feature_ref=extracted[0].feature_ref,
+        space=extracted[0].space,
+        space_id=extracted[0].space_id,
+        vector=(1.0, 0.0),
+        path=extracted[0].path,
+    )
+    assert a.compare_embeddings(short_a, short_a) is None
+
+    # Conflicting absence_reason for duplicate member rejected
+    dup_reason_col = {
+        **col,
+        "members": [
+            {"genesis_id": g_forgotten, "status": "forgotten", "absence_reason": "Reason A"},
+            {"genesis_id": g_forgotten, "status": "forgotten", "absence_reason": "Reason B"},
+        ],
+        "score_tracks": [],
+    }
+    with pytest.raises(a.AuditumError):
+        a.validate_collection(dup_reason_col)

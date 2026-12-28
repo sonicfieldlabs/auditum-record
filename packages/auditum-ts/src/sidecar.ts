@@ -100,6 +100,10 @@ export async function verifySidecarMedia(
     verifySignatures: options.verifySignatures ?? true,
   });
   if (!vr.valid || !vr.manifest) {
+    if (vr.errors.length > 0) {
+      const first = vr.errors[0]!;
+      throw new AuditumError(first.code, first.message, { path: first.path });
+    }
     throw new AuditumError(E.INVALID_MANIFEST, "Sidecar archive failed verification");
   }
   const target = vr.manifest.media.find((m) => m.id === mediaId);
@@ -142,7 +146,23 @@ export async function materializeSidecar(
     entryOrder: parsed.entryOrder,
   });
   if (!vr.valid || !vr.manifest || !vr.layers) {
+    if (vr.errors.length > 0) {
+      const first = vr.errors[0]!;
+      throw new AuditumError(first.code, first.message, { path: first.path });
+    }
     throw new AuditumError(E.INVALID_MANIFEST, "Sidecar archive failed verification");
+  }
+  if (vr.manifest.head_ids.length === 1) {
+    const soleHead = vr.layers.get(vr.manifest.head_ids[0]!);
+    if (
+      soleHead?.kind === "governance" &&
+      (soleHead as GovernanceLayer).subtype === "snapshot_attestation"
+    ) {
+      throw new AuditumError(
+        E.DIGEST_MISMATCH,
+        "Cannot materialize sidecar whose sole head is a snapshot_attestation",
+      );
+    }
   }
   const receipts = new Map<Sha256Ref, GovernanceLayer>();
   for (const [lid, layer] of vr.layers.entries()) {

@@ -120,17 +120,25 @@ export function validateCollection(doc: unknown): AuditumCollection {
   const col = doc as AuditumCollection;
   const policy = col.missing_member_policy ?? "surface_absence";
   const memberIds = new Set<Sha256Ref>();
-  const memberStatuses = new Map<Sha256Ref, CollectionMemberStatus>();
+  const memberMeta = new Map<Sha256Ref, { status: CollectionMemberStatus; reason?: string }>();
   for (const m of col.members) {
     const st: CollectionMemberStatus = m.status ?? "present";
-    const prior = memberStatuses.get(m.genesis_id);
-    if (prior !== undefined && prior !== st) {
-      throw new AuditumError(
-        E.INVALID_MANIFEST,
-        `Member ${m.genesis_id} declares conflicting statuses`,
-      );
+    const prior = memberMeta.get(m.genesis_id);
+    if (prior !== undefined) {
+      if (prior.status !== st) {
+        throw new AuditumError(
+          E.INVALID_MANIFEST,
+          `Member ${m.genesis_id} declares conflicting statuses`,
+        );
+      }
+      if (prior.reason !== m.absence_reason) {
+        throw new AuditumError(
+          E.INVALID_MANIFEST,
+          `Member ${m.genesis_id} declares conflicting absence reasons`,
+        );
+      }
     }
-    memberStatuses.set(m.genesis_id, st);
+    memberMeta.set(m.genesis_id, { status: st, reason: m.absence_reason });
     memberIds.add(m.genesis_id);
     if (policy === "fail_closed" && st !== "present") {
       throw new AuditumError(

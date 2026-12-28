@@ -1016,4 +1016,44 @@ test("draft2 player regressions: claim permissions, abstention, modelPasses, MIM
   assert.equal(evalRes.absent_sound_cues.length, 1);
   assert.equal(evalRes.absent_sound_cues[0]?.member_status, "unavailable");
   assert.equal(evalRes.absent_sound_cues[0]?.absence_reason, "Offline archive");
+
+  // Finding 3: 8-dim int16 (16-byte) feature reports int16 slots and values, NOT float32
+  const i16Bytes = new Uint8Array(16);
+  const i16View = new DataView(i16Bytes.buffer);
+  for (let i = 0; i < 8; i++) i16View.setInt16(i * 2, (i + 1) * 100, true);
+  const i16Sha = await sha256Hex(i16Bytes);
+  const i16Path = `features/sha256/${i16Sha}.bin`;
+  const i16Arc = await packAuditum({
+    projection: "absent",
+    layers: [
+      enc,
+      {
+        schema: "auditum.layer/1",
+        kind: "observation",
+        parent_ids: [gid],
+        created_at: "2026-12-28T15:00:05Z",
+        listener: { type: "model", id: "model:quantized" },
+        time_basis: "unanchored",
+        feature_refs: [
+          {
+            sha256: i16Sha,
+            mime: "application/octet-stream",
+            kind: "embedding",
+            path: i16Path,
+            dtype: "int16",
+            embedding_space: { ...space, dimensions: 8 },
+          },
+        ],
+        tiers: [],
+      },
+    ],
+    media: [],
+    artifacts: [{ path: i16Path, bytes: i16Bytes, mediaType: "application/octet-stream", role: "feature" }],
+  });
+  const i16Sess = await openAuditumSession(i16Arc);
+  assert.equal(i16Sess.valid, true, JSON.stringify(i16Sess.errors));
+  assert.equal(i16Sess.features.length, 1);
+  assert.ok(i16Sess.features[0]!.summary.includes("8 int16 slots"));
+  assert.equal(i16Sess.features[0]!.summary.includes("float32"), false);
+  assert.deepEqual(i16Sess.features[0]!.numericPreview, [100, 200, 300, 400, 500, 600, 700, 800]);
 });

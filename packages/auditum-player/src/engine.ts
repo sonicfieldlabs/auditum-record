@@ -36,6 +36,7 @@ import {
   type EmbeddingSpace,
   type EncounterEnvironment,
   type EncounterLayer,
+  type FeatureDtype,
   type ForgettingLayer,
   type GovernanceLayer,
   type InputRendition,
@@ -465,12 +466,13 @@ function summarizeFeatureArtifact(
   sha256: string,
   mime: string,
   kind: string | null,
+  dtype: FeatureDtype | null = null,
 ): FeatureArtifactModel {
   let parsedJson: unknown = null;
   let numericPreview: number[] = [];
   let summary = `${bytes.byteLength} bytes (${mime})`;
 
-  if (mime.includes("json") || path.endsWith(".json")) {
+  if (dtype === "json" || (dtype === null && (mime.includes("json") || path.endsWith(".json")))) {
     try {
       parsedJson = JSON.parse(UTF8_DECODER.decode(bytes));
       numericPreview = extractNumericPreview(parsedJson);
@@ -483,23 +485,41 @@ function summarizeFeatureArtifact(
     } catch {
       summary = `Unparsed JSON artifact (${bytes.byteLength} bytes)`;
     }
+  } else if (dtype === "int16" && mime === "application/octet-stream" && bytes.byteLength >= 2 && bytes.byteLength % 2 === 0) {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const total = Math.floor(bytes.byteLength / 2);
+    const count = Math.min(64, total);
+    for (let i = 0; i < count; i++) {
+      numericPreview.push(view.getInt16(i * 2, true));
+    }
+    summary = `Binary feature vector (${bytes.byteLength} bytes, ${total} int16 slots)`;
+  } else if (dtype === "uint8" && mime === "application/octet-stream" && bytes.byteLength >= 1) {
+    const count = Math.min(64, bytes.byteLength);
+    for (let i = 0; i < count; i++) {
+      numericPreview.push(bytes[i]!);
+    }
+    summary = `Binary feature vector (${bytes.byteLength} bytes, ${bytes.byteLength} uint8 slots)`;
+  } else if (dtype === "float16" && mime === "application/octet-stream" && bytes.byteLength >= 2 && bytes.byteLength % 2 === 0) {
+    summary = `Binary feature vector (${bytes.byteLength} bytes, ${Math.floor(bytes.byteLength / 2)} float16 slots)`;
   } else if (
-    bytes.byteLength >= 16 &&
+    (dtype === "float32" || (dtype === null && (path.endsWith(".f32") || bytes.byteLength >= 16))) &&
+    bytes.byteLength >= 4 &&
     bytes.byteLength % 4 === 0 &&
     mime === "application/octet-stream"
   ) {
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     const preview: number[] = [];
-    const count = Math.min(64, Math.floor(bytes.byteLength / 4));
+    const total = Math.floor(bytes.byteLength / 4);
+    const count = Math.min(64, total);
     for (let i = 0; i < count; i++) {
       const v = view.getFloat32(i * 4, true);
       if (Number.isFinite(v) && Math.abs(v) < 1e9) {
         preview.push(Number(v.toFixed(4)));
       }
     }
-    if (preview.length >= 4) {
+    if (dtype === "float32" || path.endsWith(".f32") || preview.length >= 4) {
       numericPreview = preview;
-      summary = `Binary feature vector (${bytes.byteLength} bytes, ${Math.floor(bytes.byteLength / 4)} float32 slots)`;
+      summary = `Binary feature vector (${bytes.byteLength} bytes, ${total} float32 slots)`;
     }
   }
 
@@ -795,6 +815,7 @@ export async function openAuditumSession(
   const basisCounts: Record<string, number> = {};
   const releasesByMedia = new Map<string, MediaReleaseDeclaration[]>();
   const featureMetaByPath = new Map<string, string>();
+  const featureDtypeByPath = new Map<string, FeatureDtype>();
   const featureSpaceByPath = new Map<string, EmbeddingSpace>();
   const featurePathsBySha = new Map<string, string[]>();
   for (const [p, meta] of Object.entries(manifest.entries)) {
@@ -924,6 +945,9 @@ export async function openAuditumSession(
         if (matched.length === 1) {
           const mp = matched[0]!;
           featureMetaByPath.set(mp, f.kind);
+          if (f.dtype) {
+            featureDtypeByPath.set(mp, f.dtype);
+          }
           if (f.embedding_space) {
             featureSpaceByPath.set(mp, f.embedding_space);
           }
@@ -1289,8 +1313,9 @@ export async function openAuditumSession(
       continue;
     }
     const kind = featureMetaByPath.get(path) ?? null;
+    const dtype = featureDtypeByPath.get(path) ?? null;
     const embeddingSpace = featureSpaceByPath.get(path) ?? null;
-    const baseFeat = summarizeFeatureArtifact(path, raw, meta.sha256, meta.media_type, kind);
+    const baseFeat = summarizeFeatureArtifact(path, raw, meta.sha256, meta.media_type, kind, dtype);
     features.push({
       ...baseFeat,
       embeddingSpace,

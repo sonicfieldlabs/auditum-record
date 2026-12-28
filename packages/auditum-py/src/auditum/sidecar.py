@@ -126,6 +126,9 @@ def verify_sidecar_media(
     """Verify both the .auditum archive and its sibling audio file digest/size."""
     report = verify(auditum_path, verify_signatures=verify_signatures)
     if not report.ok or not report.manifest:
+        if report.errors:
+            first = report.errors[0]
+            raise AuditumError(first.code, first.message, path=first.path)
         raise AuditumError(E.AUDITUM_E_INVALID_MANIFEST, "Sidecar archive failed verification")
     target = next((m for m in report.manifest["media"] if m["id"] == media_id), None)
     if target is None:
@@ -178,6 +181,14 @@ def materialize_sidecar(
 
     container = load_container(auditum_path)
     layers = _extract_layers(container)
+    head_ids = container.manifest.get("head_ids", [])
+    if len(head_ids) == 1:
+        sole_head = layers.get(head_ids[0], {})
+        if sole_head.get("kind") == "governance" and sole_head.get("subtype") == "snapshot_attestation":
+            raise AuditumError(
+                E.AUDITUM_E_DIGEST_MISMATCH,
+                "Cannot materialize sidecar whose sole head is a snapshot_attestation",
+            )
     receipts: dict[str, dict[str, Any]] = {}
     for lid, layer in layers.items():
         if layer.get("kind") == "forgetting" and verified["sha256"] in layer.get("pruned_media_sha256", []):

@@ -350,7 +350,9 @@ export async function checkGraph(
         );
         check(!paths.length || matches.length === 1, bad, "Feature reference mismatch");
         const targetPath = matches.length === 1 ? matches[0]! : f.path;
-        if (targetPath?.endsWith(".f32")) {
+        const isF32Path = Boolean(targetPath?.endsWith(".f32"));
+        const isJsonPath = Boolean(targetPath?.endsWith(".json"));
+        if (isF32Path && (f.dtype !== undefined || f.embedding_space !== undefined)) {
           check(
             f.dtype === undefined || f.dtype === "float32",
             bad,
@@ -362,28 +364,36 @@ export async function checkGraph(
             "Feature .f32 requires application/octet-stream MIME",
           );
         }
-        if (f.dtype === "float32") {
+        if (
+          f.dtype === "float32" ||
+          f.dtype === "float16" ||
+          f.dtype === "int16" ||
+          f.dtype === "uint8"
+        ) {
           check(
             f.mime === "application/octet-stream",
             bad,
-            "Feature dtype float32 requires application/octet-stream MIME",
+            `Feature dtype ${f.dtype} requires application/octet-stream MIME`,
           );
-          check(!targetPath?.endsWith(".json"), bad, "Feature dtype float32 contradicts .json path");
-        } else if (f.dtype === "float16" || f.dtype === "int16" || f.dtype === "uint8") {
-          check(
-            !targetPath?.endsWith(".f32") && !targetPath?.endsWith(".json"),
-            bad,
-            `Feature dtype ${f.dtype} contradicts path extension`,
-          );
+          check(!isJsonPath, bad, `Feature dtype ${f.dtype} contradicts .json path`);
+          if (f.dtype !== "float32") {
+            check(!isF32Path, bad, `Feature dtype ${f.dtype} contradicts .f32 path`);
+          }
         } else if (f.dtype === "json") {
-          check(!targetPath?.endsWith(".f32"), bad, "Feature dtype json contradicts .f32 path");
+          check(
+            f.mime === "application/json" || f.mime.endsWith("+json"),
+            bad,
+            "Feature dtype json requires JSON MIME",
+          );
+          check(!isF32Path, bad, "Feature dtype json contradicts .f32 path");
         }
         if (matches.length === 1) {
           const mp = matches[0]!;
           const nbytes = m.entries[mp]!.bytes;
+          const effectiveDtype =
+            f.dtype ?? (f.embedding_space && mp.endsWith(".f32") ? "float32" : undefined);
           if (f.embedding_space) {
             const dims = f.embedding_space.dimensions;
-            const effectiveDtype = f.dtype ?? (mp.endsWith(".f32") ? "float32" : undefined);
             if (effectiveDtype === "float32") {
               check(nbytes === dims * 4, bad, "Embedding float32 byte length mismatch");
             } else if (effectiveDtype === "float16" || effectiveDtype === "int16") {
@@ -391,8 +401,12 @@ export async function checkGraph(
             } else if (effectiveDtype === "uint8") {
               check(nbytes === dims, bad, "Embedding uint8 byte length mismatch");
             }
-          } else if (f.dtype === "float32" || mp.endsWith(".f32")) {
-            check(nbytes >= 8 && nbytes % 4 === 0, bad, "Feature float32 byte length invalid");
+          } else if (f.dtype === "float32") {
+            check(nbytes >= 4 && nbytes % 4 === 0, bad, "Feature float32 byte length invalid");
+          } else if (f.dtype === "float16" || f.dtype === "int16") {
+            check(nbytes >= 2 && nbytes % 2 === 0, bad, `Feature ${f.dtype} byte length invalid`);
+          } else if (f.dtype === "uint8") {
+            check(nbytes >= 1, bad, "Feature uint8 byte length invalid");
           }
         }
         for (const path of matches) used.add(path);

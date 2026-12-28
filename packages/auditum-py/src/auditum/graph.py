@@ -253,7 +253,9 @@ def check_graph(m, layers, disclosures, signatures, *, registry=None, approved_p
             space = f.get("embedding_space")
             declared_path = f.get("path")
             target_path = matches[0] if matches else declared_path
-            if target_path and target_path.endswith(".f32"):
+            is_f32_path = bool(target_path and target_path.endswith(".f32"))
+            is_json_path = bool(target_path and target_path.endswith(".json"))
+            if is_f32_path and (dtype is not None or isinstance(space, dict)):
                 require(
                     dtype is None or dtype == "float32",
                     BAD,
@@ -264,43 +266,40 @@ def check_graph(m, layers, disclosures, signatures, *, registry=None, approved_p
                     BAD,
                     "Feature .f32 requires application/octet-stream MIME",
                 )
-            if dtype == "float32":
+            if dtype in ("float32", "float16", "int16", "uint8"):
                 require(
                     f["mime"] == "application/octet-stream",
                     BAD,
-                    "Feature dtype float32 requires application/octet-stream MIME",
+                    f"Feature dtype {dtype} requires application/octet-stream MIME",
                 )
-                require(
-                    not (target_path and target_path.endswith(".json")),
-                    BAD,
-                    "Feature dtype float32 contradicts .json path",
-                )
-            elif dtype in ("float16", "int16", "uint8"):
-                require(
-                    not (target_path and (target_path.endswith(".f32") or target_path.endswith(".json"))),
-                    BAD,
-                    f"Feature dtype {dtype} contradicts path extension",
-                )
+                require(not is_json_path, BAD, f"Feature dtype {dtype} contradicts .json path")
+                if dtype != "float32":
+                    require(not is_f32_path, BAD, f"Feature dtype {dtype} contradicts .f32 path")
             elif dtype == "json":
                 require(
-                    not (target_path and target_path.endswith(".f32")),
+                    f["mime"] == "application/json" or f["mime"].endswith("+json"),
                     BAD,
-                    "Feature dtype json contradicts .f32 path",
+                    "Feature dtype json requires JSON MIME",
                 )
+                require(not is_f32_path, BAD, "Feature dtype json contradicts .f32 path")
             if matches:
                 mp = matches[0]
                 nbytes = entries[mp]["bytes"]
+                effective_dtype = dtype or ("float32" if (isinstance(space, dict) and mp.endswith(".f32")) else None)
                 if isinstance(space, dict):
                     dims = space["dimensions"]
-                    effective_dtype = dtype or ("float32" if mp.endswith(".f32") else None)
                     if effective_dtype == "float32":
                         require(nbytes == dims * 4, BAD, "Embedding float32 byte length mismatch")
                     elif effective_dtype in ("float16", "int16"):
                         require(nbytes == dims * 2, BAD, f"Embedding {effective_dtype} byte length mismatch")
                     elif effective_dtype == "uint8":
                         require(nbytes == dims, BAD, "Embedding uint8 byte length mismatch")
-                elif dtype == "float32" or mp.endswith(".f32"):
-                    require(nbytes >= 8 and nbytes % 4 == 0, BAD, "Feature float32 byte length invalid")
+                elif dtype == "float32":
+                    require(nbytes >= 4 and nbytes % 4 == 0, BAD, "Feature float32 byte length invalid")
+                elif dtype in ("float16", "int16"):
+                    require(nbytes >= 2 and nbytes % 2 == 0, BAD, f"Feature {dtype} byte length invalid")
+                elif dtype == "uint8":
+                    require(nbytes >= 1, BAD, "Feature uint8 byte length invalid")
             used.update(matches)
         for b in l.get("media_bindings", []):
             mid = b["media_id"]

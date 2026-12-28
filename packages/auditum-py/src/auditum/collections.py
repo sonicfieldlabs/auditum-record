@@ -21,17 +21,24 @@ def validate_collection(doc: Mapping[str, Any]) -> dict[str, Any]:
 
     policy = obj.get("missing_member_policy", "surface_absence")
     member_ids: set[str] = set()
-    member_statuses: dict[str, str] = {}
+    member_meta: dict[str, tuple[str, str | None]] = {}
     for member in obj["members"]:
         gid = member["genesis_id"]
         status = member.get("status", "present")
-        if gid in member_statuses:
+        reason = member.get("absence_reason")
+        if gid in member_meta:
+            prev_status, prev_reason = member_meta[gid]
             require(
-                member_statuses[gid] == status,
+                prev_status == status,
                 E.AUDITUM_E_INVALID_MANIFEST,
                 f"Member {gid} declares conflicting statuses",
             )
-        member_statuses[gid] = status
+            require(
+                prev_reason == reason,
+                E.AUDITUM_E_INVALID_MANIFEST,
+                f"Member {gid} declares conflicting absence reasons",
+            )
+        member_meta[gid] = (status, reason)
         member_ids.add(gid)
         if policy == "fail_closed":
             require(

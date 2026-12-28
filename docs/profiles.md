@@ -14,7 +14,8 @@ To keep basic adoption effortless while allowing strict governance and rich doma
 | :--- | :--- | :--- | :--- |
 | **Tier 0** | `auditum.core/1` (implicit) | Draft normative | Dual-form ZIP/ZIP64 container, manifest, recommended summary, JCS layers, five media states and preservation of unknown extensions. |
 | **Tier 1** | `auditum.governance/1` | Draft normative | Merkle-isolated `disclosures/`, digest-only policy references (`content_included: false`), decoupled `media_releases[]`, pruned-ancestor `forgetting` tombstones, detached Ed25519 `signatures/<hex>.<fp>.sig.json`. |
-| **Tier 2** | `auditum.acoulogy/1`, `auditum.collection/1` | Planned / draft | Multi-scale aperture & bandwidth descriptors, ADM spatial trajectories, choreographed multi-mode playback cues, binary `features/` blobs, composable multi-encounter collections and session weaves. |
+| **Tier 2** | `auditum.collection/1` | Draft normative (`1.0.0-draft2`) | Composable multi-encounter collections (`corpus`, `constellation`, `session_weave`, `listening_score` with coded silence and honest absences) and standardized dense binary `features/sha256/*.f32` embedding conventions. |
+| **Tier 2 (ext)** | `auditum.acoulogy/1` *(planned)* | Planned / draft | Multi-scale aperture & bandwidth descriptors and ADM spatial trajectories. |
 | **Tier 3** | `auditum.sync/1` *(planned)* | Planned | Thin lazy-resolution manifests, HTTP Range remote playback, CAS object synchronization, catalog indexing. |
 
 A bare Tier 0 file sets `profiles` and `required_profiles` to empty arrays. Readers can inspect its canonical layers independently of a domain profile. Playback depends on the available payload and decoder.

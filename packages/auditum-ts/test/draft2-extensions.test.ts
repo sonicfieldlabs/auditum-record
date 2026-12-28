@@ -463,4 +463,88 @@ test("draft2 conformance regressions: absent cues, dtype consistency, immutable 
     () => materializeSidecar(thinWithReceipt, wav),
     (err: unknown) => err instanceof AuditumError && err.code === AUDITUM_ERRORS.INVALID_DISCLOSURE,
   );
+
+  // Legacy 4-byte scalar .f32 with neither dtype nor embedding_space stays accepted
+  const scalar4 = new Uint8Array(4);
+  new DataView(scalar4.buffer).setFloat32(0, 0.75, true);
+  const scalar4Sha = await sha256Hex(scalar4);
+  const scalar4Arc = await packAuditum({
+    projection: "absent",
+    layers: [
+      enc,
+      {
+        schema: "auditum.layer/1",
+        kind: "observation",
+        parent_ids: [gid],
+        created_at: "2026-12-28T14:00:03Z",
+        listener: { type: "sensor", id: "s1" },
+        time_basis: "unanchored",
+        feature_refs: [{ sha256: scalar4Sha, mime: "application/octet-stream", kind: "scalar" }],
+        tiers: [],
+      },
+    ],
+    media: [],
+    artifacts: [{ path: `features/sha256/${scalar4Sha}.f32`, bytes: scalar4, mediaType: "application/octet-stream", role: "feature" }],
+  });
+  assert.equal((await verifyAuditumBytes(scalar4Arc)).valid, true);
+
+  // Contradictory numeric dtype + non-octet-stream MIME rejected
+  for (const [badDtype, badMime, badLen] of [
+    ["float16", "application/json", 8],
+    ["int16", "text/plain", 8],
+    ["uint8", "application/json", 4],
+  ] as const) {
+    const raw = new Uint8Array(badLen);
+    const rsha = await sha256Hex(raw);
+    await assert.rejects(
+      () =>
+        packAuditum({
+          projection: "absent",
+          layers: [
+            enc,
+            {
+              schema: "auditum.layer/1",
+              kind: "observation",
+              parent_ids: [gid],
+              created_at: "2026-12-28T14:00:04Z",
+              listener: { type: "model", id: "m" },
+              time_basis: "unanchored",
+              feature_refs: [
+                {
+                  sha256: rsha,
+                  mime: badMime,
+                  kind: "embedding",
+                  dtype: badDtype,
+                  embedding_space: CLAP_SPACE,
+                },
+              ],
+              tiers: [],
+            },
+          ],
+          media: [],
+          artifacts: [{ path: `features/sha256/${rsha}.bin`, bytes: raw, mediaType: badMime, role: "feature" }],
+        }),
+      (err: unknown) => err instanceof AuditumError && err.code === AUDITUM_ERRORS.INVALID_LAYER,
+    );
+  }
+
+  // compareEmbeddings rejects matching stale spaceIds AND vectors mismatching declared dimensions
+  const staleA: ExtractedEmbedding = { ...ext[0]!, spaceId: "0".repeat(64) };
+  assert.equal(compareEmbeddings(staleA, staleA), null);
+  const shortA: ExtractedEmbedding = { ...ext[0]!, vector: [1, 0] };
+  assert.equal(compareEmbeddings(shortA, shortA), null);
+
+  // Conflicting absence_reason on duplicate member rejected
+  assert.throws(
+    () =>
+      validateCollection({
+        ...absentCol,
+        members: [
+          { genesis_id: gF, status: "forgotten", absence_reason: "Reason A" },
+          { genesis_id: gF, status: "forgotten", absence_reason: "Reason B" },
+        ],
+        score_tracks: [],
+      }),
+    AuditumError,
+  );
 });

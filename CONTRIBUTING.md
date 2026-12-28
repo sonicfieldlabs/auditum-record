@@ -56,4 +56,4 @@ MAGIC="$PWD/standards/libmagic/auditum.magic" file --mime-type conformance/vecto
 xmllint --noout standards/freedesktop/application-vnd-auditum+zip.xml
 ```
 
-After an intentional schema revision run `python3 conformance/embed_schemas.py` to update the offline runtime copies. The evaluators implement the keyword subset used in the four normative schemas. Review keyword changes before regenerating. Use `python3 conformance/vectors/generate_vectors.py` to reproduce the synthetic binaries and index. The generator validates the outputs before writing the index. Earlier snapshots remain in Git history.
+After an intentional schema revision run `python3 conformance/embed_schemas.py` to update the offline runtime copies. The evaluators implement the keyword subset used in the five normative schemas. Review keyword changes before regenerating. Use `python3 conformance/vectors/generate_vectors.py` to reproduce the synthetic binaries and index. The generator validates the outputs before writing the index. Earlier snapshots remain in Git history.

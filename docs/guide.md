@@ -2,7 +2,7 @@
 
 An **Auditum Record** (`.auditum`) holds one listening encounter. It can preserve a listener's observation, a model's confidence, the apparatus used, competing interpretations and the reasons certain material could not be shared. Audio is optional. A refusal to record can be complete evidence on its own.
 
-> **Draft status.** The [README](../README.md) lists source, existing fixture coverage and work still awaiting qualification. Tier 0 and Tier 1 are draft contracts. The sketches of higher tiers, example profiles and playback modes describe intended behavior.
+> **Draft status.** The [README](../README.md) lists source, existing fixture coverage and work still awaiting qualification. Tier 0, Tier 1, and Tier 2 `auditum.collection/1` are draft normative contracts (`1.0.0-draft2`). Sketches of `auditum.acoulogy/1`, Tier 3 synchronization, and external application profiles describe planned or proposed behavior.
 
 > **Resumen en español.** Un **Auditum Record** conserva un acto de escucha. Puede registrar lo observado, los instrumentos usados, las discrepancias entre oyentes y los límites de la captura o la circulación. El audio es opcional. Una negativa a grabar también puede constituir un registro completo.
 

@@ -59,10 +59,12 @@ def encode_embedding_f32(vector: Sequence[float]) -> bytes:
         raise AuditumError(E.AUDITUM_E_INVALID_LAYER, "Embedding vector must have >= 2 dimensions")
     floats: list[float] = []
     for item in vector:
-        if isinstance(item, bool) or not isinstance(item, (int, float)) or not math.isfinite(item):
+        if isinstance(item, bool) or not isinstance(item, (int, float)):
             raise AuditumError(E.AUDITUM_E_INVALID_LAYER, "Embedding vector must contain finite numbers")
-        f = float(item)
         try:
+            f = float(item)
+            if not math.isfinite(f):
+                raise AuditumError(E.AUDITUM_E_INVALID_LAYER, "Embedding vector must contain finite numbers")
             packed = struct.pack("<f", f)
         except OverflowError as exc:
             raise AuditumError(E.AUDITUM_E_INVALID_LAYER, "Embedding value overflows float32") from exc
@@ -203,5 +205,8 @@ def compare_embeddings(a: ExtractedEmbedding, b: ExtractedEmbedding) -> float | 
     except AuditumError:
         return None
     if a.space_id != id_a or b.space_id != id_b or id_a != id_b or a.space.get("metric") != "cosine":
+        return None
+    dims = a.space["dimensions"]
+    if len(a.vector) != dims or len(b.vector) != dims:
         return None
     return cosine_similarity(a.vector, b.vector)
