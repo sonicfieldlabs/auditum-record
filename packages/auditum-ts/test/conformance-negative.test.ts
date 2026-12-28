@@ -542,8 +542,15 @@ test("ZIP security hardening: rejects symlinks, encryption, Method 93 (ZSTD), zi
   assert.ok(zstdRes.errors.some((e) => e.code === AUDITUM_ERRORS.UNSUPPORTED_COMPRESSION));
 
   // 4. Zip-bomb expansion ratio > 100:1 (64 KiB of zeroes compresses to ~75 bytes -> ~870:1)
-  const bombEntries = new Map(entries);
-  bombEntries.set("features/sha256/" + "0".repeat(64) + ".bin", new Uint8Array(65536));
+  // Explicit DEFLATE must fail rather than use the optional STORED fallback.
+  const bombEntries = [
+    ...[...entries].map(([path, data]) => ({ path, data })),
+    {
+      path: "features/sha256/" + "0".repeat(64) + ".bin",
+      data: new Uint8Array(65536),
+      compression: "deflate" as const,
+    },
+  ];
   await assert.rejects(() => writeZipArchive(bombEntries), { code: AUDITUM_ERRORS.LIMIT_EXCEEDED });
   const bombZip = await writeZipArchive(bombEntries, { limits: { maxDeflateRatio: 2000 } });
   const bombRes = await verifyAuditumBytes(bombZip);

@@ -118,6 +118,14 @@ test("no private markers in public entries and exact pos-02 reprojection", async
         },
       });
       assert.deepEqual(p.entries, publicRecord.entries);
+      for (const [path, data] of structuredClone(p.entries)) {
+        assert.deepEqual(new Uint8Array(data.buffer), publicRecord.entries.get(path), path);
+        assert.equal(data.byteOffset, 0);
+      }
+      for (const value of full.entries.values()) {
+        assert.notEqual(value.buffer, src.buffer);
+        assert.equal(value.byteLength, value.buffer.byteLength);
+      }
     } else {
       assert.equal(publicRecord.manifest.media[0]?.absence_kind, "not_retained");
       const receipt = publicRecord.layers.get(publicRecord.manifest.head_ids[0]!)!;
@@ -139,6 +147,9 @@ test("host limits across byte, map, pack and locator", async () => {
   const bytes = pos(15),
     r = await a.unpackAuditum(bytes);
   for (const limits of [
+    { maxJsonEntryBytes: 1 },
+    { maxJsonDepth: 1 },
+    { maxPathBytes: 1 },
     { maxDirectoryBytes: 1 },
     { maxMetadataBytes: 1 },
     { maxMediaBytes: 0 },
@@ -149,6 +160,9 @@ test("host limits across byte, map, pack and locator", async () => {
   ]) {
     const result = await a.verifyAuditumBytes(bytes, { limits });
     assert.equal(result.valid, false);
+    const parsed = await a.verifyAuditumEntries(r.entries, { limits, zipRecords: r.records });
+    assert.equal(parsed.valid, false);
+    assert.equal(parsed.errors[0]?.code, result.errors[0]?.code);
     assert.equal((await a.verifyAuditumEntries(r.entries, { limits })).valid, false);
     await assert.rejects(
       () => a.packAuditum(r.entries, { verifyOptions: { limits } }),
@@ -293,7 +307,24 @@ test("duplicate media digests, thin conversion and feature removal", async () =>
   const thin = await a.projectAuditum(src, {
     targetProjection: "thin",
     authority: "policy",
-    context: { ...ctx, approved_external: [d.sha256] },
+    context: {
+      ...ctx,
+      approved_external: await Promise.all(
+        [d.id, "m1"].map(
+          async (id) =>
+            (
+              await a.sha256Jcs({
+                id,
+                sha256: d.sha256,
+                bytes: d.bytes,
+                mime: d.mime,
+                status: "external",
+                resolvers: ["cas:sha256:" + d.sha256],
+              })
+            ).sha256,
+        ),
+      ),
+    },
     externalResolvers: { [d.sha256]: ["cas:sha256:" + d.sha256] },
   });
   assert.deepEqual(thin.strippedMediaSha256, [d.sha256]);

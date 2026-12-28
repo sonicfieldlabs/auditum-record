@@ -26,9 +26,13 @@ async function playLocalAuditum(file: File, mediaSha256: string, audioEl: HTMLAu
 
 ## Verification and export
 
-`verifyAuditumBytes` and `verifyAuditumEntries` run offline. Check `valid` together with `assurance`, `pruning`, `signedMedia`, `authenticatedMedia` and `currentSnapshot`. `trustedMediaKeys` contains canonical base64url full public keys approved by the host for the claim. Pruning evidence uses `approvedPruning` objects with `genesisId`, `receiptId` and `scope`. Each `tombstoneLedger` is scoped to its explicit `genesisId`. Store-wide enforcement belongs to the host.
+`verifyAuditumBytes` and `verifyAuditumEntries` run offline. Check `valid` together with `assurance`, `pruning`, `signedMedia`, `authenticatedMedia` and `currentSnapshot`. `trustedMediaKeys` contains canonical base64url full public keys approved by the host for the claim. Pruning evidence uses `approvedPruning` objects with `genesisId`, `receiptId` and `scope`. Each `tombstoneLedger` is scoped to its explicit `genesisId`. A matching ledger entry leaves `registryDependent` false when local evidence explains the omission. Standalone exports require local evidence. Store-wide enforcement belongs to the host.
 
 Use `await authorizeExport(bytes, context)` before crossing a trust boundary, including a `full` transfer. `projectAuditum(bytes, { targetProjection: "redacted", authority: "gate", context })` constructs and revalidates a derivative. The [host context and allowlists](../auditum-py/README.md#authorizing-a-transfer) are shared across languages. Default projection strips disclosures and other optional artifacts. The host must review immutable public fields independently.
+
+For `approved_external`, use `(await sha256Jcs(descriptor)).sha256` for every reviewed final external descriptor. Payload hashes alone no longer authorize a resolver. Thin conversion binds `id`, `status` set to `external`, `sha256`, `bytes`, `mime` and the ordered `resolvers` from `externalResolvers[mediaHash]`. A changed URL requires a new review. A preview needs `approved_preview` and an active release for its own digest. Only host-verified non-audio bytes listed in `non_audio_previews` may skip the release. A declared `audio/*` preview always requires one.
+
+Projected entries own their byte buffers, including across `structuredClone`. Pass `{ zipRecords: unpacked.records, limits }` to `verifyAuditumEntries` to check the actual ZIP methods, sizes and directory extras. Use `{ sourceRecords: unpacked.records }` with `packAuditum` to retain optional STORED methods. Features and extensions without compression claims fall back to STORED if DEFLATE would exceed the ratio limit.
 
 In-memory APIs default to a 512 MiB input and logical-size ceiling. Set `limits.maxMemoryBytes` and `limits.maxMediaBytes` for the host. Use the Blob locator for bounded playback reads. Repacking preserves the logical bytes of every entry. DEFLATE output can differ between encoders.
 

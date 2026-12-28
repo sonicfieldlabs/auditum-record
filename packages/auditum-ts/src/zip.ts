@@ -322,7 +322,7 @@ export function sortCanonicalArchivePaths(paths: Iterable<string>): string[] {
   });
 }
 
-function defaultCompressionForPath(path: string): "stored" | "deflate" {
+export function defaultCompressionForPath(path: string): "stored" | "deflate" {
   if (path === "mimetype") return "stored";
   if (path.startsWith("media/") || path.startsWith("previews/")) return "stored";
   return "deflate";
@@ -414,7 +414,7 @@ export async function writeZipArchive(
         ? (entry.compression ?? "stored")
         : (entry.compression ?? defaultCompressionForPath(entry.path));
 
-    const method = desiredCompression === "deflate" ? 8 : 0;
+    let method = desiredCompression === "deflate" ? 8 : 0;
     const sec = getCanonicalSectionRank(entry.path);
     check(
       [2, 7].includes(sec) || desiredCompression === defaultCompressionForPath(entry.path),
@@ -422,7 +422,15 @@ export async function writeZipArchive(
     );
     const uncompSize = entry.data.byteLength;
     const crc = crc32(entry.data);
-    const compBytes = method === 8 ? await deflateRaw(entry.data) : entry.data;
+    let compBytes = method === 8 ? await deflateRaw(entry.data) : entry.data;
+    if (
+      entry.compression === undefined &&
+      (sec === 2 || sec === 7) &&
+      uncompSize > compBytes.byteLength * limits.maxDeflateRatio
+    ) {
+      method = 0;
+      compBytes = entry.data;
+    }
     const compSize = compBytes.byteLength;
     if (method === 8) limit(uncompSize <= compSize * limits.maxDeflateRatio);
     if (sec >= 8) tailBytes += compSize;
@@ -863,7 +871,7 @@ async function payload(source: RandomAccessSource, r: ZipEntryRecord, l: ParserL
   check(b.length === r.compressedSize);
   const raw =
     r.compressionMethod === 0
-      ? b
+      ? Uint8Array.from(b)
       : await inflateRaw(b, {
           expectedUncompressedSize: r.uncompressedSize,
           maxOutputBytes: l.maxMetadataBytes,
@@ -1014,6 +1022,8 @@ async function index(source: RandomAccessSource, l: ParserLimits, playback = fal
     check(next <= cdOffset);
     records.set(path, {
       path,
+      centralExtraLength: xl,
+      archiveSize: source.size,
       compressionMethod: method,
       compressedSize: c,
       uncompressedSize: u,

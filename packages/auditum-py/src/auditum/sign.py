@@ -74,7 +74,7 @@ def _b64url_decode(
     # Enforce canonical unpadded base64url encoding (no non-zero trailing pad bits)
     if _b64url_encode(raw) != text:
         raise AuditumError(
-            AUDITUM_E_SIGNATURE_INVALID_FORMAT,
+            AUDITUM_E_INVALID_SIGNATURE,
             f"Non-canonical base64url encoding in {field_name}",
             path=path,
         )

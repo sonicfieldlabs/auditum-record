@@ -39,6 +39,7 @@ Tier 1 (`auditum.governance/1`) adds disclosure, release, removal and signature 
 | [Five schemas](schemas/v1/) | Draft 2020-12 manifest, layer, disclosure, signature and planned collection |
 | [Canonicalization](conformance/jcs-vectors.json) | 11 positive byte-level vectors and 9 rejection inputs |
 | [Conformance matrix](conformance/matrix.json) | 19 positive, 40 negative and 9 host-context definitions, with separate runtime checks |
+| [Shared validation cases](conformance/validation-cases.json) | Public text, media isolation, URI syntax and canonical signature encoding |
 | [Fixture index](conformance/vectors/vectors-index.json) | Materialized files, sizes and SHA-256 digests |
 | [Python](packages/auditum-py/) | Reference source and CLI, optional `cryptography` for Ed25519 |
 | [TypeScript](packages/auditum-ts/) | Reference source using Web Standards APIs and WebCrypto |

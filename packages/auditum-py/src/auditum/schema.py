@@ -1,5 +1,6 @@
 """Offline evaluator for the fixed keyword subset in the bundled v1 schemas."""
 
+import ipaddress
 import re
 from datetime import date
 from functools import lru_cache
@@ -30,6 +31,37 @@ def instant(s):
 
 def audience(s):
     return isinstance(s, str) and 1 <= len(s) <= 256 and s != "*" and s.strip(SPACE) == s
+
+
+def _uri(value):
+    """RFC 3986 components, without fetching, decoding or normalizing the URI."""
+    scheme, _, rest = value.partition(":")
+    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9+.-]*", scheme) or not rest:
+        return False
+    if re.search(r"[^A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]|%(?![0-9A-Fa-f]{2})", rest):
+        return False
+    if rest.count("#") > 1:
+        return False
+    if rest.startswith("//"):
+        authority = re.split(r"[/?#]", rest[2:], maxsplit=1)[0]
+        rest = rest[2 + len(authority) :]
+        user, _, host = authority.rpartition("@")
+        if "@" in user or "[" in user or "]" in user:
+            return False
+        if host.startswith("["):
+            address, close, port = host[1:].partition("]")
+            if not close or not re.fullmatch(r"(?::[0-9]*)?", port):
+                return False
+            if not re.fullmatch(r"[vV][0-9a-fA-F]+\.[A-Za-z0-9._~:!$&'()*+,;=-]+", address):
+                if "%" in address:
+                    return False
+                try:
+                    ipaddress.IPv6Address(address)
+                except ValueError:
+                    return False
+        elif not re.fullmatch(r"[^:\[\]]*(?::[0-9]*)?", host):
+            return False
+    return "[" not in rest and "]" not in rest
 
 
 @lru_cache(maxsize=64)
@@ -69,9 +101,7 @@ def matches(v, s, defs):
             return False
         if s.get("format") == "date-time" and instant(v) is None:
             return False
-        if s.get("format") == "uri" and not re.fullmatch(
-            r"[a-zA-Z][a-zA-Z0-9+.-]*:(?:[a-zA-Z0-9._~:/?#\[\]@!$&'()*+,;=-]|%[a-fA-F0-9]{2})*", v
-        ):
+        if s.get("format") == "uri" and not _uri(v):
             return False
     if isinstance(v, (int, float)):
         if t in ("integer", "number") and type(v) is bool:

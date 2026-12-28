@@ -22,11 +22,14 @@ from .container import (
     MIMETYPE_VALUE,
     ContainerData,
     ContainerLimits,
+    ZipEntryMeta,
     default_compression_for_path,
     load_container,
     media_type_for_path,
     pack_dir_raw,
     role_for_path,
+    section_order_key,
+    verify_container_limits,
     unpack_archive_raw,
 )
 from .errors import (
@@ -50,7 +53,7 @@ from .errors import (
 )
 from .graph import GOV, active, authorize, check_context, check_graph, tips
 from .graph import topological as _topological_order
-from .jcs import canonicalize_bytes, verify_canonical_jcs
+from .jcs import canonicalize_bytes, sha256_jcs_hex, verify_canonical_jcs
 from .manifest import SUPPORTED_PROFILES, require
 from .manifest import validate_manifest as _validate_manifest
 from .markdown import render_auditum_md
@@ -104,6 +107,7 @@ def verify_container(
     m = container.manifest
     warnings = list(container.warnings)
     try:
+        verify_container_limits(container, limits)
         _validate_manifest(
             m, container.zip_entries, limits=limits, supported_profiles=supported_profiles
         )
@@ -238,6 +242,14 @@ def _promote(stage, dst, overwrite):
     if not dst.exists():
         os.rename(stage, dst)
         return
+    # An exchange moves the inode used as cwd to the old tree. Rebind before
+    # cleanup so subsequent relative edits still address the promoted bundle.
+    cwd = Path.cwd()
+
+    def restore_working_directory():
+        if cwd.is_relative_to(dst):
+            os.chdir(cwd if cwd.is_dir() else dst)
+
     import ctypes
 
     libc = ctypes.CDLL(None, use_errno=True)
@@ -256,32 +268,33 @@ def _promote(stage, dst, overwrite):
         finally:
             if not (backup / "original").exists():
                 backup.rmdir()
+        restore_working_directory()
         shutil.rmtree(backup, ignore_errors=True)
         return
     if status:
         raise OSError(ctypes.get_errno(), "Directory exchange failed")
+    restore_working_directory()
     shutil.rmtree(stage, ignore_errors=True)
 
 
 @contextmanager
 def _staged(dst, src=None, *, overwrite=False, limits=DEFAULT_LIMITS):
-    dst.parent.mkdir(parents=True, exist_ok=True)
     require(
         not dst.is_symlink() and (not dst.exists() or overwrite),
         AUDITUM_E_TARGET_EXISTS,
         "Destination exists",
     )
+    dst = dst.resolve()
     if src:
+        require(not src.is_symlink(), AUDITUM_E_INVALID_MANIFEST, "Symlink source")
+        src = src.resolve()
         require(
-            dst.resolve() == src.resolve()
-            or (
-                dst.resolve() not in src.resolve().parents
-                and src.resolve() not in dst.resolve().parents
-            ),
+            dst not in src.parents and src not in dst.parents,
             AUDITUM_E_INVALID_MANIFEST,
             "Overlapping paths",
         )
         verify(src, limits=limits).raise_if_invalid()
+    dst.parent.mkdir(parents=True, exist_ok=True)
     stage = Path(tempfile.mkdtemp(prefix=".auditum-stage-", dir=dst.parent))
     try:
         if src:
@@ -315,6 +328,7 @@ def pack(
     overwrite: bool = False,
     verify_signatures: bool = True,
     limits: ContainerLimits = DEFAULT_LIMITS,
+    source_records: dict[str, ZipEntryMeta] | None = None,
 ) -> Path:
     """Verify an unpacked .auditum.d/ bundle (Tier 0 & Tier 1) and deterministically pack it to .auditum."""
     report = verify(source_dir, verify_signatures=verify_signatures, limits=limits)
@@ -322,6 +336,7 @@ def pack(
     return pack_dir_raw(
         source_dir,
         output_archive,
+        source_records=source_records,
         overwrite=overwrite,
         limits=limits,
         verify_signatures=verify_signatures,
@@ -380,8 +395,9 @@ def _rebuild_entries_map(
                 "sha256": hasher.hexdigest(),
                 "role": prev_meta.get("role") or role_for_path(rel),
                 "media_type": prev_meta.get("media_type") or media_type_for_path(rel),
-                "compression": "stored" if method == 0 else "deflate",
             }
+            if declared_comp or section_order_key(rel)[0] not in (2, 7):
+                meta["compression"] = "stored" if method == 0 else "deflate"
             if rel.startswith("media/"):
                 meta["aligned_64"] = True
             out[rel] = meta
@@ -891,7 +907,15 @@ def project(
                     and not active(layers, m["genesis_id"], h, context)
                 ):
                     remove = True
-                if external and h not in context.get("approved_external", ()):
+                descriptor = d
+                if external and d["status"] == "embedded":
+                    descriptor = {k: d[k] for k in ("id", "sha256", "bytes", "mime")}
+                    descriptor.update(
+                        status="external", resolvers=(external_resolvers or {}).get(h, [])
+                    )
+                if external and sha256_jcs_hex(descriptor) not in context.get(
+                    "approved_external", ()
+                ):
                     remove = True
                 if d["status"] == "embedded" and (external or remove):
                     drop(d["path"])
@@ -908,9 +932,8 @@ def project(
                         "absence_kind": "unavailable",
                         "attributed_to": authority,
                     }
-                elif external and d["status"] == "embedded":
-                    d = {k: d[k] for k in ("id", "sha256", "bytes", "mime")}
-                    d.update(status="external", resolvers=(external_resolvers or {}).get(h, []))
+                else:
+                    d = descriptor
             elif target_projection != "full":
                 allowed = {"id", "status", "absence_kind", "attributed_to"}
                 if d["id"] in context.get("approved_absence_metadata", ()):

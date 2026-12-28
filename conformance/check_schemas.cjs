@@ -18,6 +18,10 @@ for (const name of ["manifest", "layer", "signature", "disclosure", "collection"
   schemas[name] = ajv.compile(require("../schemas/v1/" + name + ".schema.json"));
   counts[name] = 0;
 }
+const cases = require("./validation-cases.json");
+const uri = ajv.compile({ type: "string", format: "uri" });
+for (const value of cases.valid_uri) if (!uri(value)) fail("Unexpected URI rejection " + value);
+for (const value of cases.invalid_uri) if (uri(value)) fail("Unexpected URI acceptance " + value);
 const idx = require("./vectors/vectors-index.json");
 async function run() {
   const { readZipArchive } = await import("../packages/auditum-ts/src/index.ts");
@@ -41,6 +45,8 @@ async function run() {
     Object.values(counts).reduce((a, b) => a + b, 0),
     "JSON entries",
     counts,
+    cases.valid_uri.length + cases.invalid_uri.length,
+    "URI cases",
   );
 }
 run().catch((e) => {

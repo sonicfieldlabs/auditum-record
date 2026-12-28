@@ -429,6 +429,8 @@ export interface MediaSlice {
 
 export interface ZipEntryRecord {
   path: string;
+  centralExtraLength: number;
+  archiveSize: number;
   compressionMethod: number;
   compressedSize: number;
   uncompressedSize: number;

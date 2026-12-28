@@ -1,0 +1,38 @@
+{
+  "unsafe_public_text": [
+    "[clip](file:/private/example.wav)",
+    "sample (/private/example.wav)",
+    "\ufeff/private/example.wav",
+    "\u0085file:///private/example.wav",
+    "field\u2003~/recording.wav",
+    "«C:\\private\\example.wav»",
+    "source=\\\\server\\recording.wav",
+    "source:../private/recording.wav",
+    "field【https://localhost/audio】",
+    "location:\ufeffhttp://127.0.0.1/private"
+  ],
+  "restricted_statuses": ["ephemeral_local", "withheld", "absent"],
+  "valid_uri": [
+    "urn:example:record",
+    "https://example.org/a%20b?a=1#sec",
+    "https://[2001:db8::1]:443/clip",
+    "https://[::ffff:192.0.2.1]/",
+    "https://[v1.test]/x",
+    "mailto:editor@example.org"
+  ],
+  "invalid_uri": [
+    "https://[bad",
+    "https://example.org/x#one#two",
+    "https://[1234::5::6]/x",
+    "https://[bad]/x",
+    "https://example.org/%xz",
+    "https://example.org/a[1]",
+    "https://example.org/white space",
+    "https://exämple.org/",
+    "//example.org/path"
+  ],
+  "noncanonical_base64url": {
+    "public_key": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURp",
+    "signature": "iNrrqXc-oFRM-tbTUi7lAmWlzs7NjsTZVsJBsXwkcgfBzbSVrIaMYDjWRa56UKO2fc08_uredIR3liXf-rYkCh"
+  }
+}

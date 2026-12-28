@@ -79,13 +79,41 @@ def strings(obj):
             yield v
 
 
+# Explicit ASCII identifier boundaries make punctuation, Unicode spaces and BOM
+# delimiters in both runtimes. A scheme's :// is not an absolute file path.
+_LOCAL = re.compile(
+    r"(?:^|[^a-z0-9_/\\])(?:[a-z]:[\\/]|~[/\\]|\.{1,2}/|\\\\|file:)"
+    r"|(?:^|[^a-z0-9_:/\\])/|:/(?!/)",
+    re.I | re.ASCII,
+)
+_URI = re.compile(
+    r"(?<![a-z0-9_])(?:[a-z][a-z0-9+.-]*://|cas:)[^\x00-\x20\x85\xa0\u1680\u2000-\u200a"
+    r"\u2028\u2029\u202f\u205f\u3000\ufeff\"'<>]+",
+    re.I | re.ASCII,
+)
+
+
 def unsafe_text(s, restricted=False):
-    if re.search(r"(?i)(?:^|[\s\"'=])(?:[a-z]:[\\/]|~[/\\]|\.{0,2}/|\\\\|file:)", s):
+    # A slash after a bracketed HTTPS authority belongs to the URL. Keep the
+    # original address for resolver validation below.
+    paths = re.sub(r"https://\[[0-9a-fA-F:.]+\]", "https://host", s) if "]" in s else s
+    if _LOCAL.search(paths):
         return True
-    for uri in re.findall(r"(?i)\b(?:[a-z][a-z0-9+.-]*://|cas:)[^\s\"'<>]+", s):
+    for uri in _URI.findall(s):
         if restricted or not (safe_resolver(uri) or re.fullmatch("cas:sha256:[0-9a-f]{64}", uri)):
             return True
     return restricted and s.lower() in ("path", "resolvers", "resolver_uri", "url", "uri")
+
+
+def check_isolation(d, digest, accessible):
+    if d["status"] not in ("external", "embedded"):
+        require(
+            digest not in accessible,
+            E.AUDITUM_E_EPHEMERAL_MEDIA_EXPORT
+            if d["status"] == "ephemeral_local"
+            else E.AUDITUM_E_INVALID_MEDIA_ENTRY,
+            "Restricted payload accessible",
+        )
 
 
 def validate_manifest(
@@ -208,12 +236,7 @@ def validate_manifest(
         if d["status"] == "external":
             accessible.add(d["sha256"])
     for d in m["media"]:
-        if d["status"] not in ("external", "embedded"):
-            require(
-                d.get("sha256") not in accessible,
-                E.AUDITUM_E_EPHEMERAL_MEDIA_EXPORT if d["status"] == "ephemeral_local" else med,
-                "Restricted payload accessible",
-            )
+        check_isolation(d, d.get("sha256"), accessible)
     require(embedded == {p for p in entries if p.startswith("media/")}, med, "Unclaimed media")
     external = any(d["status"] == "external" for d in m["media"])
     if m["projection"] == "thin":

@@ -11,6 +11,7 @@ import { bytesEqual, sha256Hex, verifyCanonicalJcsBytes } from "./jcs.ts";
 import {
   AUDITUM_MIMETYPE,
   checkLogicalLimits,
+  defaultCompressionForPath,
   readZipArchive,
   resolveLimits,
   validateArchivePath,
@@ -81,8 +82,45 @@ export async function verifyAuditumEntries(
       [...entries].map(([path, data]) => ({ path, data })),
       limits,
     );
+    const records = options?.zipRecords;
+    check(!records || records.size === entries.size, E.INVALID_ZIP, "Incomplete ZIP records");
     let directoryBytes = 0;
-    for (const p of entries.keys()) {
+    for (const [p, b] of entries) {
+      if (records) {
+        const r = records.get(p);
+        check(
+          r &&
+            r.path === p &&
+            r.uncompressedSize === b.length &&
+            r.dataEnd - r.dataStart === r.compressedSize &&
+            Number.isSafeInteger(r.centralExtraLength) &&
+            r.centralExtraLength >= 0 &&
+            Number.isSafeInteger(r.archiveSize) &&
+            r.archiveSize >= r.dataEnd,
+          E.INVALID_ZIP,
+          "Inconsistent ZIP records",
+          p,
+        );
+        const section = getCanonicalSectionRank(p);
+        check(
+          (r.compressionMethod === 8 ||
+            (r.compressionMethod === 0 && r.compressedSize === b.length)) &&
+            (section === 2 ||
+              section === 7 ||
+              r.compressionMethod === (defaultCompressionForPath(p) === "stored" ? 0 : 8)),
+          E.UNSUPPORTED_COMPRESSION,
+          "Wrong section method",
+          p,
+        );
+        check(
+          r.archiveSize <= limits.maxMemoryBytes &&
+            (!r.compressionMethod || b.length <= r.compressedSize * limits.maxDeflateRatio),
+          E.LIMIT_EXCEEDED,
+          "ZIP entry budget",
+          p,
+        );
+        directoryBytes += r.centralExtraLength;
+      }
       directoryBytes += 46 + new TextEncoder().encode(p).length;
       check(directoryBytes <= limits.maxDirectoryBytes, E.LIMIT_EXCEEDED, "Directory size");
       validateArchivePath(p, limits.maxPathBytes);
@@ -115,19 +153,20 @@ export async function verifyAuditumEntries(
       const sec = getCanonicalSectionRank(p);
       const e = m.entries[p];
       if (!sec) continue;
-      const compressed =
-        options?.zipRecords?.get(p)?.compressedSize ??
-        (sec === 1 || sec === 3 || e?.compression === "stored"
-          ? b.length
-          : (await deflateRaw(b)).length);
-      if (sec >= 8) tail += compressed;
-      if (!options?.zipRecords && sec !== 1 && sec !== 3 && e?.compression !== "stored")
+      // A logical entry with no compression claim may be stored. A parsed ZIP
+      // always uses the actual sizes checked above, never a recompression estimate.
+      if (records) {
+        if (sec >= 8) tail += records.get(p)!.compressedSize;
+      } else if (e?.compression === "deflate" || [4, 5, 6, 8, 9].includes(sec)) {
+        const compressed = (await deflateRaw(b)).length;
+        if (sec >= 8) tail += compressed;
         check(
           b.length <= compressed * limits.maxDeflateRatio,
           E.LIMIT_EXCEEDED,
           "Expansion ratio",
           p,
         );
+      }
       if (!e) continue;
       check(b.length === e.bytes, E.ENTRY_SIZE_MISMATCH, "Byte length mismatch", p);
       check((await sha256Hex(b)) === e.sha256, E.DIGEST_MISMATCH, "Digest mismatch", p);

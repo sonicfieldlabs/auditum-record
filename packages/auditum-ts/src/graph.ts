@@ -1,7 +1,7 @@
 /** Present edges alone determine reachability, ancestry and current tips. */
 import { AUDITUM_ERRORS as E } from "./errors.ts";
 import { canonicalizeJcs, sha256Jcs } from "./jcs.ts";
-import { requireValid as check, unsafe } from "./manifest.ts";
+import { requireValid as check, checkIsolation, unsafe } from "./manifest.ts";
 import { instant, audience } from "./schema.ts";
 import type {
   AuditumLayer,
@@ -37,6 +37,7 @@ export interface ExportContext {
   approved_disclosure?: string[];
   approved_hints?: string[];
   approved_preview?: string[];
+  non_audio_previews?: string[];
   approved_feature?: string[];
   approved_extension?: string[];
   approved_external?: string[];
@@ -117,13 +118,10 @@ export async function checkGraph(
   );
   const ledger =
     options?.tombstoneLedger?.genesisId === m.genesis_id ? options.tombstoneLedger : undefined;
-  const pl = new Set(ledger?.prunedLayerIds),
-    pm = new Set(ledger?.prunedMediaSha256),
-    pd = new Set(ledger?.prunedDisclosureIds);
-  const registryDependent = !!(pl.size || pm.size || pd.size);
-  let pruning: NonNullable<VerificationResult["pruning"]> = registryDependent
-    ? "authorized_pruned"
-    : "intact";
+  const pl = new Set<Sha256Ref>(),
+    pm = new Set<string>(),
+    pd = new Set<Sha256Ref>();
+  let pruning: NonNullable<VerificationResult["pruning"]> = "intact";
   const cuts = new Set<Sha256Ref>();
   let governed = !!(disclosures.size || signatures.length);
   for (const [id, l] of layers) {
@@ -144,12 +142,23 @@ export async function checkGraph(
     for (const k of l.pruned_media_sha256) pm.add(k);
     for (const k of l.pruned_disclosure_ids) pd.add(k);
   }
+  // Always check resurrection against the union. Keep track of omissions explained
+  // only by the ledger separately from matching in-bundle evidence.
+  const ledgerLayers = new Set([...(ledger?.prunedLayerIds ?? [])].filter((k) => !pl.has(k)));
+  const ledgerDisclosures = new Set(
+    [...(ledger?.prunedDisclosureIds ?? [])].filter((k) => !pd.has(k)),
+  );
+  for (const k of ledgerLayers) pl.add(k);
+  for (const k of ledger?.prunedMediaSha256 ?? []) pm.add(k);
+  for (const k of ledgerDisclosures) pd.add(k);
+  let registryDependent = ledgerLayers.has(m.genesis_id);
   const payloads = new Set(Object.values(m.entries).map((e) => e.sha256));
+  const accessible = new Set(payloads);
+  for (const d of m.media) if (d.status === "external") accessible.add(d.sha256);
   check(
     ![...pl].some((k) => layers.has(k)) &&
       ![...pd].some((k) => disclosures.has(k)) &&
-      ![...pm].some((h) => payloads.has(h)) &&
-      !m.media.some((d) => d.status === "external" && pm.has(d.sha256)),
+      ![...pm].some((h) => accessible.has(h)),
     E.FORGETTING_INVALID,
     "Resurrection in encounter",
   );
@@ -195,6 +204,7 @@ export async function checkGraph(
       E.MISSING_PARENT,
       "Missing parent",
     );
+    registryDependent ||= l.parent_ids.some((k) => ledgerLayers.has(k));
     for (const d of l.disclosures ?? []) reference("disclosure:" + d, id);
     if (l.kind.includes("/"))
       check(
@@ -215,12 +225,14 @@ export async function checkGraph(
       E.INVALID_MEDIA,
       "Unknown media reference",
     );
-    if (l.kind === "annotation" || l.kind === "dispute")
+    if (l.kind === "annotation" || l.kind === "dispute") {
+      registryDependent ||= l.target_layer_ids.some((k) => ledgerLayers.has(k));
       check(
         l.target_layer_ids.every((k) => layers.has(k) || pl.has(k)),
         bad,
         "Missing target",
       );
+    }
     const range =
       l.kind === "dispute"
         ? l.time_range_ms
@@ -274,6 +286,7 @@ export async function checkGraph(
           digest,
           "Media binding mismatch",
         );
+        checkIsolation(d, b.sha256, accessible);
         mids.add(d.id);
         bindings.set(d.id, claim);
       }
@@ -357,9 +370,11 @@ export async function checkGraph(
       if (s.startsWith("feature:")) check(features.has(s.slice(-64)), bad, "Missing feature");
       else {
         const k = s.slice(11) as Sha256Ref;
+        registryDependent ||= ledgerDisclosures.has(k);
         check(disclosures.has(k) || pd.has(k), disc, "Missing disclosure");
       }
     }
+  if (registryDependent && pruning === "intact") pruning = "authorized_pruned";
   let current: Sha256Ref | undefined;
   const id = m.head_ids[0]!,
     l = layers.get(id)!;
@@ -393,6 +408,7 @@ export function requireContext(ctx: ExportContext) {
     "approved_hints",
     "approved_external",
     "approved_preview",
+    "non_audio_previews",
     "approved_extension",
     "approved_feature",
     "approved_absence_metadata",
@@ -458,7 +474,7 @@ export function active(layers: Layers, genesis: string, h: string, ctx: ExportCo
   }
   return false;
 }
-export function authorize(result: VerificationResult, ctx: ExportContext) {
+export async function authorize(result: VerificationResult, ctx: ExportContext) {
   requireContext(ctx);
   check(
     result.valid &&
@@ -475,7 +491,11 @@ export function authorize(result: VerificationResult, ctx: ExportContext) {
     if (d.status === "embedded")
       check(active(layers, m.genesis_id, d.sha256, ctx), deny, "No active grant");
     else if (d.status === "external")
-      check(ctx.approved_external?.includes(d.sha256), deny, "Unapproved resolver");
+      check(
+        ctx.approved_external?.includes((await sha256Jcs(d)).sha256),
+        deny,
+        "Unapproved resolver",
+      );
     else {
       const fields = ["id", "status", "absence_kind", "attributed_to"];
       if (ctx.approved_absence_metadata?.includes(d.id))
@@ -520,7 +540,10 @@ export function authorize(result: VerificationResult, ctx: ExportContext) {
           "Disclosure policy",
         );
       }
-      if (role === "preview" && e.media_type.toLowerCase().startsWith("audio/"))
+      if (
+        role === "preview" &&
+        (e.media_type.toLowerCase().startsWith("audio/") || !ctx.non_audio_previews?.includes(h))
+      )
         check(active(layers, m.genesis_id, h, ctx), deny, "Unreleased preview");
     }
   }

@@ -397,7 +397,22 @@ def test_shared_media_receipts_and_feature_removal(tmp_path):
         tmp_path / "thin",
         target_projection="thin",
         authority="policy",
-        context=dict(ctx, approved_external=[h]),
+        context=dict(
+            ctx,
+            approved_external=[
+                dag.sha256_jcs_hex(
+                    dict(
+                        id=mid,
+                        sha256=h,
+                        bytes=6,
+                        mime="audio/wav",
+                        status="external",
+                        resolvers=["cas:sha256:" + h],
+                    )
+                )
+                for mid in ("m0", "m1")
+            ],
+        ),
         external_resolvers={h: ["cas:sha256:" + h]},
     )
     assert all(d["status"] == "external" and "path" not in d for d in m["media"])

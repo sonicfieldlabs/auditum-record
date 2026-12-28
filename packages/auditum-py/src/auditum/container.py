@@ -124,6 +124,7 @@ class ZipEntryMeta:
     external_attr: int
     dos_time: int
     dos_date: int
+    cd_extra_len: int = 0
 
     @property
     def aligned_64(self) -> bool:
@@ -157,6 +158,65 @@ class ContainerData:
     # ZIP entry metadata when is_packed=True
     zip_entries: dict[str, ZipEntryMeta] = field(default_factory=dict)
     warnings: list[VerificationIssue] = field(default_factory=list)
+
+
+def verify_container_limits(container: ContainerData, limits: ContainerLimits) -> None:
+    """Recheck an existing snapshot with this caller's budgets, without reopening it."""
+    sizes = {p: length for p, (length, _) in container.entry_digests.items()}
+    sizes[MIMETYPE_NAME] = len(MIMETYPE_VALUE)
+    sizes[MANIFEST_NAME] = len(container.manifest_raw)
+    records = container.zip_entries
+    _require(len(sizes) <= limits.max_entries, "Entry count", AUDITUM_E_LIMIT_EXCEEDED)
+    if container.is_packed or records:
+        _require(records.keys() == sizes.keys(), "Incomplete ZIP records")
+    directory = media = metadata = tail = 0
+    for p, size in sizes.items():
+        validate_archive_path(p, limits=limits)
+        section = section_order_key(p)[0]
+        if section == 1:
+            media += size
+        else:
+            metadata += size
+        if section in (4, 5, 6, 9):
+            _require(size <= limits.max_single_json_bytes, "JSON size", AUDITUM_E_LIMIT_EXCEEDED)
+        directory += 46 + len(p.encode("utf-8"))
+        if records:
+            r = records[p]
+            directory += r.cd_extra_len
+            _require(
+                r.name == p
+                and r.uncomp_size == size
+                and r.cd_extra_len >= 0
+                and (r.method != METHOD_STORED or r.comp_size == size),
+                "Entry size mismatch",
+            )
+            _require(
+                r.method in ALLOWED_METHODS
+                and (section in (2, 7) or r.method == default_compression_for_path(p)),
+                "Wrong section method",
+                AUDITUM_E_UNSUPPORTED_COMPRESSION,
+            )
+            if r.method == METHOD_DEFLATE:
+                _require(
+                    size <= r.comp_size * limits.max_deflate_ratio,
+                    "Expansion ratio",
+                    AUDITUM_E_LIMIT_EXCEEDED,
+                )
+            if section >= 8:
+                tail += r.comp_size
+    _require(
+        metadata <= limits.max_metadata_bytes
+        and media <= limits.max_media_bytes
+        and directory <= limits.max_directory_bytes,
+        "Container budget exceeded",
+        AUDITUM_E_LIMIT_EXCEEDED,
+    )
+    _require(
+        tail <= min(1048576, limits.max_tail_compressed_bytes),
+        "Tail too large",
+        AUDITUM_E_TAIL_TOO_LARGE,
+    )
+    parse_json_strict(container.manifest_raw, max_depth=limits.max_json_depth)
 
 
 def validate_archive_path(
@@ -493,7 +553,9 @@ def write_auditum_zip(
                     flags = 0x0000
                     payload_source: bytes | Path = MIMETYPE_VALUE
                 else:
-                    method = overrides.get(name, default_compression_for_path(name))
+                    meta = declared.get(name) if isinstance(declared, dict) else None
+                    claim = meta.get("compression") if isinstance(meta, dict) else None
+                    method = overrides.get(name, default_compression_for_path(name, claim))
                     if method not in ALLOWED_METHODS:
                         raise AuditumError(
                             AUDITUM_E_UNSUPPORTED_COMPRESSION,
@@ -536,6 +598,13 @@ def write_auditum_zip(
                         comp_bytes = raw_data
                     else:
                         comp_bytes = _deflate_deterministic(raw_data)
+                        if (
+                            name not in overrides
+                            and claim is None
+                            and section_order_key(name)[0] in (2, 7)
+                            and uncomp_size > len(comp_bytes) * limits.max_deflate_ratio
+                        ):
+                            method, comp_bytes = METHOD_STORED, raw_data
                     comp_size = len(comp_bytes)
 
                 forced = force_zip64 and name != MIMETYPE_NAME
@@ -875,7 +944,9 @@ def _read_and_preflight_zip_index(fp, file_size, limits):
         next_local = data + c
         _require(next_local <= offset)
         result.append(
-            ZipEntryMeta(name, method, flags, crc, c, u, local, data, lx, made, attrs, time, date)
+            ZipEntryMeta(
+                name, method, flags, crc, c, u, local, data, lx, made, attrs, time, date, xl
+            )
         )
     _require(pos == size and next_local == offset)
     for name in names:
@@ -1441,6 +1512,7 @@ def pack_dir_raw(
     verify_signatures: bool = True,
     overwrite: bool = False,
     limits: ContainerLimits = DEFAULT_LIMITS,
+    source_records: dict[str, ZipEntryMeta] | None = None,
 ) -> Path:
     """Pack a structurally verified .auditum.d/ directory into a deterministic .auditum archive."""
     _require(
@@ -1451,20 +1523,26 @@ def pack_dir_raw(
     root = Path(source_dir)
 
     entries: dict[str, bytes | Path] = {MANIFEST_NAME: container.manifest_raw}
-    comp_overrides: dict[str, int] = {}
 
+    preferred = {}
     for rel_path, meta in container.manifest["entries"].items():
+        original = (source_records or {}).get(rel_path)
+        if (
+            original
+            and original.method == METHOD_STORED
+            and "compression" not in meta
+            and section_order_key(rel_path)[0] in (2, 7)
+        ):
+            preferred[rel_path] = METHOD_STORED
         if rel_path.startswith("media/"):
             entries[rel_path] = root / rel_path
         else:
             entries[rel_path] = container.payloads[rel_path]
-        declared_comp = meta.get("compression") if isinstance(meta, dict) else None
-        comp_overrides[rel_path] = default_compression_for_path(rel_path, declared=declared_comp)
 
     return write_auditum_zip(
         entries,
         output_archive,
-        compression_overrides=comp_overrides,
+        compression_overrides=preferred,
         verify_signatures=verify_signatures,
         overwrite=overwrite,
         limits=limits,

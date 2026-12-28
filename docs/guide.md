@@ -125,7 +125,7 @@ Each `ephemeral_local`, `withheld` or `absent` descriptor pairs a typed `absence
 | `forgotten` | Previously stored audio or layers were removed under a governed `forgetting` tombstone. |
 | `non_audio` | The encounter's primary material is an inscription (score, spectrogram image, telemetry array, or text) rather than a waveform. |
 
-Before shipping embedded audio, including a `full` copy, the host must evaluate trusted `media_releases` for the exact audience and instant. A concurrent revocation prevails for that audience. An offline validity result grants no permission. A detached signature covers the layer's bytes. Use `media_bindings` for a specific payload and `snapshot_attestation` for the selected manifest state. See [§§6–7](../spec/auditum-1.0-draft.md#65-media-release-and-export-authorization).
+Before shipping embedded audio, including a `full` copy, the host must evaluate trusted `media_releases` for the exact audience and instant. A concurrent revocation prevails for that audience. A preview requires its own release unless the host has verified the exact bytes as non-audio and the declared type agrees. Review each external descriptor with all its destinations. Changing a resolver requires fresh approval. An offline validity result grants no permission. A detached signature covers the layer's bytes. Use `media_bindings` for a specific payload and `snapshot_attestation` for the selected manifest state. See [§§6–7](../spec/auditum-1.0-draft.md#65-media-release-and-export-authorization).
 
 ---
 

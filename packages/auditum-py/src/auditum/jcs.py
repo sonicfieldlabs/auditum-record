@@ -187,7 +187,12 @@ def _canonicalize_value(value: Any, depth: int, max_depth: int) -> str:
 
 def canonicalize(value: Any, *, max_depth: int = MAX_JSON_DEPTH) -> str:
     """Canonicalize a JSON-compatible Python value to an RFC 8785 JCS string."""
-    return _canonicalize_value(value, 0, max_depth)
+    try:
+        return _canonicalize_value(value, 0, max_depth)
+    except RecursionError as exc:
+        raise AuditumError(
+            AUDITUM_E_LIMIT_EXCEEDED, "JSON exceeds runtime recursion limit"
+        ) from exc
 
 
 def canonicalize_bytes(value: Any, *, max_depth: int = MAX_JSON_DEPTH) -> bytes:

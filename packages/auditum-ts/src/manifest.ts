@@ -1,6 +1,6 @@
 import { AUDITUM_ERRORS as E, AuditumError, type AuditumErrorCode } from "./errors.ts";
 import { validate } from "./schema.ts";
-import type { AuditumManifest, ParserLimits, ZipEntryRecord } from "./types.ts";
+import type { AuditumManifest, MediaEntry, ParserLimits, ZipEntryRecord } from "./types.ts";
 import { validateArchivePath, sortCanonicalArchivePaths, getCanonicalSectionRank } from "./zip.ts";
 
 export function requireValid(
@@ -65,8 +65,20 @@ export function safeResolver(uri: string, digest?: string) {
 }
 export function unsafe(obj: unknown, restricted = false): boolean {
   if (typeof obj === "string") {
-    if (/(?:^|[\s"'=])(?:[a-z]:[\\/]|~[/\\]|\.{0,2}\/|\\\\|file:)/i.test(obj)) return true;
-    for (const uri of obj.match(/\b(?:[a-z][a-z0-9+.-]*:\/\/|cas:)[^\s"'<>]+/gi) ?? [])
+    // Mirror the ASCII identifier boundaries and Unicode separators in the Python codec.
+    // Keep the slash after a bracketed HTTPS authority inside its URL.
+    const paths = obj.includes("]")
+      ? obj.replace(/https:\/\/\[[0-9a-fA-F:.]+\]/g, "https://host")
+      : obj;
+    if (
+      /(?:^|[^a-z0-9_\/\\])(?:[a-z]:[\\/]|~[/\\]|\.{1,2}\/|\\\\|file:)|(?:^|[^a-z0-9_:/\\])\/|:\/(?!\/)/i.test(
+        paths,
+      )
+    )
+      return true;
+    for (const uri of obj.match(
+      /(?<![a-z0-9_])(?:[a-z][a-z0-9+.-]*:\/\/|cas:)[^\x00-\x20\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"'<>]+/gi,
+    ) ?? [])
       if (restricted || !(safeResolver(uri) || /^cas:sha256:[0-9a-f]{64}$/.test(uri))) return true;
     return (
       restricted && ["path", "resolvers", "resolver_uri", "url", "uri"].includes(obj.toLowerCase())
@@ -77,6 +89,14 @@ export function unsafe(obj: unknown, restricted = false): boolean {
     typeof obj === "object" &&
     Object.entries(obj).some(([k, v]) => unsafe(k, restricted) || unsafe(v, restricted))
   );
+}
+export function checkIsolation(d: MediaEntry, digest: string | undefined, accessible: Set<string>) {
+  if (d.status !== "embedded" && d.status !== "external" && digest)
+    requireValid(
+      !accessible.has(digest),
+      d.status === "ephemeral_local" ? E.EPHEMERAL_MEDIA_EXPORT : E.INVALID_MEDIA,
+      "Restricted payload accessible",
+    );
 }
 export function validateManifest(
   value: unknown,
@@ -254,13 +274,7 @@ export function validateManifest(
       embedded.add(d.path);
     }
   }
-  for (const d of m.media)
-    if (d.status !== "embedded" && d.status !== "external" && d.sha256)
-      requireValid(
-        !accessible.has(d.sha256),
-        d.status === "ephemeral_local" ? E.EPHEMERAL_MEDIA_EXPORT : med,
-        "Restricted payload accessible",
-      );
+  for (const d of m.media) checkIsolation(d, d.sha256, accessible);
   requireValid(
     Object.keys(entries).every((p) => !p.startsWith("media/") || embedded.has(p)),
     med,

@@ -4,7 +4,7 @@ from collections import defaultdict, deque
 
 from . import errors as E
 from .jcs import sha256_jcs_hex
-from .manifest import require, strings, unsafe_text
+from .manifest import check_isolation, require, strings, unsafe_text
 from .schema import audience, instant
 
 BAD = E.AUDITUM_E_INVALID_LAYER
@@ -87,10 +87,9 @@ def check_graph(m, layers, disclosures, signatures, *, registry=None, approved_p
     require(sorted(m["head_ids"]) == tips(layers), E.AUDITUM_E_HEAD_INVALID, "Head set mismatch")
     registry = (registry or {}).get(genesis, {})
     keys = ("pruned_layer_ids", "pruned_media_sha256", "pruned_disclosure_ids")
-    removed = [set(registry.get(k, ())) for k in keys]
+    removed = [set() for _ in keys]
     pl, pm, pd = removed
-    dependent = any(removed)
-    state = "authorized_pruned" if dependent else "intact"
+    state = "intact"
     cuts = {}
     for lid, l in layers.items():
         if l["kind"] == "forgetting":
@@ -101,15 +100,19 @@ def check_graph(m, layers, disclosures, signatures, *, registry=None, approved_p
                 state = "authorized_pruned"
             for bag, k in zip(removed, keys):
                 bag.update(l[k])
+    # Ledger entries always prevent resurrection. Only missing references without
+    # in-bundle evidence make the verification depend on the ledger.
+    ledger_layers = set(registry.get(keys[0], ())) - pl
+    ledger_disclosures = set(registry.get(keys[2], ())) - pd
+    pl.update(ledger_layers)
+    pm.update(registry.get(keys[1], ()))
+    pd.update(ledger_disclosures)
+    dependent = genesis in ledger_layers
     entries = m["entries"]
     payloads = {e["sha256"] for e in entries.values()}
+    accessible = payloads | {d["sha256"] for d in media.values() if d["status"] == "external"}
     require(
-        not (
-            pl & layers.keys()
-            or pd & disclosures.keys()
-            or pm & payloads
-            or any(d["status"] == "external" and d["sha256"] in pm for d in media.values())
-        ),
+        not (pl & layers.keys() or pd & disclosures.keys() or pm & accessible),
         E.AUDITUM_E_FORGETTING_INVALID,
         "Resurrection in encounter",
     )
@@ -144,6 +147,7 @@ def check_graph(m, layers, disclosures, signatures, *, registry=None, approved_p
     for lid in order:
         l = layers[lid]
         kind = l["kind"]
+        dependent |= not ledger_layers.isdisjoint(l["parent_ids"])
         require(
             all(p in layers or p in pl for p in l["parent_ids"]),
             E.AUDITUM_E_MISSING_PARENT,
@@ -170,6 +174,7 @@ def check_graph(m, layers, disclosures, signatures, *, registry=None, approved_p
             BAD,
             "Missing target",
         )
+        dependent |= not ledger_layers.isdisjoint(l.get("target_layer_ids", []))
         check_time(l, media)
         for f in l.get("feature_refs", []):
             h = f["sha256"]
@@ -191,6 +196,7 @@ def check_graph(m, layers, disclosures, signatures, *, registry=None, approved_p
             bound[lid].append(mid)
             for a, k in (("sha256", "sha256"), ("bytes", "byte_length"), ("mime", "mime_type")):
                 require(media[mid].get(a, b[k]) == b[k], DIGEST, "Media binding does not match")
+            check_isolation(media[mid], b["sha256"], accessible)
         seen = set()
         for r in l.get("media_releases", []):
             key = (r["media_sha256"], r["audience"])
@@ -253,6 +259,9 @@ def check_graph(m, layers, disclosures, signatures, *, registry=None, approved_p
             require(features[s[-64:]], BAD, "Missing feature")
         else:
             require(s[11:] in disclosures or s[11:] in pd, DISC, "Missing disclosure")
+            dependent |= s[11:] in ledger_disclosures
+    if dependent and state == "intact":
+        state = "authorized_pruned"
     current = None
     if len(m["head_ids"]) == 1:
         lid = m["head_ids"][0]
@@ -284,6 +293,7 @@ def check_context(ctx):
         "approved_hints",
         "approved_external",
         "approved_preview",
+        "non_audio_previews",
         "approved_extension",
         "approved_feature",
         "approved_absence_metadata",
@@ -352,7 +362,9 @@ def authorize(m, layers, objects, state, ctx):
         if d["status"] == "embedded":
             require(active(layers, m["genesis_id"], d["sha256"], ctx), DENY, "No active grant")
         if d["status"] == "external":
-            require(d["sha256"] in ctx.get("approved_external", ()), DENY, "Unapproved resolver")
+            require(
+                sha256_jcs_hex(d) in ctx.get("approved_external", ()), DENY, "Unapproved resolver"
+            )
         if d["status"] not in ("external", "embedded"):
             allowed = {"id", "status", "absence_kind", "attributed_to"}
             if d["id"] in ctx.get("approved_absence_metadata", ()):
@@ -381,6 +393,9 @@ def authorize(m, layers, objects, state, ctx):
                     DENY,
                     "Disclosure policy",
                 )
-            if role == "preview" and e["media_type"].lower().startswith("audio/"):
+            if role == "preview" and (
+                e["media_type"].lower().startswith("audio/")
+                or h not in ctx.get("non_audio_previews", ())
+            ):
                 require(active(layers, m["genesis_id"], h, ctx), DENY, "Unreleased preview")
     return True
