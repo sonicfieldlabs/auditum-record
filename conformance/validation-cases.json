@@ -9,7 +9,21 @@
     "source=\\\\server\\recording.wav",
     "source:../private/recording.wav",
     "field【https://localhost/audio】",
-    "location:\ufeffhttp://127.0.0.1/private"
+    "location:\ufeffhttp://127.0.0.1/private",
+    "..\\private\\clip.wav",
+    ".\\private\\clip.wav",
+    "\\Users\\Example\\private\\clip.wav",
+    "C:private\\clip.wav",
+    "C:clip.wav",
+    "~alice/private/clip.wav",
+    "~alice\\private\\clip.wav",
+    "private\\clip.wav",
+    "https://archive.example.org/repo/-/raw/main/clip.wav /private/clip.wav"
+  ],
+  "safe_external_resolvers": [
+    "https://archive.example.org/repo/-/raw/main/clip.wav",
+    "https://[2606:4700:4700::1111]/repo/-/raw/main/clip.wav",
+    "https://archive.example.org/~alice/clip.wav"
   ],
   "restricted_statuses": ["ephemeral_local", "withheld", "absent"],
   "valid_uri": [

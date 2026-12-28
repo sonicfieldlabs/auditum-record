@@ -63,23 +63,25 @@ export function safeResolver(uri: string, digest?: string) {
     parts.every((s) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(s))
   );
 }
+const LOCAL_RE =
+  /(?:^|[^a-z0-9_/\\])(?:[a-z]:[\\/]|~[a-z0-9._-]*[\\/]|\.{1,2}[\\/]|\\\\|file:)|(?:^|[^a-z0-9_:/\\+.-])[a-z]:[^\x00-\x20\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"'<>()[\]{}:]|(?:^|[^a-z0-9_:/\\])[\\/]|:(?:\/(?!\/)|\\)|[a-z0-9_.-]\\[a-z0-9_.-]/i;
+const URI_RE =
+  /(?<![a-z0-9_])(?:[a-z][a-z0-9+.-]*:\/\/|cas:)[^\x00-\x20\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"'<>]+/gi;
+
 export function unsafe(obj: unknown, restricted = false): boolean {
   if (typeof obj === "string") {
     // Mirror the ASCII identifier boundaries and Unicode separators in the Python codec.
-    // Keep the slash after a bracketed HTTPS authority inside its URL.
-    const paths = obj.includes("]")
-      ? obj.replace(/https:\/\/\[[0-9a-fA-F:.]+\]/g, "https://host")
-      : obj;
-    if (
-      /(?:^|[^a-z0-9_\/\\])(?:[a-z]:[\\/]|~[/\\]|\.{1,2}\/|\\\\|file:)|(?:^|[^a-z0-9_:/\\])\/|:\/(?!\/)/i.test(
-        paths,
-      )
-    )
-      return true;
-    for (const uri of obj.match(
-      /(?<![a-z0-9_])(?:[a-z][a-z0-9+.-]*:\/\/|cas:)[^\x00-\x20\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"'<>]+/gi,
-    ) ?? [])
-      if (restricted || !(safeResolver(uri) || /^cas:sha256:[0-9a-f]{64}$/.test(uri))) return true;
+    // Scrub validated safe external/CAS URIs before local-path scanning so URL path
+    // segments such as "/-/" are not misread as standalone filesystem paths.
+    let badUri = false;
+    const paths = obj.replace(URI_RE, (uri) => {
+      if (restricted || !(safeResolver(uri) || /^cas:sha256:[0-9a-f]{64}$/.test(uri))) {
+        badUri = true;
+        return uri;
+      }
+      return "URI";
+    });
+    if (badUri || LOCAL_RE.test(paths)) return true;
     return (
       restricted && ["path", "resolvers", "resolver_uri", "url", "uri"].includes(obj.toLowerCase())
     );

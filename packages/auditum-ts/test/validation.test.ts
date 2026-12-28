@@ -140,12 +140,45 @@ test("external approval commits to the complete reviewed descriptor", async () =
   );
 });
 
+for (const resolver of cases.safe_external_resolvers)
+  test("approved external resolver with valid URI separators exports " + resolver, async () => {
+    const { manifest, layers } = await a.unpackAuditum(archive(15));
+    const d = manifest.media[0]!;
+    assert.ok(d.status === "embedded");
+    const descriptor = {
+      id: d.id,
+      sha256: d.sha256,
+      bytes: d.bytes,
+      mime: d.mime,
+      status: "external" as const,
+      resolvers: [resolver],
+    };
+    const packed = await a.packAuditum({
+      layers: [...layers.values()],
+      projection: "thin",
+      media: [descriptor],
+    });
+    const context = { ...ctx, approved_external: [(await a.sha256Jcs(descriptor)).sha256] };
+    assert.ok((await a.verifyAuditumBytes(packed)).valid);
+    assert.ok(await a.authorizeExport(packed, context));
+    const projected = await a.projectAuditum(packed, {
+      targetProjection: "thin",
+      authority: "gate",
+      context,
+    });
+    assert.ok(await a.authorizeExport(projected.bytes, context));
+  });
+
 for (const value of cases.unsafe_public_text)
   test("reject local text in final export " + JSON.stringify(value), async () => {
     const { entries, manifest } = await a.unpackAuditum(archive(1));
     entries.set("manifest.json", a.canonicalizeJcsBytes({ ...manifest, logical_ids: [value] }));
     assert.ok((await a.verifyAuditumEntries(entries)).valid);
     await assert.rejects(a.authorizeExport(entries, ctx), denied);
+    await assert.rejects(
+      a.projectAuditum(entries, { targetProjection: "redacted", authority: "gate", context: ctx }),
+      denied,
+    );
   });
 
 for (const status of cases.restricted_statuses)

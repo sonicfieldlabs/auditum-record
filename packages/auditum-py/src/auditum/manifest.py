@@ -80,10 +80,14 @@ def strings(obj):
 
 
 # Explicit ASCII identifier boundaries make punctuation, Unicode spaces and BOM
-# delimiters in both runtimes. A scheme's :// is not an absolute file path.
+# delimiters in both runtimes. Validated safe external/CAS URIs are scrubbed
+# before local-path scanning so URL path segments like "/-/" are not misread as
+# standalone filesystem paths.
 _LOCAL = re.compile(
-    r"(?:^|[^a-z0-9_/\\])(?:[a-z]:[\\/]|~[/\\]|\.{1,2}/|\\\\|file:)"
-    r"|(?:^|[^a-z0-9_:/\\])/|:/(?!/)",
+    r"(?:^|[^a-z0-9_/\\])(?:[a-z]:[\\/]|~[a-z0-9._-]*[\\/]|\.{1,2}[\\/]|\\\\|file:)"
+    r"|(?:^|[^a-z0-9_:/\\+.-])[a-z]:[^\x00-\x20\x85\xa0\u1680\u2000-\u200a"
+    r"\u2028\u2029\u202f\u205f\u3000\ufeff\"'<>()[\]{}:]"
+    r"|(?:^|[^a-z0-9_:/\\])[\\/]|:(?:/(?!/)|\\)|[a-z0-9_.-]\\[a-z0-9_.-]",
     re.I | re.ASCII,
 )
 _URI = re.compile(
@@ -94,14 +98,19 @@ _URI = re.compile(
 
 
 def unsafe_text(s, restricted=False):
-    # A slash after a bracketed HTTPS authority belongs to the URL. Keep the
-    # original address for resolver validation below.
-    paths = re.sub(r"https://\[[0-9a-fA-F:.]+\]", "https://host", s) if "]" in s else s
-    if _LOCAL.search(paths):
+    bad_uri = False
+
+    def _scrub_uri(match):
+        nonlocal bad_uri
+        uri = match.group(0)
+        if restricted or not (safe_resolver(uri) or re.fullmatch(r"cas:sha256:[0-9a-f]{64}", uri)):
+            bad_uri = True
+            return uri
+        return "URI"
+
+    paths = _URI.sub(_scrub_uri, s)
+    if bad_uri or _LOCAL.search(paths):
         return True
-    for uri in _URI.findall(s):
-        if restricted or not (safe_resolver(uri) or re.fullmatch("cas:sha256:[0-9a-f]{64}", uri)):
-            return True
     return restricted and s.lower() in ("path", "resolvers", "resolver_uri", "url", "uri")
 
 

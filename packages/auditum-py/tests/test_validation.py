@@ -102,6 +102,23 @@ def test_external_approval_binds_destination(tmp_path):
     assert a.authorize_export(root, dict(CTX, approved_external=[a.sha256_jcs_hex(d)]))
 
 
+@pytest.mark.parametrize("resolver", CASES["safe_external_resolvers"])
+def test_approved_external_resolvers_with_special_segments_export(tmp_path, resolver):
+    root = tmp_path / "thin"
+    m = unpack(15, root)
+    d = m["media"][0]
+    (root / d.pop("path")).unlink()
+    d.update(status="external", resolvers=[resolver])
+    m["projection"] = "thin"
+    sync(root, m)
+    ctx = dict(CTX, approved_external=[a.sha256_jcs_hex(d)])
+    assert a.verify(root).ok
+    assert a.authorize_export(root, ctx)
+    out = tmp_path / "projected"
+    a.project(root, out, target_projection="thin", authority="gate", context=ctx)
+    assert a.authorize_export(out, ctx)
+
+
 @pytest.mark.parametrize("value", CASES["unsafe_public_text"])
 def test_scan_whole_export(tmp_path, value):
     root = tmp_path / "export"
@@ -110,6 +127,11 @@ def test_scan_whole_export(tmp_path, value):
     sync(root, m)
     assert a.verify(root).ok
     refused(root, CTX)
+    with pytest.raises(a.AuditumError) as exc:
+        a.project(
+            root, tmp_path / "redacted", target_projection="redacted", authority="gate", context=CTX
+        )
+    assert exc.value.code == a.AUDITUM_E_MISSING_MEDIA_RELEASE
 
 
 @pytest.mark.parametrize("status", CASES["restricted_statuses"])
