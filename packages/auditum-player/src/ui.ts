@@ -99,8 +99,8 @@ function formatMs(ms: number): string {
   const totalSec = Math.floor(safe / 1000);
   const mins = Math.floor(totalSec / 60);
   const secs = totalSec % 60;
-  const tenths = Math.floor((safe % 1000) / 100);
-  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}.${tenths}`;
+  const millis = safe % 1000;
+  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}.${String(millis).padStart(3, "0")}`;
 }
 
 function formatBytes(n: number | null): string {
@@ -197,6 +197,7 @@ export function mountAuditumPlayer(): void {
     selectedDagNodeId = next.genesisId;
     selectedTrackId = next.tracks.find((t) => t.playableLocal)?.id ?? next.tracks[0]?.id ?? null;
     activeAperture = null;
+    loopAperture = false;
     currentTimeMs = 0;
 
     renderHeader();
@@ -405,6 +406,8 @@ export function mountAuditumPlayer(): void {
         b.type = "button";
         b.addEventListener("click", () => {
           selectedTrackId = track.id;
+          activeAperture = null;
+          loopAperture = false;
           void renderStage();
         });
         switcher.appendChild(b);
@@ -444,7 +447,11 @@ export function mountAuditumPlayer(): void {
     });
     rateLabel.appendChild(rateSelect);
 
-    const loopBtn = el("button", `chip-btn${loopAperture ? " is-active" : ""}`, "Loop active aperture: OFF");
+    const loopBtn = el(
+      "button",
+      `chip-btn${loopAperture ? " is-active" : ""}`,
+      `Loop active aperture: ${loopAperture ? "ON" : "OFF"}`,
+    );
     loopBtn.type = "button";
     loopBtn.addEventListener("click", () => {
       loopAperture = !loopAperture;
@@ -1035,8 +1042,8 @@ export function mountAuditumPlayer(): void {
     }
   }
 
-  async function openFile(file: File): Promise<void> {
-    const gen = ++loadGeneration;
+  async function openFile(file: File, reservedGen?: number): Promise<void> {
+    const gen = reservedGen ?? ++loadGeneration;
     setStatus("VERIFYING…", "idle");
     const next = await openAuditumSession(file, { sourceName: file.name });
     if (gen !== loadGeneration) {
@@ -1133,8 +1140,12 @@ export function mountAuditumPlayer(): void {
     window.launchQueue.setConsumer(async (params) => {
       const handle = params.files?.[0];
       if (handle) {
+        const gen = ++loadGeneration;
         const file = await handle.getFile();
-        await openFile(file);
+        if (gen !== loadGeneration) {
+          return;
+        }
+        await openFile(file, gen);
       }
     });
   }

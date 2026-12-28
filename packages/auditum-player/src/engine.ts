@@ -54,7 +54,7 @@ import {
 export type PlayerMode = "audio" | "trajectory" | "inscription" | "absence";
 
 export const EMPTY_MEDIA_NEUTRAL_FALLBACK =
-  "No media attached — metadata and timeline available.";
+  "No media attached. No absence reason recorded.";
 
 export interface ApertureCue {
   readonly id: string;
@@ -774,7 +774,7 @@ export async function openAuditumSession(
       authority: null,
       timestamp: createdAt,
       targetRef: manifest.genesis_id,
-      basis: "not_retained",
+      basis: null,
     });
   }
 
@@ -1193,8 +1193,16 @@ export async function openAuditumSession(
       });
 
   const hasPlayableAudio = tracks.some((t) => t.playableLocal);
+  const hasMediaAbsenceRecord = absences.some(
+    (a) =>
+      a.category === "refusal" ||
+      a.category === "withheld_media" ||
+      a.category === "ephemeral_media" ||
+      a.category === "absent_media" ||
+      a.category === "pruned_ancestor",
+  );
   const emptyMediaFallback =
-    tracks.length === 0 && absences.length === 0 ? EMPTY_MEDIA_NEUTRAL_FALLBACK : null;
+    tracks.length === 0 && !hasMediaAbsenceRecord ? EMPTY_MEDIA_NEUTRAL_FALLBACK : null;
 
   const recommendedMode: PlayerMode = hasPlayableAudio
     ? "audio"

@@ -30,6 +30,15 @@ const MIME_BY_EXT = {
 
 const STRICT_RANGE_RE = /^bytes=(\d*)-(\d*)$/;
 
+/**
+ * Parse a single RFC 9110 §14.1.2 byte range (`bytes=start-end`, `bytes=start-`,
+ * or `bytes=-suffix`) with strict ASCII decimal digits.
+ *
+ * Per RFC 9110 §14.1.2, an explicit `end` >= `totalLength` is valid and clamped
+ * to `totalLength - 1` (required so fixed-window probes such as `bytes=0-4095`
+ * succeed on smaller archives), while non-safe-integer bounds, `start >= totalLength`,
+ * `end < start`, or any range against a 0-byte representation return `{ invalid: true }` (416).
+ */
 export function parseHttpRangeHeader(header, totalLength) {
   if (!header || typeof header !== "string") {
     return null;
@@ -117,23 +126,6 @@ export function createPlayerServer({
   vectorsRoot = vectorsDir,
   allowCorsOrigin = "*",
 } = {}) {
-  const etagCache = new Map();
-
-  function computeStrongEtag(filePath, stat) {
-    const key = `${filePath}:${stat.size}:${stat.mtimeMs}`;
-    const cached = etagCache.get(key);
-    if (cached) {
-      return cached;
-    }
-    const digest = crypto.createHash("sha256").update(fs.readFileSync(filePath)).digest("hex");
-    const etag = `"${digest}"`;
-    if (etagCache.size > 256) {
-      etagCache.clear();
-    }
-    etagCache.set(key, etag);
-    return etag;
-  }
-
   return http.createServer((req, res) => {
     const method = req.method ?? "GET";
     if (method === "OPTIONS") {
@@ -172,10 +164,22 @@ export function createPlayerServer({
     }
 
     const { filePath, stat } = resolved;
+    let bodyBytes;
+    try {
+      bodyBytes = fs.readFileSync(filePath);
+    } catch {
+      res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
+      res.end("Not Found");
+      return;
+    }
+
     const ext = path.extname(filePath).toLowerCase();
     const contentType = MIME_BY_EXT[ext] ?? "application/octet-stream";
-    const strongEtag = computeStrongEtag(filePath, stat);
+    // Compute strong ETag directly from the exact snapshot bytes being served so
+    // same-size/same-mtime replacements never collide under a stale validator.
+    const strongEtag = `"${crypto.createHash("sha256").update(bodyBytes).digest("hex")}"`;
     const lastModified = stat.mtime.toUTCString();
+    const totalLen = bodyBytes.byteLength;
     const baseHeaders = {
       "Content-Type": contentType,
       "Accept-Ranges": "bytes",
@@ -192,38 +196,38 @@ export function createPlayerServer({
       ifRange === null || ifRange === strongEtag || ifRange === lastModified;
 
     if (rangeHeader && ifRangeMatches) {
-      const parsed = parseHttpRangeHeader(rangeHeader, stat.size);
+      const parsed = parseHttpRangeHeader(rangeHeader, totalLen);
       if (!parsed || parsed.invalid) {
         res.writeHead(416, {
           ...baseHeaders,
-          "Content-Range": `bytes */${stat.size}`,
+          "Content-Range": `bytes */${totalLen}`,
         });
         res.end();
         return;
       }
-      const chunkLen = parsed.end - parsed.start + 1;
+      const slice = bodyBytes.subarray(parsed.start, parsed.end + 1);
       res.writeHead(206, {
         ...baseHeaders,
-        "Content-Range": `bytes ${parsed.start}-${parsed.end}/${stat.size}`,
-        "Content-Length": String(chunkLen),
+        "Content-Range": `bytes ${parsed.start}-${parsed.end}/${totalLen}`,
+        "Content-Length": String(slice.byteLength),
       });
       if (method === "HEAD") {
         res.end();
         return;
       }
-      fs.createReadStream(filePath, { start: parsed.start, end: parsed.end }).pipe(res);
+      res.end(slice);
       return;
     }
 
     res.writeHead(200, {
       ...baseHeaders,
-      "Content-Length": String(stat.size),
+      "Content-Length": String(totalLen),
     });
     if (method === "HEAD") {
       res.end();
       return;
     }
-    fs.createReadStream(filePath).pipe(res);
+    res.end(bodyBytes);
   });
 }
 

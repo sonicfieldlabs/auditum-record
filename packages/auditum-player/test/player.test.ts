@@ -352,6 +352,20 @@ test("vendor-neutrality, license parity, and OS standards validation", () => {
 
   const ianaText = fs.readFileSync(path.join(STANDARDS_DIR, "iana-vnd-auditum-zip.txt"), "utf8");
   assert.ok(ianaText.includes("Restrictions on usage: N/A"));
+
+  // Validate Freedesktop XML and macOS UTI plist syntax & key declarations directly
+  const xmlPath = path.join(STANDARDS_DIR, "freedesktop/application-vnd-auditum+zip.xml");
+  const plistPath = path.join(STANDARDS_DIR, "macos/Info-uti-snippet.plist");
+  const xmlText = fs.readFileSync(xmlPath, "utf8");
+  assert.ok(xmlText.includes('type="application/vnd.auditum+zip"'));
+  assert.ok(xmlText.includes('pattern="*.auditum"'));
+  execFileSync("xmllint", ["--noout", xmlPath], { stdio: "ignore" });
+  const plistText = fs.readFileSync(plistPath, "utf8");
+  assert.ok(plistText.includes("<string>org.auditum.archive</string>"));
+  assert.ok(plistText.includes("<string>application/vnd.auditum+zip</string>"));
+  if (process.platform === "darwin") {
+    execFileSync("plutil", ["-lint", plistPath], { stdio: "ignore" });
+  }
 });
 
 test("Phase 3 audit regressions: skipped signatures, ETag mismatch, honest absence, release declarations, coalesced Range, and server hardening", async () => {
@@ -374,11 +388,13 @@ test("Phase 3 audit regressions: skipped signatures, ETag mismatch, honest absen
   const pos12 = await openAuditumSession(readVector("pos-12-markdown-suppressed.auditum"));
   assert.equal(pos12.proseSuppressed, true);
   assert.equal(pos12.absences.some((a) => a.category === "withheld_media"), false);
+  assert.equal(pos12.absences.find((a) => a.category === "prose_suppressed")?.basis, null);
+  assert.equal(pos12.emptyMediaFallback, EMPTY_MEDIA_NEUTRAL_FALLBACK);
 
   const pos19 = await openAuditumSession(readVector("pos-19-markdown-escaped.auditum"));
   assert.equal(pos19.durationMs, 0);
   assert.equal(pos19.absences.length, 0);
-  assert.equal(pos19.emptyMediaFallback, EMPTY_MEDIA_NEUTRAL_FALLBACK);
+  assert.equal(pos19.emptyMediaFallback, "No media attached. No absence reason recorded.");
 
   // P3-4: Release declarations stay unassessed without claiming host authorization
   const pos14 = await openAuditumSession(readVector("pos-14-concurrent-revocation.auditum"));
@@ -529,12 +545,26 @@ test("Phase 3 audit regressions: skipped signatures, ETag mismatch, honest absen
       `pos-17 should coalesce into <=10 requests, got ${p17.transport.rangeStats?.requestsIssued}`,
     );
 
-    // Server emits strong ETag & honors If-Range mismatch (returns 200)
-    const etagResp = await fetch(`${sBase}/vectors/pos-02-bioacoustics-audiomoth-birdnet-redacted.auditum`, {
-      headers: { Range: "bytes=0-15", "If-Range": '"wrong-etag"' },
+    // Server emits strong ETag directly from file bytes (same-size/same-mtime replacement changes ETag!)
+    const mutablePath = path.join(tmpDir, "mutable.bin");
+    fs.writeFileSync(mutablePath, Buffer.from("AAAAAAAAAAAAAAAA"));
+    const fixedTime = new Date("2026-12-28T12:00:00Z");
+    fs.utimesSync(mutablePath, fixedTime, fixedTime);
+    const r1 = await fetch(`${sBase}/mutable.bin`, { headers: { Range: "bytes=0-3" } });
+    assert.equal(r1.status, 206);
+    const etag1 = r1.headers.get("etag");
+    assert.ok(etag1 && etag1.startsWith('"'));
+    fs.writeFileSync(mutablePath, Buffer.from("BBBBBBBBBBBBBBBB"));
+    fs.utimesSync(mutablePath, fixedTime, fixedTime);
+    const r2 = await fetch(`${sBase}/mutable.bin`, {
+      headers: { Range: "bytes=4-7", "If-Range": etag1 },
     });
-    assert.equal(etagResp.status, 200);
-    assert.ok(etagResp.headers.get("etag")?.startsWith('"'));
+    assert.equal(r2.status, 200, "Same-size same-mtime replacement must change ETag and break If-Range");
+    assert.notEqual(r2.headers.get("etag"), etag1);
+
+    // RFC 9110 §14.1.2 explicit end >= size clamps cleanly on valid start; start >= size is 416
+    assert.deepEqual(parseHttpRangeHeader("bytes=0-984", 984), { start: 0, end: 983 });
+    assert.deepEqual(parseHttpRangeHeader("bytes=984-990", 984), { invalid: true });
 
     // Malformed percent-encoding -> 400; symlink escape -> 404; 0-byte Range -> 416; huge end -> 416
     assert.equal((await fetch(`${sBase}/%ZZ`)).status, 400);
