@@ -10,10 +10,14 @@ import sys
 from pathlib import Path
 from typing import Any, Sequence
 
-from .collections import validate_collection
+from . import __version__
+from .citations import format_auditum_citation, parse_auditum_citation
+from .collections import evaluate_score_at_time, score_duration_ms, validate_collection
+from .container import load_container
 from .dag import (
     append_layer,
     diff_records,
+    forget_items,
     fork_branch,
     init_bundle,
     inspect_record,
@@ -22,9 +26,16 @@ from .dag import (
     unpack,
     verify,
 )
+from .embeddings import compare_embeddings, extract_embeddings
 from .errors import AuditumError
 from .jcs import parse_json_strict
-from .sidecar import create_sidecar, materialize_sidecar, verify_sidecar_media
+from .sidecar import (
+    create_sidecar,
+    materialize_sidecar,
+    probe_audio_headers,
+    verify_sidecar_media,
+)
+from .sign import encode_public_key_b64url, generate_ed25519_keypair, key_fingerprint
 
 
 def _load_layer_arg(layer_file: str | None, layer_json: str | None) -> dict[str, Any]:
@@ -165,14 +176,18 @@ def _cmd_inspect(args: argparse.Namespace) -> int:
 
 
 def _cmd_verify(args: argparse.Namespace) -> int:
-    report = verify(args.path, verify_signatures=not args.skip_signatures)
+    policies = [Path(p) for p in args.policy] if args.policy else None
+    report = verify(args.path, verify_signatures=not args.skip_signatures, policies=policies)
     if args.json:
         print(json.dumps(report.to_dict(), indent=2))
     else:
         if report.ok:
+            pol_info = ""
+            if report.policy_conformance is not None:
+                pol_info = f", policy={report.policy_conformance['status']}"
             print(
                 f"{report.assurance} ({report.pruning}): {args.path} ({report.layer_count} layers, {report.media_count} media, "
-                f"{report.disclosure_count} disclosures, {report.signatures_verified}/{report.signature_count} sigs verified)"
+                f"{report.disclosure_count} disclosures, {report.signatures_verified}/{report.signature_count} sigs verified{pol_info})"
             )
             for w in report.warnings:
                 print(f"  WARN [{w.code}]: {w.message}", file=sys.stderr)
@@ -324,10 +339,285 @@ def _cmd_project(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_forget(args: argparse.Namespace) -> int:
+    lid, manifest = forget_items(
+        args.bundle_dir,
+        pruned_layer_ids=args.prune_layer or [],
+        pruned_media_sha256=args.prune_media or [],
+        pruned_disclosure_ids=args.prune_disclosure or [],
+        pruned_feature_sha256=args.prune_feature or [],
+        authority=args.authority,
+        reason=args.reason,
+        created_at=args.created_at,
+        signing_private_key=_signing_key(args),
+    )
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "forgetting_layer_id": lid,
+                    "projection": manifest["projection"],
+                    "head_ids": manifest["head_ids"],
+                },
+                indent=2,
+            )
+        )
+    else:
+        print(f"Pruned items with forgetting receipt {lid} (projection={manifest['projection']})")
+    return 0
+
+
+def _cmd_embeddings(args: argparse.Namespace) -> int:
+    items = extract_embeddings(args.path)
+    rows = []
+    for emb in items:
+        row: dict[str, Any] = {
+            "layer_id": emb.layer_id,
+            "path": emb.path,
+            "space_id": emb.space_id,
+            "dimensions": len(emb.vector),
+            "space": dict(emb.space),
+        }
+        if args.include_vectors:
+            row["vector"] = list(emb.vector)
+        rows.append(row)
+    if args.json:
+        print(json.dumps({"count": len(rows), "embeddings": rows}, indent=2))
+    else:
+        print(f"Extracted {len(rows)} embedding(s) from {args.path}")
+        for r in rows:
+            print(
+                f"  - {r['space']['model']} ({r['dimensions']}D, metric={r['space']['metric']}) "
+                f"space={r['space_id'][:16]}.. layer={r['layer_id'][:19]}.."
+            )
+    return 0
+
+
+def _cmd_similarity(args: argparse.Namespace) -> int:
+    embs_a = extract_embeddings(args.path_a)
+    embs_b = extract_embeddings(args.path_b)
+    matches = []
+    for ea in embs_a:
+        for eb in embs_b:
+            score = compare_embeddings(ea, eb)
+            if score is not None:
+                matches.append(
+                    {
+                        "space_id": ea.space_id,
+                        "model": ea.space["model"],
+                        "layer_a": ea.layer_id,
+                        "layer_b": eb.layer_id,
+                        "cosine_similarity": score,
+                    }
+                )
+    if args.json:
+        print(json.dumps({"matches": matches, "comparable_pairs": len(matches)}, indent=2))
+    else:
+        if not matches:
+            print("No comparable same-space cosine embeddings found.")
+        for m in matches:
+            print(f"{m['model']} (space={m['space_id'][:16]}..): cosine={m['cosine_similarity']:.6f}")
+    return 0 if matches else 1
+
+
+def _cmd_verify_sidecar(args: argparse.Namespace) -> int:
+    res = verify_sidecar_media(
+        args.auditum_path,
+        args.audio_path,
+        media_id=args.media_id,
+        verify_signatures=not args.skip_signatures,
+    )
+    if args.json:
+        print(json.dumps(res, indent=2))
+    else:
+        print(
+            f"Verified sidecar {args.auditum_path} <-> {args.audio_path} "
+            f"(media_id={res['media_id']}, sha256={res['sha256'][:16]}.., {res['bytes']} B)"
+        )
+    return 0
+
+
+def _cmd_eval_score(args: argparse.Namespace) -> int:
+    raw = Path(args.collection_path).read_bytes()
+    doc = parse_json_strict(raw, path=args.collection_path)
+    state = evaluate_score_at_time(doc, args.at_ms)
+    state["duration_ms"] = score_duration_ms(doc)
+    if args.json:
+        print(json.dumps(state, indent=2))
+    else:
+        print(
+            f"t={state['time_ms']}ms / {state['duration_ms']}ms | "
+            f"coded_silence={state['coded_silence_active']} | "
+            f"audible={len(state['audible_sound_cues'])} | "
+            f"suppressed={len(state['suppressed_sound_cues'])} | "
+            f"absent={len(state['absent_sound_cues'])}"
+        )
+    return 0
+
+
+def _cmd_keygen(args: argparse.Namespace) -> int:
+    raw_priv, raw_pub = generate_ed25519_keypair()
+    pub_b64 = encode_public_key_b64url(raw_pub)
+    fp = key_fingerprint(raw_pub)
+    out_path_str: str | None = None
+    if args.out:
+        out_path = Path(args.out)
+        if out_path.exists() and not args.overwrite:
+            raise ValueError(f"Key output already exists: {out_path}")
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(str(out_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(raw_priv if args.raw else (raw_priv.hex() + "\n").encode("ascii"))
+        os.chmod(out_path, 0o600)
+        out_path_str = str(out_path)
+    payload: dict[str, Any] = {
+        "public_key": pub_b64,
+        "key_fingerprint": fp,
+    }
+    if out_path_str is not None:
+        payload["private_key_file"] = out_path_str
+    elif args.json:
+        payload["private_key_hex"] = raw_priv.hex()
+    if args.json:
+        print(json.dumps(payload, indent=2))
+    else:
+        print(f"Fingerprint: {fp}")
+        print(f"Public key:  {pub_b64}")
+        if out_path_str:
+            print(f"Private key: {out_path_str} (mode 0600)")
+        else:
+            print(f"Private hex: {raw_priv.hex()}")
+    return 0
+
+
+def _parse_range_pair(raw: str, *, as_int: bool) -> tuple[Any, Any]:
+    if "-" not in raw:
+        raise ValueError(f"Expected start-end range, got {raw!r}")
+    a_str, b_str = raw.split("-", 1)
+    if as_int:
+        return (int(a_str), int(b_str))
+    return (int(a_str) if "." not in a_str else float(a_str), int(b_str) if "." not in b_str else float(b_str))
+
+
+def _cmd_cite(args: argparse.Namespace) -> int:
+    if args.parse:
+        parsed = parse_auditum_citation(args.parse)
+        if args.json:
+            print(json.dumps(parsed, indent=2))
+        else:
+            print(f"genesis_id: {parsed['genesis_id']}")
+            if parsed["layer_id"]:
+                print(f"layer_id:   {parsed['layer_id']}")
+            if parsed["media_id"]:
+                print(f"media_id:   {parsed['media_id']}")
+            if parsed["time_range_ms"]:
+                print(f"time_ms:    {parsed['time_range_ms'][0]}-{parsed['time_range_ms'][1]}")
+            if parsed["sample_range"]:
+                print(f"samples:    {parsed['sample_range'][0]}-{parsed['sample_range'][1]}")
+        return 0
+
+    genesis_id = args.genesis
+    if args.path:
+        cont = load_container(args.path)
+        genesis_id = cont.manifest["genesis_id"]
+    if not genesis_id:
+        raise ValueError("Provide either an archive path, --genesis, or --parse")
+    t_range = _parse_range_pair(args.time_ms, as_int=False) if args.time_ms else None
+    s_range = _parse_range_pair(args.samples, as_int=True) if args.samples else None
+    urn = format_auditum_citation(
+        genesis_id,
+        layer_id=args.layer,
+        media_id=args.media,
+        time_range_ms=t_range,
+        sample_range=s_range,
+    )
+    if args.json:
+        print(json.dumps({"urn": urn, **parse_auditum_citation(urn)}, indent=2))
+    else:
+        print(urn)
+    return 0
+
+
+def _cmd_probe_audio(args: argparse.Namespace) -> int:
+    info = probe_audio_headers(args.audio_path)
+    if args.json:
+        print(json.dumps(info, indent=2))
+    else:
+        print(
+            f"{args.audio_path}: format={info.get('format')} mime={info.get('mime')} "
+            f"sr={info.get('sample_rate_hz')} ch={info.get('channels')} "
+            f"bits={info.get('bit_depth')} dur_ms={info.get('duration_ms')}"
+        )
+    return 0
+
+
+def _cmd_sidecar(args: argparse.Namespace) -> int:
+    out, manifest, genesis_id = create_sidecar(
+        args.audio_path,
+        args.output_path,
+        subject=args.subject,
+        media_id=args.media_id,
+        mime=args.media_mime,
+        created_at=args.created_at,
+        occurred_at=args.occurred_at,
+        time_zone=args.time_zone,
+        profiles=args.profile or [],
+        logical_ids=args.logical_id or [],
+        include_markdown=not args.no_markdown,
+        overwrite=args.overwrite,
+    )
+    if args.json:
+        print(json.dumps({"path": str(out), "genesis_id": genesis_id, "manifest": manifest}, indent=2))
+    else:
+        print(f"Created sidecar {out} (genesis_id={genesis_id})")
+    return 0
+
+
+def _cmd_materialize(args: argparse.Namespace) -> int:
+    out, manifest = materialize_sidecar(
+        args.auditum_path,
+        args.audio_path,
+        args.output_path,
+        media_id=args.media_id,
+        overwrite=args.overwrite,
+    )
+    if args.json:
+        print(json.dumps({"path": str(out), "manifest": manifest}, indent=2))
+    else:
+        print(f"Materialized {out} (projection={manifest['projection']})")
+    return 0
+
+
+def _cmd_validate_collection(args: argparse.Namespace) -> int:
+    raw = Path(args.collection_path).read_bytes()
+    doc = parse_json_strict(raw, path=args.collection_path)
+    col = validate_collection(doc)
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "ok": True,
+                    "collection_id": col["collection_id"],
+                    "kind": col.get("collection_kind"),
+                },
+                indent=2,
+            )
+        )
+    else:
+        print(f"Valid auditum.collection/1: {col['collection_id']} ({len(col['members'])} member(s))")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="auditum",
         description="Reference CLI for Auditum Record (auditum/1) containers and DAGs.",
+    )
+    parser.add_argument(
+        "-V",
+        "--version",
+        action="version",
+        version=f"%(prog)s {__version__}",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -365,6 +655,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_ver = sub.add_parser("verify", help="Verify a .auditum archive or .auditum.d/ bundle")
     p_ver.add_argument("path", help="Input .auditum or .auditum.d/ path")
+    p_ver.add_argument(
+        "--policy",
+        action="append",
+        help="Path to an external LISTENING.md or auditum.policy/1 JSON policy to enforce",
+    )
     p_ver.add_argument("--skip-signatures", action="store_true")
     p_ver.add_argument("--json", action="store_true")
     p_ver.set_defaults(func=_cmd_verify)
@@ -400,7 +695,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_app.add_argument("--created-at", help="RFC 3339 creation timestamp")
     p_app.add_argument("--listener-type", choices=["human", "model", "sensor", "ensemble"])
     p_app.add_argument("--listener-id", help="Listener identifier (for quick observation append)")
-    p_app.add_argument("--time-basis", choices=["media_offset_ms", "utc_iso", "unanchored"])
+    p_app.add_argument("--time-basis", choices=["media_offset_ms", "media_sample", "utc_iso", "unanchored"])
     p_app.add_argument("--summary", help="Observation summary")
     _key_options(p_app)
     p_app.add_argument("--signer-label", help="Optional signer label for signature metadata")
@@ -464,6 +759,39 @@ def build_parser() -> argparse.ArgumentParser:
     p_proj.add_argument("--json", action="store_true")
     p_proj.set_defaults(func=_cmd_project)
 
+    p_fgt = sub.add_parser(
+        "forget", help="Prune layers/media/disclosures/features and append a forgetting tombstone"
+    )
+    p_fgt.add_argument("bundle_dir", help="Target unpacked .auditum.d/ bundle directory")
+    p_fgt.add_argument("--prune-layer", action="append", help="Layer ID (sha256:<hex>) to prune")
+    p_fgt.add_argument("--prune-media", action="append", help="Media SHA-256 hex digest to prune")
+    p_fgt.add_argument(
+        "--prune-disclosure", action="append", help="Disclosure ID (sha256:<hex>) to prune"
+    )
+    p_fgt.add_argument(
+        "--prune-feature", action="append", help="Feature SHA-256 hex digest to prune"
+    )
+    p_fgt.add_argument("--authority", required=True, help="Claimed forgetting authority")
+    p_fgt.add_argument("--reason", required=True, help="Content-free forgetting reason")
+    p_fgt.add_argument("--created-at", help="RFC 3339 timestamp")
+    _key_options(p_fgt)
+    p_fgt.add_argument("--json", action="store_true")
+    p_fgt.set_defaults(func=_cmd_forget)
+
+    p_emb = sub.add_parser("embeddings", help="Extract verified float32 embeddings from a record")
+    p_emb.add_argument("path")
+    p_emb.add_argument("--include-vectors", action="store_true")
+    p_emb.add_argument("--json", action="store_true")
+    p_emb.set_defaults(func=_cmd_embeddings)
+
+    p_sim = sub.add_parser(
+        "similarity", help="Compute verified same-space cosine similarity between two records"
+    )
+    p_sim.add_argument("path_a")
+    p_sim.add_argument("path_b")
+    p_sim.add_argument("--json", action="store_true")
+    p_sim.set_defaults(func=_cmd_similarity)
+
     p_side = sub.add_parser(
         "sidecar", help="Create a lightweight external-binding .auditum sidecar for an audio file"
     )
@@ -482,6 +810,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_side.add_argument("--json", action="store_true")
     p_side.set_defaults(func=_cmd_sidecar)
 
+    p_vside = sub.add_parser(
+        "verify-sidecar", help="Verify a .auditum sidecar against its sibling audio file"
+    )
+    p_vside.add_argument("auditum_path")
+    p_vside.add_argument("audio_path")
+    p_vside.add_argument("--media-id", default="m0")
+    p_vside.add_argument("--skip-signatures", action="store_true")
+    p_vside.add_argument("--json", action="store_true")
+    p_vside.set_defaults(func=_cmd_verify_sidecar)
+
     p_mat = sub.add_parser(
         "materialize", help="Embed a verified sibling audio file into a self-contained .auditum"
     )
@@ -498,55 +836,40 @@ def build_parser() -> argparse.ArgumentParser:
     p_col.add_argument("--json", action="store_true")
     p_col.set_defaults(func=_cmd_validate_collection)
 
+    p_score = sub.add_parser(
+        "eval-score", help="Evaluate an auditum.collection/1 listening_score at a playhead time"
+    )
+    p_score.add_argument("collection_path")
+    p_score.add_argument("--at-ms", type=float, required=True, help="Playhead timestamp in milliseconds")
+    p_score.add_argument("--json", action="store_true")
+    p_score.set_defaults(func=_cmd_eval_score)
+
+    p_kg = sub.add_parser("keygen", help="Generate a new Ed25519 keypair (requires auditum[crypto])")
+    p_kg.add_argument("--out", help="Write owner-only (0600) private seed file to this path")
+    p_kg.add_argument("--raw", action="store_true", help="Write raw 32-byte binary seed instead of hex")
+    p_kg.add_argument("--overwrite", action="store_true")
+    p_kg.add_argument("--json", action="store_true")
+    p_kg.set_defaults(func=_cmd_keygen)
+
+    p_cite = sub.add_parser("cite", help="Format or parse a normative urn:auditum:sha256:... citation")
+    p_cite.add_argument("path", nargs="?", help="Optional .auditum or .auditum.d/ path to read genesis_id from")
+    p_cite.add_argument("--genesis", help="Explicit genesis_id (sha256:<64-hex>)")
+    p_cite.add_argument("--layer", help="Optional layer_id (sha256:<64-hex>)")
+    p_cite.add_argument("--media", help="Optional media_id")
+    p_cite.add_argument("--time-ms", help="Optional millisecond range <start>-<end>")
+    p_cite.add_argument("--samples", help="Optional sample range <start>-<end>")
+    p_cite.add_argument("--parse", help="Parse and validate an existing urn:auditum:sha256:... citation")
+    p_cite.add_argument("--json", action="store_true")
+    p_cite.set_defaults(func=_cmd_cite)
+
+    p_probe = sub.add_parser(
+        "probe-audio", help="Probe RIFF/RF64/BWF or FLAC headers using stdlib only"
+    )
+    p_probe.add_argument("audio_path")
+    p_probe.add_argument("--json", action="store_true")
+    p_probe.set_defaults(func=_cmd_probe_audio)
+
     return parser
-
-
-def _cmd_sidecar(args: argparse.Namespace) -> int:
-    out, manifest, genesis_id = create_sidecar(
-        args.audio_path,
-        args.output_path,
-        subject=args.subject,
-        media_id=args.media_id,
-        mime=args.media_mime,
-        created_at=args.created_at,
-        occurred_at=args.occurred_at,
-        time_zone=args.time_zone,
-        profiles=args.profile or [],
-        logical_ids=args.logical_id or [],
-        include_markdown=not args.no_markdown,
-        overwrite=args.overwrite,
-    )
-    if args.json:
-        print(json.dumps({"path": str(out), "genesis_id": genesis_id, "manifest": manifest}, indent=2))
-    else:
-        print(f"Created sidecar {out} (genesis_id={genesis_id})")
-    return 0
-
-
-def _cmd_materialize(args: argparse.Namespace) -> int:
-    out, manifest = materialize_sidecar(
-        args.auditum_path,
-        args.audio_path,
-        args.output_path,
-        media_id=args.media_id,
-        overwrite=args.overwrite,
-    )
-    if args.json:
-        print(json.dumps({"path": str(out), "manifest": manifest}, indent=2))
-    else:
-        print(f"Materialized {out} (projection={manifest['projection']})")
-    return 0
-
-
-def _cmd_validate_collection(args: argparse.Namespace) -> int:
-    raw = Path(args.collection_path).read_bytes()
-    doc = parse_json_strict(raw, path=args.collection_path)
-    col = validate_collection(doc)
-    if args.json:
-        print(json.dumps({"ok": True, "collection_id": col["collection_id"], "kind": col.get("collection_kind")}, indent=2))
-    else:
-        print(f"Valid auditum.collection/1: {col['collection_id']} ({len(col['members'])} member(s))")
-    return 0
 
 
 def main(argv: Sequence[str] | None = None) -> int:

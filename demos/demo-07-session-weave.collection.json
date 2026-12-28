@@ -1,0 +1,173 @@
+{
+  "schema": "auditum.collection/1",
+  "collection_id": "showcase:multi-role-session-weave-2026",
+  "collection_kind": "session_weave",
+  "missing_member_policy": "surface_absence",
+  "title": "Multi-Role Listening Session Weave (Moves, Cross-Encounter Ties & Honest Forgetting)",
+  "description": "Tier 2 auditum.collection/1 session weave linking five verified showcase encounters alongside one forgotten encounter and one withheld encounter across listening, reasoning, sounding, decision, and evaluation moves.",
+  "created_at": "2026-12-28T16:10:00Z",
+  "profiles": [
+    "auditum.collection/1",
+    "auditum.governance/1",
+    "auditum.acoulogy/1"
+  ],
+  "members": [
+    {
+      "genesis_id": "sha256:e538bdaa1d0432b59c2984efba4999badd9c7ffa19d5bb7c74cccac2a940a895",
+      "status": "present",
+      "head_ids": [
+        "sha256:bddb16143db4d7608c30ddfa256356bcb38e4d2ce1511da9711caa38bee0572e"
+      ],
+      "role": "field_bioacoustics",
+      "relative_path": "demo-01-bioacoustics-redacted.auditum"
+    },
+    {
+      "genesis_id": "sha256:fb05e4961f8cb9f439f4be29be3636d89374553514a335d09bff8a6d492ebc82",
+      "status": "present",
+      "head_ids": [
+        "sha256:600dbcc6669440afaf58e43d112537a35c729bc9cfb8a396c2d9c5c89386f8e0"
+      ],
+      "role": "acoulogy_swarm",
+      "relative_path": "demo-02-multi-mode-acoulogy.auditum"
+    },
+    {
+      "genesis_id": "sha256:5476297368edab3cd6c919f33050422b26900489250e33ef76d9bd9d71ca9f24",
+      "status": "present",
+      "head_ids": [
+        "sha256:997d2ed816892e2bb24e412943b7aca0e91777d1e8263b149a1202434e8b2983"
+      ],
+      "role": "embedding_kinship_anchor",
+      "relative_path": "demo-03-clap-embedding-kinship.auditum"
+    },
+    {
+      "genesis_id": "sha256:ce73ef0ac002b80803e06eda236b8ebe75014e277e0a392019878c587d84fd9c",
+      "status": "present",
+      "head_ids": [
+        "sha256:b3df367ed44e296aa1251d5aa470705293501a9cb55b34f0eceab882a8bf7027"
+      ],
+      "role": "signed_custody_calibration",
+      "relative_path": "demo-04-signed-policy-custody.auditum"
+    },
+    {
+      "genesis_id": "sha256:434270b72ec99875601adab09e540e236910e0e776af0e6fcc10e9b331af2d69",
+      "status": "present",
+      "head_ids": [
+        "sha256:51476f9aa66f996c99b55715bb4ca10c547e83928ed82e552aaef3ccaab39602"
+      ],
+      "role": "quiet_hours_refusal",
+      "relative_path": "demo-05-playing-absence-refusal.auditum"
+    },
+    {
+      "genesis_id": "sha256:68a2de36e4b95d5c278bbfa365b957666aa4c2d05d68c7d145781dde8e50fa5c",
+      "status": "forgotten",
+      "absence_reason": "Pruned following participant withdrawal receipt; preserved as an explicit tombstoned member under surface_absence.",
+      "role": "pruned_field_interview"
+    },
+    {
+      "genesis_id": "sha256:49ff8d71fa2d6ca894376fbc963e44d2c2773142de37f623bf12ab6f08b6dc82",
+      "status": "withheld",
+      "absence_reason": "Ambient speech window withheld prior to export review.",
+      "role": "withheld_room_check"
+    }
+  ],
+  "ties": [
+    {
+      "from_genesis_id": "sha256:e538bdaa1d0432b59c2984efba4999badd9c7ffa19d5bb7c74cccac2a940a895",
+      "to_genesis_id": "sha256:fb05e4961f8cb9f439f4be29be3636d89374553514a335d09bff8a6d492ebc82",
+      "from_layer_id": "sha256:9f89455152ee08243a197b02e13c3a8b02c3b721e3a058f91ea7438884557b5f",
+      "to_layer_id": "sha256:600dbcc6669440afaf58e43d112537a35c729bc9cfb8a396c2d9c5c89386f8e0",
+      "from_time_range_ms": [
+        6400,
+        8600
+      ],
+      "to_time_range_ms": [
+        400,
+        8800
+      ],
+      "relation_type": "methodological_contrast",
+      "note": "Compares open human-vs-model species dispute with causal ear_swarm multi-mode reconciliation."
+    },
+    {
+      "from_genesis_id": "sha256:fb05e4961f8cb9f439f4be29be3636d89374553514a335d09bff8a6d492ebc82",
+      "to_genesis_id": "sha256:5476297368edab3cd6c919f33050422b26900489250e33ef76d9bd9d71ca9f24",
+      "from_layer_id": "sha256:0d5245fc8814e8bad19c9cc89255768b478e7ce167fbcef0d37b5fb30a5a06a6",
+      "to_layer_id": "sha256:7c36add5cfe861659bffb4321477bb83b29624d8ae31b6585d8ec6885414ee84",
+      "from_time_range_ms": [
+        0,
+        10000
+      ],
+      "to_time_range_ms": [
+        0,
+        8000
+      ],
+      "relation_type": "representation_kinship",
+      "note": "Contrasts [120, 48] low_res_spectral tensor with 512d non_invertible_summary embedding."
+    },
+    {
+      "from_genesis_id": "sha256:ce73ef0ac002b80803e06eda236b8ebe75014e277e0a392019878c587d84fd9c",
+      "to_genesis_id": "sha256:434270b72ec99875601adab09e540e236910e0e776af0e6fcc10e9b331af2d69",
+      "from_layer_id": "sha256:31918a8da75eedf4c188c84c083f3ac4d3dd3b5e94d18d9500bb7749702ba3fb",
+      "to_layer_id": "sha256:636825ee3fd7e626234432785bbd8e0da31c7720de432a1b971e1f600c19cb8c",
+      "relation_type": "policy_boundary_pair",
+      "note": "Pairs a conformant signed capture chain with a pre-capture quiet-hours refusal under auditum.policy/1."
+    },
+    {
+      "from_genesis_id": "sha256:434270b72ec99875601adab09e540e236910e0e776af0e6fcc10e9b331af2d69",
+      "to_genesis_id": "sha256:68a2de36e4b95d5c278bbfa365b957666aa4c2d05d68c7d145781dde8e50fa5c",
+      "relation_type": "absence_lineage",
+      "note": "Distinguishes pre-capture refusal (never recorded) from post-capture forgetting (pruned with tombstone)."
+    }
+  ],
+  "moves": [
+    {
+      "move_id": "m-01-listen",
+      "role": "listening",
+      "timestamp": "2026-12-28T05:50:00Z",
+      "genesis_id": "sha256:e538bdaa1d0432b59c2984efba4999badd9c7ffa19d5bb7c74cccac2a940a895",
+      "layer_id": "sha256:01cc6acfac0f1abc9251d1cce95f051f864dac8743d294ac8fe3554a3cba0950",
+      "summary": "Independent 16 kHz bioacoustics classifier pass over dawn-chorus encounter."
+    },
+    {
+      "move_id": "m-02-reason",
+      "role": "reasoning",
+      "timestamp": "2026-12-28T06:18:00Z",
+      "genesis_id": "sha256:e538bdaa1d0432b59c2984efba4999badd9c7ffa19d5bb7c74cccac2a940a895",
+      "layer_id": "sha256:9f89455152ee08243a197b02e13c3a8b02c3b721e3a058f91ea7438884557b5f",
+      "summary": "Field ornithologist opens non-destructive dispute over overlapping canopy duet at 6.4-8.6s."
+    },
+    {
+      "move_id": "m-03-sound",
+      "role": "sounding",
+      "timestamp": "2026-12-28T09:00:00Z",
+      "genesis_id": "sha256:fb05e4961f8cb9f439f4be29be3636d89374553514a335d09bff8a6d492ebc82",
+      "layer_id": "sha256:c0e739923b164fbb1383dedff4081fe5cb98c2f0ec0e4f5b7747cfa3643013e5",
+      "summary": "Acousmatic metallic strike and harmonic wash registered with spectral tensor and reduced listening."
+    },
+    {
+      "move_id": "m-04-evaluate",
+      "role": "evaluation",
+      "timestamp": "2026-12-28T11:05:00Z",
+      "genesis_id": "sha256:5476297368edab3cd6c919f33050422b26900489250e33ef76d9bd9d71ca9f24",
+      "layer_id": "sha256:997d2ed816892e2bb24e412943b7aca0e91777d1e8263b149a1202434e8b2983",
+      "summary": "512d unit-L2 embedding validated for cross-archive cosine kinship queries."
+    },
+    {
+      "move_id": "m-05-custody",
+      "role": "decision",
+      "timestamp": "2026-12-28T14:00:15Z",
+      "genesis_id": "sha256:ce73ef0ac002b80803e06eda236b8ebe75014e277e0a392019878c587d84fd9c",
+      "layer_id": "sha256:b3df367ed44e296aa1251d5aa470705293501a9cb55b34f0eceab882a8bf7027",
+      "decision_outcome": "proceed",
+      "summary": "Ed25519 custody chain and Mode B policy_constraints verified with sole-head snapshot attestation."
+    },
+    {
+      "move_id": "m-06-refuse",
+      "role": "decision",
+      "timestamp": "2026-12-28T23:15:02Z",
+      "genesis_id": "sha256:434270b72ec99875601adab09e540e236910e0e776af0e6fcc10e9b331af2d69",
+      "layer_id": "sha256:51476f9aa66f996c99b55715bb4ca10c547e83928ed82e552aaef3ccaab39602",
+      "decision_outcome": "refuse",
+      "summary": "Pre-capture privacy gate enters coded silence during UTC quiet hours; zero audio written."
+    }
+  ]
+}

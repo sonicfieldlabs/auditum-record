@@ -1,30 +1,19 @@
 // Offline app-shell Service Worker for @auditum/player.
-// Caches ONLY static shell assets — never caches user .auditum archives or Range responses,
-// and cleans up ONLY caches owned by the `auditum-player-shell-` prefix.
+// Caches ONLY static shell assets — never caches user .auditum archives, collections, or Range responses,
+// and cleans up ONLY caches owned by the player's cache prefixes.
 const CACHE_PREFIX = "auditum-player-shell-";
-const CACHE_NAME = `${CACHE_PREFIX}v1`;
+const CACHE_NAME = "auditum-player-v3";
 const SHELL_ASSETS = [
   "./",
   "./index.html",
   "./styles.css",
   "./manifest.webmanifest",
   "./icon.svg",
-  "./dist/auditum-player/src/ui.js",
-  "./dist/auditum-player/src/engine.js",
-  "./dist/auditum-player/src/range-reader.js",
-  "./dist/auditum-player/src/index.js",
-  "./dist/auditum-ts/src/index.js",
-  "./dist/auditum-ts/src/errors.js",
-  "./dist/auditum-ts/src/jcs.js",
-  "./dist/auditum-ts/src/crypto.js",
-  "./dist/auditum-ts/src/zip.js",
-  "./dist/auditum-ts/src/verify.js",
-  "./dist/auditum-ts/src/graph.js",
-  "./dist/auditum-ts/src/manifest.js",
-  "./dist/auditum-ts/src/schema.js",
-  "./dist/auditum-ts/src/markdown.js",
-  "./dist/auditum-ts/src/project.js",
-  "./dist/auditum-ts/src/types.js",
+  "./dist/engine.js",
+  "./dist/index.js",
+  "./dist/range-reader.js",
+  "./dist/ui.js",
+  "./vendor/auditum-core/index.js",
 ];
 
 self.addEventListener("install", (event) => {
@@ -40,7 +29,11 @@ self.addEventListener("activate", (event) => {
       .then((keys) =>
         Promise.all(
           keys
-            .filter((k) => k.startsWith(CACHE_PREFIX) && k !== CACHE_NAME)
+            .filter(
+              (k) =>
+                (k.startsWith(CACHE_PREFIX) || k.startsWith("auditum-player-v")) &&
+                k !== CACHE_NAME,
+            )
             .map((k) => caches.delete(k)),
         ),
       )
@@ -54,7 +47,11 @@ self.addEventListener("fetch", (event) => {
     return;
   }
   const url = new URL(req.url);
-  if (url.origin !== self.location.origin || url.pathname.endsWith(".auditum")) {
+  if (
+    url.origin !== self.location.origin ||
+    url.pathname.endsWith(".auditum") ||
+    url.pathname.endsWith(".collection.json")
+  ) {
     return;
   }
   event.respondWith(

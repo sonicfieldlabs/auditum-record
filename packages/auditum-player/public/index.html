@@ -16,38 +16,44 @@
         <span class="brand-mark" aria-hidden="true">◎</span>
         <div>
           <p class="wordmark">AUDITUM // 1</p>
-          <p class="wordmark-sub">Four-Mode Listening Instrument</p>
+          <p class="wordmark-sub">Four-Mode Listening Instrument · v1.0-draft3</p>
         </div>
       </div>
       <div class="telemetry-pills">
         <span id="status-pill" class="pill" data-tone="idle">AWAITING ARCHIVE</span>
+        <span id="policy-pill" class="pill mono" data-tone="idle" hidden></span>
         <span id="projection-pill" class="pill mono">—</span>
         <span id="transport-pill" class="pill mono">OFFLINE READY</span>
       </div>
     </header>
 
-    <section class="ingress-bar" aria-label="Archive loader">
+    <section class="ingress-bar" aria-label="Archive and collection loader">
       <label class="btn btn-accent file-trigger">
-        Open .auditum File
-        <input id="file-input" type="file" accept=".auditum,application/vnd.auditum+zip" hidden>
+        Open .auditum / Collection
+        <input id="file-input" type="file" accept=".auditum,.json,application/vnd.auditum+zip,application/json" hidden>
       </label>
       <form id="remote-form" class="remote-form">
         <input
           id="remote-url"
           class="remote-input mono"
           type="url"
-          placeholder="https://…/record.auditum (HTTP 206 Range)"
-          aria-label="Remote .auditum URL"
+          placeholder="https://…/record.auditum or .collection.json (HTTP 206 Range)"
+          aria-label="Remote .auditum or collection URL"
         >
-        <button class="btn" type="submit">Load Range URL</button>
+        <button class="btn" type="submit">Load URL</button>
       </form>
     </section>
 
-    <nav id="sample-tray" class="sample-tray" aria-label="Conformance specimens"></nav>
+    <nav id="sample-tray" class="sample-tray" aria-label="Showcase archives and collections"></nav>
 
     <section class="specimen-banner">
-      <h1 id="specimen-title" class="specimen-title">Auditum Record Instrument</h1>
-      <p id="specimen-meta" class="specimen-meta mono">Drop a .auditum archive, pick a local file, or inspect a remote Range URL.</p>
+      <div class="banner-row">
+        <div class="specimen-copy">
+          <h1 id="specimen-title" class="specimen-title">Auditum Record Instrument</h1>
+          <p id="specimen-meta" class="specimen-meta mono">Drop a .auditum archive or .collection.json, pick a local file, or inspect a remote Range URL.</p>
+        </div>
+        <div id="banner-actions" class="banner-actions"></div>
+      </div>
     </section>
 
     <nav id="mode-bar" class="mode-bar" aria-label="Playback modes"></nav>
@@ -57,10 +63,17 @@
     <div id="drop-overlay" class="drop-overlay" hidden>
       <div class="drop-box">
         <p class="eyebrow">ZERO-COPY LOCAL INGESTION</p>
-        <p class="drop-heading">Release to verify &amp; open .auditum archive</p>
+        <p class="drop-heading">Release to verify &amp; open .auditum archive or collection</p>
       </div>
     </div>
   </div>
-  <script type="module" src="./dist/auditum-player/src/ui.js"></script>
+  <script type="importmap">
+  {
+    "imports": {
+      "@auditum/core": "./vendor/auditum-core/index.js"
+    }
+  }
+  </script>
+  <script type="module" src="./dist/ui.js"></script>
 </body>
 </html>

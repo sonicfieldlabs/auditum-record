@@ -30,6 +30,9 @@
         "private_note",
         "policy_prose",
         "ungranted_summary",
+        "biometric",
+        "transcript",
+        "policy_constraints",
         "other"
       ]
     },

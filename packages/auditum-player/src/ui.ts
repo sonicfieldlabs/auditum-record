@@ -1,20 +1,27 @@
 /**
- * Browser / PWA UI controller for the four-mode Auditum Record player.
+ * Browser / PWA UI controller for the four-mode Auditum Record player
+ * and Tier 2 collection (`listening_score` / `session_weave`) inspector.
  *
- * Security invariant: all untrusted text from `.auditum` archives is rendered
- * strictly via `textContent` / DOM element creation (zero `innerHTML`).
+ * Security invariant: all untrusted text from `.auditum` archives and collections
+ * is rendered strictly via `textContent` / DOM element creation (zero `innerHTML`).
  */
 
 import {
   getActiveCuesAtTime,
   getCuesForTrack,
   getPlayableMediaBlob,
+  openAuditumCollection,
   openAuditumSession,
   openRemoteAuditumSession,
   type ApertureCue,
+  type CollectionMemberSummary,
+  type CollectionSession,
   type DagNodeModel,
+  type FeatureArtifactModel,
+  type ModelPassSummary,
   type PlayerMode,
   type PlayerSession,
+  type SpectralHeatmapPreview,
 } from "./engine.ts";
 
 interface LaunchParamsLike {
@@ -25,23 +32,44 @@ interface LaunchQueueLike {
   setConsumer(consumer: (params: LaunchParamsLike) => void | Promise<void>): void;
 }
 
+export interface SampleSpecimenDef {
+  readonly id: string;
+  readonly label: string;
+  readonly path: string;
+  readonly hint: string;
+  readonly kind: "archive" | "collection";
+}
+
+export interface ApertureLaneModel {
+  readonly key: string;
+  readonly label: string;
+  readonly subtitle: string | null;
+  readonly rows: readonly (readonly ApertureCue[])[];
+}
+
 declare global {
   interface Window {
     launchQueue?: LaunchQueueLike;
     __auditumPlayer?: {
-      openRemote(url: string, label?: string): Promise<PlayerSession>;
+      openRemote(url: string, label?: string): Promise<PlayerSession | CollectionSession>;
       openBytes(bytes: Uint8Array, name?: string): Promise<PlayerSession>;
+      openCollection(doc: unknown, name?: string): CollectionSession;
       setMode(mode: PlayerMode): void;
+      setScoreTime(timeMs: number): void;
       getState(): {
         mode: PlayerMode;
+        isCollection: boolean;
+        collectionKind: string | null;
         valid: boolean | null;
         title: string;
         recommendedMode: PlayerMode | null;
         trackCount: number;
         dagNodeCount: number;
+        modelPassCount: number;
         featureCount: number;
         absenceCount: number;
         signatureCount: number;
+        policyStatus: string | null;
         transportKind: string | null;
       };
     };
@@ -50,16 +78,56 @@ declare global {
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
-const SAMPLE_SPECIMENS: ReadonlyArray<{ id: string; label: string; file: string; hint: string }> = [
-  { id: "pos-01", label: "01 Bare Tier 0", file: "pos-01-minimal-tier0-bare.auditum", hint: "984 B" },
-  { id: "pos-02", label: "02 Bioacoustics", file: "pos-02-bioacoustics-audiomoth-birdnet-redacted.auditum", hint: "64B WAV + Birds" },
-  { id: "pos-03", label: "03 Withheld Speech", file: "pos-03-whisper-asr-redacted-speech.auditum", hint: "Withheld Speech" },
-  { id: "pos-04", label: "04 Refusal", file: "pos-04-decision-only-refusal.auditum", hint: "Playing Absence" },
-  { id: "pos-05", label: "05 Non-Audio", file: "pos-05-non-audio-inscription.auditum", hint: "Features" },
-  { id: "pos-06", label: "06 Plural Fork", file: "pos-06-plural-disagreement-fork.auditum", hint: "Disputes + Thin" },
-  { id: "pos-07", label: "07 Pruned", file: "pos-07-pruned-ancestor-forgetting.auditum", hint: "Tombstone" },
-  { id: "pos-08", label: "08 Signed Chain", file: "pos-08-ed25519-signed-chain.auditum", hint: "Ed25519 + WAV" },
-  { id: "pos-12", label: "12 Suppressed MD", file: "pos-12-markdown-suppressed.auditum", hint: "Prose Suppressed" },
+export const SAMPLE_SPECIMENS: ReadonlyArray<SampleSpecimenDef> = [
+  {
+    id: "demo-01",
+    label: "01 · Bioacoustics",
+    path: "./demos/demo-01-bioacoustics-redacted.auditum",
+    hint: "10s WAV · Dispute · Redacted GPS",
+    kind: "archive",
+  },
+  {
+    id: "demo-02",
+    label: "02 · Acoulogy Swarm",
+    path: "./demos/demo-02-multi-mode-acoulogy.auditum",
+    hint: "10s WAV · Tensor + Binary",
+    kind: "archive",
+  },
+  {
+    id: "demo-03",
+    label: "03 · CLAP 512d",
+    path: "./demos/demo-03-clap-embedding-kinship.auditum",
+    hint: "8s WAV · 512d .f32",
+    kind: "archive",
+  },
+  {
+    id: "demo-04",
+    label: "04 · Signed Custody",
+    path: "./demos/demo-04-signed-policy-custody.auditum",
+    hint: "8s WAV · 4× Ed25519 · Policy",
+    kind: "archive",
+  },
+  {
+    id: "demo-05",
+    label: "05 · Playing Absence",
+    path: "./demos/demo-05-playing-absence-refusal.auditum",
+    hint: "0 B · Coded Silence",
+    kind: "archive",
+  },
+  {
+    id: "demo-06",
+    label: "06 · Listening Score",
+    path: "./demos/demo-06-listening-score.collection.json",
+    hint: "34.5s Score · Coded Silence",
+    kind: "collection",
+  },
+  {
+    id: "demo-07",
+    label: "07 · Session Weave",
+    path: "./demos/demo-07-session-weave.collection.json",
+    hint: "7 Members · Moves & Ties",
+    kind: "collection",
+  },
 ];
 
 function el<K extends keyof HTMLElementTagNameMap>(
@@ -116,6 +184,75 @@ function formatBytes(n: number | null): string {
   return `${(n / (1024 * 1024)).toFixed(2)} MiB`;
 }
 
+function isCollectionPath(nameOrUrl: string): boolean {
+  const clean = nameOrUrl.split("?")[0]?.split("#")[0]?.toLowerCase() ?? "";
+  return clean.endsWith(".collection.json") || clean.endsWith(".json");
+}
+
+function safeDownloadStem(name: string): string {
+  const stem = name.replace(/\.auditum$/i, "").replace(/[^a-zA-Z0-9._-]+/g, "-").replace(/^-+|-+$/g, "");
+  return stem || "auditum";
+}
+
+/**
+ * Group timed aperture cues into non-overlapping horizontal swimlanes by
+ * listener (or dispute/tier category) so concurrent observations visibly
+ * diverge rather than hiding behind one another.
+ */
+export function buildApertureLanes(
+  timedCues: readonly ApertureCue[],
+  durMs: number,
+): ApertureLaneModel[] {
+  const groups = new Map<string, { label: string; subtitle: string | null; cues: ApertureCue[] }>();
+  for (const cue of timedCues) {
+    if (cue.tStartMs === null) {
+      continue;
+    }
+    const isDispute = cue.layerKind === "dispute";
+    const key = isDispute
+      ? "dispute"
+      : `${cue.actorName}::${cue.tierCategory ?? cue.tier ?? cue.actorType}`;
+    const label = isDispute ? "Dispute" : cue.actorName;
+    const subtitle = isDispute ? "open / plural" : (cue.tierCategory ?? cue.actorType);
+    const group = groups.get(key) ?? { label, subtitle, cues: [] };
+    group.cues.push(cue);
+    groups.set(key, group);
+  }
+
+  const lanes: ApertureLaneModel[] = [];
+  for (const [key, group] of groups.entries()) {
+    const sorted = [...group.cues].sort((a, b) => {
+      const sa = a.tStartMs ?? 0;
+      const sb = b.tStartMs ?? 0;
+      if (sa !== sb) return sa - sb;
+      const ea = a.tEndMs ?? Math.min(durMs, sa + 200);
+      const eb = b.tEndMs ?? Math.min(durMs, sb + 200);
+      return ea - eb;
+    });
+    const rows: ApertureCue[][] = [];
+    const rowEnds: number[] = [];
+    for (const cue of sorted) {
+      const start = cue.tStartMs ?? 0;
+      const end = cue.tEndMs ?? Math.min(durMs, start + Math.max(200, durMs * 0.06));
+      let placed = false;
+      for (let i = 0; i < rows.length; i++) {
+        if (start >= (rowEnds[i] ?? 0)) {
+          rows[i]!.push(cue);
+          rowEnds[i] = end;
+          placed = true;
+          break;
+        }
+      }
+      if (!placed) {
+        rows.push([cue]);
+        rowEnds.push(end);
+      }
+    }
+    lanes.push({ key, label: group.label, subtitle: group.subtitle, rows });
+  }
+  return lanes;
+}
+
 export function mountAuditumPlayer(): void {
   const root = document.getElementById("player-root");
   if (!root) {
@@ -123,7 +260,10 @@ export function mountAuditumPlayer(): void {
   }
 
   let session: PlayerSession | null = null;
+  let collectionSession: CollectionSession | null = null;
   let activeMode: PlayerMode = "audio";
+  let activeSpecimenId: string | null = null;
+  let activeSourceUrl: string | null = null;
   let selectedDagNodeId: string | null = null;
   let selectedTrackId: string | null = null;
   let activeAperture: ApertureCue | null = null;
@@ -131,16 +271,22 @@ export function mountAuditumPlayer(): void {
   let currentObjectUrl: string | null = null;
   let audioEl: HTMLAudioElement | null = null;
   let currentTimeMs = 0;
+  let scoreTimeMs = 0;
   let absencePlaying = false;
   let absenceTimerId: number | null = null;
   let absenceLastTick = 0;
+  let scorePlaying = false;
+  let scoreTimerId: number | null = null;
+  let scoreLastTick = 0;
   let loadGeneration = 0;
 
   const statusPill = document.getElementById("status-pill")!;
+  const policyPill = document.getElementById("policy-pill");
   const projectionPill = document.getElementById("projection-pill")!;
   const transportPill = document.getElementById("transport-pill")!;
   const specimenTitle = document.getElementById("specimen-title")!;
   const specimenMeta = document.getElementById("specimen-meta")!;
+  const bannerActions = document.getElementById("banner-actions");
   const modeBar = document.getElementById("mode-bar")!;
   const stage = document.getElementById("stage")!;
   const fileInput = document.getElementById("file-input") as HTMLInputElement;
@@ -148,6 +294,8 @@ export function mountAuditumPlayer(): void {
   const remoteInput = document.getElementById("remote-url") as HTMLInputElement;
   const sampleTray = document.getElementById("sample-tray")!;
   const dropOverlay = document.getElementById("drop-overlay")!;
+
+  const sampleButtons = new Map<string, HTMLButtonElement>();
 
   function revokeMediaUrl(): void {
     if (currentObjectUrl) {
@@ -170,7 +318,43 @@ export function mountAuditumPlayer(): void {
     }
   }
 
+  function stopScoreClock(): void {
+    scorePlaying = false;
+    if (scoreTimerId !== null) {
+      window.clearInterval(scoreTimerId);
+      scoreTimerId = null;
+    }
+  }
+
+  function syncSpecimenHighlight(): void {
+    for (const [id, btn] of sampleButtons.entries()) {
+      const active = id === activeSpecimenId;
+      btn.classList.toggle("is-active", active);
+      if (active) {
+        btn.setAttribute("aria-current", "true");
+      } else {
+        btn.removeAttribute("aria-current");
+      }
+    }
+  }
+
+  function detectSpecimenId(urlOrName: string | null): string | null {
+    if (!urlOrName) {
+      return null;
+    }
+    for (const s of SAMPLE_SPECIMENS) {
+      const filename = s.path.split("/").pop() ?? s.path;
+      if (urlOrName === s.id || urlOrName.endsWith(filename)) {
+        return s.id;
+      }
+    }
+    return null;
+  }
+
   function switchMode(nextMode: PlayerMode): void {
+    if (collectionSession) {
+      return;
+    }
     if (activeMode !== nextMode) {
       if (activeMode === "audio") {
         revokeMediaUrl();
@@ -189,10 +373,38 @@ export function mountAuditumPlayer(): void {
     statusPill.dataset.tone = tone;
   }
 
-  async function loadSession(next: PlayerSession): Promise<void> {
+  function setPolicyBadge(
+    label: string | null,
+    tone: "idle" | "ok" | "signed" | "warn" | "error" = "idle",
+  ): void {
+    if (!policyPill) {
+      return;
+    }
+    if (!label) {
+      policyPill.hidden = true;
+      policyPill.textContent = "";
+      policyPill.dataset.tone = "idle";
+      return;
+    }
+    policyPill.hidden = false;
+    policyPill.textContent = label;
+    policyPill.dataset.tone = tone;
+  }
+
+  async function loadSession(
+    next: PlayerSession,
+    meta: { sourceUrl?: string | null; specimenId?: string | null } = {},
+  ): Promise<void> {
     revokeMediaUrl();
     stopAbsenceClock();
+    stopScoreClock();
+    collectionSession = null;
     session = next;
+    activeSourceUrl = meta.sourceUrl ?? null;
+    activeSpecimenId =
+      meta.specimenId !== undefined
+        ? meta.specimenId
+        : detectSpecimenId(meta.sourceUrl ?? next.transport.sourceName);
     activeMode = next.recommendedMode;
     selectedDagNodeId = next.genesisId;
     selectedTrackId = next.tracks.find((t) => t.playableLocal)?.id ?? next.tracks[0]?.id ?? null;
@@ -200,18 +412,144 @@ export function mountAuditumPlayer(): void {
     loopAperture = false;
     currentTimeMs = 0;
 
+    syncSpecimenHighlight();
     renderHeader();
     renderModeBar();
     await renderStage();
   }
 
+  function loadCollection(
+    next: CollectionSession,
+    meta: { sourceUrl?: string | null; specimenId?: string | null } = {},
+  ): void {
+    revokeMediaUrl();
+    stopAbsenceClock();
+    stopScoreClock();
+    session = null;
+    collectionSession = next;
+    activeSourceUrl = meta.sourceUrl ?? null;
+    activeSpecimenId =
+      meta.specimenId !== undefined
+        ? meta.specimenId
+        : detectSpecimenId(meta.sourceUrl ?? next.sourceName);
+    scoreTimeMs = 0;
+
+    syncSpecimenHighlight();
+    renderHeader();
+    renderModeBar();
+    renderCollectionStage(next);
+  }
+
+  function renderBannerActions(): void {
+    if (!bannerActions) {
+      return;
+    }
+    clear(bannerActions);
+
+    if (session && session.markdown && !session.proseSuppressed) {
+      const dlBtn = el("button", "btn btn-sm", "Download AUDITUM.md");
+      dlBtn.type = "button";
+      dlBtn.addEventListener("click", () => {
+        if (!session) return;
+        const blob = new Blob([session.markdown], { type: "text/markdown; charset=utf-8" });
+        const url = URL.createObjectURL(blob);
+        const a = el("a");
+        a.href = url;
+        a.download = `${safeDownloadStem(session.transport.sourceName)}-AUDITUM.md`;
+        a.click();
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+        dlBtn.textContent = "Downloaded AUDITUM.md";
+        window.setTimeout(() => {
+          dlBtn.textContent = "Download AUDITUM.md";
+        }, 1800);
+      });
+      bannerActions.appendChild(dlBtn);
+    }
+
+    if (
+      activeSourceUrl &&
+      (window.location.protocol === "http:" || window.location.protocol === "https:")
+    ) {
+      const copyBtn = el("button", "btn btn-sm", "Copy ?src= link");
+      copyBtn.type = "button";
+      copyBtn.addEventListener("click", () => {
+        const shareUrl = new URL(window.location.href);
+        shareUrl.searchParams.set("src", activeSourceUrl!);
+        const text = shareUrl.toString();
+        const clip = navigator.clipboard;
+        if (clip && typeof clip.writeText === "function") {
+          void clip.writeText(text).then(
+            () => {
+              copyBtn.textContent = "Copied ?src= link";
+              window.setTimeout(() => {
+                copyBtn.textContent = "Copy ?src= link";
+              }, 1800);
+            },
+            () => {
+              copyBtn.textContent = "Copy unavailable";
+            },
+          );
+        } else {
+          remoteInput.value = text;
+          copyBtn.textContent = "URL placed in input";
+          window.setTimeout(() => {
+            copyBtn.textContent = "Copy ?src= link";
+          }, 1800);
+        }
+      });
+      bannerActions.appendChild(copyBtn);
+    }
+  }
+
   function renderHeader(): void {
+    if (collectionSession) {
+      const c = collectionSession;
+      const kindLabel = c.collectionKind.replace(/_/g, " ").toUpperCase();
+      setStatus(
+        `COLLECTION · ${kindLabel}`,
+        c.absentMemberCount > 0 ? "warn" : "ok",
+      );
+      if (c.collection.policy_ref) {
+        setPolicyBadge(`POLICY REF: ${c.collection.policy_ref.policy_id}`, "warn");
+      } else {
+        setPolicyBadge(null);
+      }
+      projectionPill.textContent = `MISSING POLICY: ${c.missingMemberPolicy.toUpperCase()}`;
+      transportPill.textContent = `${c.members.length} MEMBERS · ${c.presentMemberCount} PRESENT / ${c.absentMemberCount} ABSENT`;
+      specimenTitle.textContent = c.title;
+      const metaParts: string[] = [
+        `collection ${c.collectionId}`,
+        c.createdAt,
+      ];
+      if (c.durationMs > 0) {
+        metaParts.push(`score ${formatMs(c.durationMs)}`);
+      }
+      if (c.moves.length > 0) {
+        metaParts.push(`${c.moves.length} moves`);
+      }
+      if (c.ties.length > 0) {
+        metaParts.push(`${c.ties.length} ties`);
+      }
+      if (c.profiles.length > 0) {
+        metaParts.push(`profiles: ${c.profiles.join(", ")}`);
+      }
+      if (c.orientationSha256) {
+        metaParts.push(`orientation: ${c.orientationSha256.slice(0, 12)}…`);
+      }
+      specimenMeta.textContent = metaParts.join("  ·  ");
+      renderBannerActions();
+      return;
+    }
+
     if (!session) {
       setStatus("AWAITING ARCHIVE", "idle");
+      setPolicyBadge(null);
       projectionPill.textContent = "—";
       transportPill.textContent = "OFFLINE READY";
       specimenTitle.textContent = "Auditum Record Instrument";
-      specimenMeta.textContent = "Drop a .auditum archive, pick a local file, or inspect a remote Range URL.";
+      specimenMeta.textContent =
+        "Drop a .auditum archive or .collection.json, pick a local file, or inspect a remote Range URL.";
+      renderBannerActions();
       return;
     }
 
@@ -226,7 +564,23 @@ export function mountAuditumPlayer(): void {
       setStatus("VERIFIED · SHA-256", "ok");
     }
 
-    projectionPill.textContent = session.projection ? `PROJECTION: ${session.projection.toUpperCase()}` : "UNVERIFIED";
+    const pc = session.policyConformance;
+    if (!pc) {
+      setPolicyBadge(null);
+    } else if (pc.status === "conformant") {
+      setPolicyBadge(`POLICY: CONFORMANT (${pc.checked_policies.length})`, "signed");
+    } else if (pc.status === "violated") {
+      setPolicyBadge(`POLICY: VIOLATED (${pc.violations.length})`, "error");
+    } else {
+      setPolicyBadge(
+        `POLICY: EXTERNAL (${pc.unverified_external_policies.length} UNVERIFIED)`,
+        "warn",
+      );
+    }
+
+    projectionPill.textContent = session.projection
+      ? `PROJECTION: ${session.projection.toUpperCase()}`
+      : "UNVERIFIED";
 
     const t = session.transport;
     if (t.rangeStats && t.sourceKind === "http-range") {
@@ -245,6 +599,9 @@ export function mountAuditumPlayer(): void {
     if (session.headIds.length > 0) {
       parts.push(`${session.headIds.length} head${session.headIds.length === 1 ? "" : "s"}`);
     }
+    if (session.currentSnapshot) {
+      parts.push("snapshot attested");
+    }
     if (session.createdAt) {
       parts.push(session.createdAt);
     }
@@ -252,16 +609,58 @@ export function mountAuditumPlayer(): void {
       parts.push(`profiles: ${session.profiles.join(", ")}`);
     }
     specimenMeta.textContent = parts.join("  ·  ") || t.sourceName;
+    renderBannerActions();
   }
 
   function renderModeBar(): void {
     clear(modeBar);
+
+    if (collectionSession) {
+      const c = collectionSession;
+      const stats: ReadonlyArray<{ num: string; label: string; count: string; active: boolean }> = [
+        {
+          num: "C1",
+          label: c.collectionKind === "listening_score" ? "Listening Score" : "Collection View",
+          count: c.durationMs > 0 ? formatMs(c.durationMs) : c.collectionKind,
+          active: true,
+        },
+        {
+          num: "C2",
+          label: "Present / Absent",
+          count: `${c.presentMemberCount}/${c.absentMemberCount}`,
+          active: false,
+        },
+        {
+          num: "C3",
+          label: "Score Tracks / Moves",
+          count: `${c.scoreTracks.length || c.moves.length}`,
+          active: false,
+        },
+        {
+          num: "C4",
+          label: "Cross-Encounter Ties",
+          count: `${c.ties.length}`,
+          active: false,
+        },
+      ];
+      for (const st of stats) {
+        const chip = el("div", `mode-tab is-static${st.active ? " is-active" : ""}`);
+        chip.appendChild(el("span", "mode-num", st.num));
+        chip.appendChild(el("span", "mode-label", st.label));
+        chip.appendChild(el("span", "mode-count", st.count));
+        modeBar.appendChild(chip);
+      }
+      return;
+    }
+
     const defs: ReadonlyArray<{ mode: PlayerMode; num: string; label: string; count: string }> = [
       {
         mode: "audio",
         num: "01",
         label: "Audio & Apertures",
-        count: session ? `${session.tracks.filter((t) => t.playableLocal).length}/${session.tracks.length}` : "0",
+        count: session
+          ? `${session.tracks.filter((t) => t.playableLocal).length}/${session.tracks.length}`
+          : "0",
       },
       {
         mode: "trajectory",
@@ -302,28 +701,44 @@ export function mountAuditumPlayer(): void {
     clear(stage);
     const panel = el("section", "landing-panel");
     const hero = el("div", "landing-hero");
-    hero.appendChild(el("p", "eyebrow", "AUDITUM/1 · STANDALONE LISTENING INSTRUMENT"));
+    hero.appendChild(el("p", "eyebrow", "AUDITUM/1 · V1.0-DRAFT3 STANDALONE INSTRUMENT"));
     hero.appendChild(
       el(
         "h2",
         "landing-heading",
-        "Play, read, inspect, and witness absence inside any .auditum archive.",
+        "Play, read, inspect, and witness absence inside any .auditum archive or collection.",
       ),
     );
     hero.appendChild(
       el(
         "p",
         "landing-copy",
-        "Runs entirely in your browser with zero dependencies and zero WASM. Local archives stream zero-copy via File.slice(); remote archives inspect and play over HTTP 206 Range requests.",
+        "Runs entirely in your browser with zero dependencies and zero WASM. Local archives stream zero-copy via File.slice(); remote archives verify and seek over HTTP 206 Range requests; Tier 2 listening scores and session weaves inspect offline.",
       ),
     );
 
     const grid = el("div", "mode-preview-grid");
     const cards: ReadonlyArray<[string, string, string]> = [
-      ["01 · Audio & Apertures", "Zero-copy STORED media slices", "Seek and loop time-bounded observations with 64-byte alignment and SHA-256 verification."],
-      ["02 · Listening Trajectory", "Merkle DAG & plural heads", "Inspect genesis, disputes, forks, Ed25519 signatures, disclosures, and canonical AUDITUM.md."],
-      ["03 · Trans-Register", "Non-audio & feature artifacts", "Read feature vectors with sparklines, capture apparatus, claim bases, and extension profiles."],
-      ["04 · Playing Absence", "Honest silence & refusals", "Witness pre-capture refusals, withheld speech, ephemeral slots, and forgetting tombstones."],
+      [
+        "01 · Audio & Apertures",
+        "Multi-lane time-aligned listening",
+        "Seek and loop concurrent human and model apertures on separate swimlanes with 64-byte aligned zero-copy slices.",
+      ],
+      [
+        "02 · Listening Trajectory",
+        "Merkle DAG, passes & policy custody",
+        "Inspect model passes, mode_frame, input_rendition disclosures, Ed25519 custody signatures, and auditum.policy/1 conformance.",
+      ],
+      [
+        "03 · Trans-Register",
+        "Embeddings, spectral tensors & codes",
+        "Inspect 512d CLAP embeddings, quantized spectral tensors, non-executable binary_code grammars, and reconstructability bounds.",
+      ],
+      [
+        "04 · Playing Absence",
+        "Coded silence, refusals & weaves",
+        "Witness pre-capture refusals, route_decision coded silence, withheld speech, forgetting tombstones, and Tier 2 listening scores.",
+      ],
     ];
     for (const [title, sub, desc] of cards) {
       const c = el("article", "preview-card");
@@ -403,7 +818,11 @@ export function mountAuditumPlayer(): void {
     if (playableTracks.length > 1) {
       const switcher = el("div", "track-switcher");
       for (const track of playableTracks) {
-        const b = el("button", `chip-btn${track.id === currentTrack.id ? " is-active" : ""}`, `${track.id} (${track.mime})`);
+        const b = el(
+          "button",
+          `chip-btn${track.id === currentTrack.id ? " is-active" : ""}`,
+          `${track.id} (${track.mime})`,
+        );
         b.type = "button";
         b.addEventListener("click", () => {
           selectedTrackId = track.id;
@@ -429,7 +848,11 @@ export function mountAuditumPlayer(): void {
     audioEl.preload = "metadata";
     audioEl.src = currentObjectUrl;
 
-    const timeReadout = el("div", "time-readout mono", `00:00.0 / ${formatMs(currentTrack.durationMs ?? s.durationMs)}`);
+    const timeReadout = el(
+      "div",
+      "time-readout mono",
+      `00:00.000 / ${formatMs(currentTrack.durationMs ?? s.durationMs)}`,
+    );
     const controlsRow = el("div", "controls-row");
     const rateLabel = el("label", "rate-label", "Rate ");
     const rateSelect = el("select", "rate-select");
@@ -467,40 +890,77 @@ export function mountAuditumPlayer(): void {
     playerShell.appendChild(controlsRow);
     deck.appendChild(playerShell);
 
-    // Interactive acoustic aperture timeline bar
-    const timelineWrap = el("div", "aperture-timeline");
+    // Multi-lane interactive acoustic aperture timeline
     const durMs = Math.max(1, currentTrack.durationMs ?? s.durationMs ?? 1000);
-    const playheadBar = el("div", "timeline-playhead");
-    timelineWrap.appendChild(playheadBar);
-
     const trackCues = getCuesForTrack(s, currentTrack.id);
     const timedCues = trackCues.filter((c) => c.tStartMs !== null);
-    for (const cue of timedCues) {
-      const start = cue.tStartMs ?? 0;
-      const end = cue.tEndMs ?? Math.min(durMs, start + Math.max(200, durMs * 0.06));
-      const leftPct = Math.max(0, Math.min(98, (start / durMs) * 100));
-      const widthPct = Math.max(2, Math.min(100 - leftPct, ((end - start) / durMs) * 100));
-      const seg = el("button", `aperture-seg basis-${cue.basis}`);
-      seg.type = "button";
-      seg.style.left = `${leftPct}%`;
-      seg.style.width = `${widthPct}%`;
-      seg.title = `${cue.label} (${formatMs(start)}–${formatMs(end)})`;
-      seg.appendChild(el("span", "seg-label", cue.label));
-      seg.addEventListener("click", () => {
-        activeAperture = cue;
-        if (audioEl) {
-          audioEl.currentTime = start / 1000;
-          void audioEl.play().catch(() => {});
+    const lanes = buildApertureLanes(timedCues, durMs);
+
+    const timelineContainer = el("div", "aperture-lanes-shell");
+    const playheadBars: HTMLElement[] = [];
+
+    if (lanes.length === 0) {
+      const emptyTimeline = el("div", "aperture-timeline");
+      const playheadBar = el("div", "timeline-playhead");
+      playheadBars.push(playheadBar);
+      emptyTimeline.appendChild(playheadBar);
+      timelineContainer.appendChild(emptyTimeline);
+    } else {
+      for (const lane of lanes) {
+        const laneEl = el("div", "aperture-lane");
+        laneEl.dataset.laneKey = lane.key;
+
+        const gutter = el("div", "lane-gutter");
+        gutter.appendChild(el("span", "lane-title", lane.label));
+        if (lane.subtitle) {
+          gutter.appendChild(el("span", "lane-subtitle mono", lane.subtitle));
         }
-      });
-      timelineWrap.appendChild(seg);
+
+        const trackArea = el("div", "lane-track");
+        const playheadBar = el("div", "timeline-playhead");
+        playheadBars.push(playheadBar);
+        trackArea.appendChild(playheadBar);
+
+        for (const rowCues of lane.rows) {
+          const rowEl = el("div", "lane-row");
+          for (const cue of rowCues) {
+            const start = cue.tStartMs ?? 0;
+            const end = cue.tEndMs ?? Math.min(durMs, start + Math.max(200, durMs * 0.06));
+            const leftPct = Math.max(0, Math.min(98, (start / durMs) * 100));
+            const widthPct = Math.max(2, Math.min(100 - leftPct, ((end - start) / durMs) * 100));
+            const seg = el("button", `aperture-seg basis-${cue.basis}`);
+            seg.type = "button";
+            seg.style.left = `${leftPct}%`;
+            seg.style.width = `${widthPct}%`;
+            seg.title = `${cue.label} (${formatMs(start)}–${formatMs(end)} · ${cue.actorName} · ${cue.basis})`;
+            seg.appendChild(el("span", "seg-label", cue.label));
+            seg.addEventListener("click", () => {
+              activeAperture = cue;
+              if (audioEl) {
+                audioEl.currentTime = start / 1000;
+                void audioEl.play().catch(() => {});
+              }
+            });
+            rowEl.appendChild(seg);
+          }
+          trackArea.appendChild(rowEl);
+        }
+
+        laneEl.appendChild(gutter);
+        laneEl.appendChild(trackArea);
+        timelineContainer.appendChild(laneEl);
+      }
     }
-    deck.appendChild(timelineWrap);
+    deck.appendChild(timelineContainer);
 
     // Live active cue banner
     const liveCueBox = el("div", "live-cue-box");
     liveCueBox.appendChild(el("span", "eyebrow", "ACTIVE APERTURE"));
-    const liveCueText = el("p", "live-cue-text", "Select an aperture segment or play audio to synchronize observations.");
+    const liveCueText = el(
+      "p",
+      "live-cue-text",
+      "Select any lane segment or play audio to synchronize plural observations.",
+    );
     liveCueBox.appendChild(liveCueText);
     deck.appendChild(liveCueBox);
 
@@ -509,11 +969,20 @@ export function mountAuditumPlayer(): void {
         return;
       }
       currentTimeMs = audioEl.currentTime * 1000;
-      const total = Number.isFinite(audioEl.duration) && audioEl.duration > 0 ? audioEl.duration * 1000 : durMs;
+      const total =
+        Number.isFinite(audioEl.duration) && audioEl.duration > 0 ? audioEl.duration * 1000 : durMs;
       timeReadout.textContent = `${formatMs(currentTimeMs)} / ${formatMs(total)}`;
-      playheadBar.style.left = `${Math.max(0, Math.min(100, (currentTimeMs / Math.max(1, total)) * 100))}%`;
+      const pct = `${Math.max(0, Math.min(100, (currentTimeMs / Math.max(1, total)) * 100))}%`;
+      for (const bar of playheadBars) {
+        bar.style.left = pct;
+      }
 
-      if (loopAperture && activeAperture && activeAperture.tStartMs !== null && activeAperture.tEndMs !== null) {
+      if (
+        loopAperture &&
+        activeAperture &&
+        activeAperture.tStartMs !== null &&
+        activeAperture.tEndMs !== null
+      ) {
         if (currentTimeMs >= activeAperture.tEndMs) {
           audioEl.currentTime = activeAperture.tStartMs / 1000;
         }
@@ -521,7 +990,9 @@ export function mountAuditumPlayer(): void {
 
       const active = getActiveCuesAtTime(s, currentTimeMs, currentTrack.id);
       if (active.length > 0) {
-        liveCueText.textContent = active.map((c) => `${c.label} (${c.basis} · ${c.actorName})`).join("  |  ");
+        liveCueText.textContent = active
+          .map((c) => `${c.label} (${c.basis} · ${c.actorName})`)
+          .join("  |  ");
       } else {
         liveCueText.textContent = "No timed observation cue at current playhead.";
       }
@@ -533,9 +1004,24 @@ export function mountAuditumPlayer(): void {
       ["Media ID", currentTrack.id],
       ["MIME", currentTrack.mime],
       ["Path", currentTrack.path ?? "—"],
-      ["Byte Slice", currentTrack.slice ? `${currentTrack.slice.dataStart}..${currentTrack.slice.dataEnd} (${formatBytes(currentTrack.byteLength)})` : "—"],
-      ["64-Byte Aligned", currentTrack.aligned64 === null ? "—" : currentTrack.aligned64 ? "YES (zero-copy SIMD/slice ready)" : "NO"],
-      ["Sample Rate / Ch", `${currentTrack.sampleRateHz ? `${currentTrack.sampleRateHz} Hz` : "—"} / ${currentTrack.channels ?? "—"}`],
+      [
+        "Byte Slice",
+        currentTrack.slice
+          ? `${currentTrack.slice.dataStart}..${currentTrack.slice.dataEnd} (${formatBytes(currentTrack.byteLength)})`
+          : "—",
+      ],
+      [
+        "64-Byte Aligned",
+        currentTrack.aligned64 === null
+          ? "—"
+          : currentTrack.aligned64
+            ? "YES (zero-copy SIMD/slice ready)"
+            : "NO",
+      ],
+      [
+        "Sample Rate / Ch",
+        `${currentTrack.sampleRateHz ? `${currentTrack.sampleRateHz} Hz` : "—"} / ${currentTrack.channels ?? "—"}`,
+      ],
       ["Release Declarations", currentTrack.releaseDeclarationSummary],
       ["SHA-256", currentTrack.sha256 ? `${currentTrack.sha256.slice(0, 24)}…` : "—"],
     ];
@@ -553,9 +1039,28 @@ export function mountAuditumPlayer(): void {
       const li = el("li", `cue-item basis-${cue.basis}`);
       const head = el("div", "cue-head");
       head.appendChild(el("strong", undefined, cue.label));
-      const badge = el("span", "cue-badge", cue.tStartMs !== null ? `${formatMs(cue.tStartMs)}${cue.tEndMs !== null ? `–${formatMs(cue.tEndMs)}` : ""}` : cue.basis);
+      const badge = el(
+        "span",
+        "cue-badge",
+        cue.tStartMs !== null
+          ? `${formatMs(cue.tStartMs)}${cue.tEndMs !== null ? `–${formatMs(cue.tEndMs)}` : ""}`
+          : cue.basis,
+      );
       head.appendChild(badge);
       li.appendChild(head);
+
+      const tagBits: string[] = [];
+      if (cue.tierCategory) tagBits.push(cue.tierCategory);
+      if (cue.evidenceLevel) tagBits.push(cue.evidenceLevel);
+      if (cue.confidence !== null) tagBits.push(`conf ${cue.confidence.toFixed(2)}`);
+      if (tagBits.length > 0) {
+        const tagRow = el("div", "badge-row");
+        for (const bit of tagBits) {
+          tagRow.appendChild(el("span", "micro-pill mono", bit));
+        }
+        li.appendChild(tagRow);
+      }
+
       li.appendChild(el("p", "cue-detail", `${cue.actorName} (${cue.actorType}) · ${cue.detail}`));
       if (cue.tStartMs !== null) {
         li.classList.add("is-seekable");
@@ -576,7 +1081,132 @@ export function mountAuditumPlayer(): void {
     stage.appendChild(grid);
   }
 
-  function renderDagSvg(nodes: readonly DagNodeModel[], onSelect: (node: DagNodeModel) => void): SVGSVGElement {
+  function renderModelPassCard(pass: ModelPassSummary): HTMLElement {
+    const card = el("article", `pass-card${pass.modelSubstituted ? " is-substituted" : ""}`);
+
+    const head = el("div", "pass-head");
+    const titleWrap = el("div", "pass-title-wrap");
+    titleWrap.appendChild(el("strong", "pass-actor", pass.actorName));
+    titleWrap.appendChild(el("span", "micro-pill mono", pass.actorType));
+    if (pass.contextPolicy) {
+      titleWrap.appendChild(el("span", `micro-pill mono ctx-${pass.contextPolicy}`, pass.contextPolicy));
+    }
+    if (pass.substrate) {
+      titleWrap.appendChild(el("span", "micro-pill mono", pass.substrate));
+    }
+    head.appendChild(titleWrap);
+    head.appendChild(el("span", "cue-badge", pass.layerId.slice(0, 19) + "…"));
+    card.appendChild(head);
+
+    // Epistemic & mode_frame badge strip
+    const badges = el("div", "badge-row");
+    if (pass.modeFrame) {
+      const mfParts = [
+        pass.modeFrame.family,
+        pass.modeFrame.mode_id,
+        pass.modeFrame.role,
+      ].filter(Boolean);
+      badges.appendChild(el("span", "micro-pill mono pill-amber", `mode_frame: ${mfParts.join(" · ")}`));
+      if (pass.modeFrame.causal_situation) {
+        badges.appendChild(el("span", "micro-pill mono", pass.modeFrame.causal_situation));
+      }
+    } else if (pass.listeningMode) {
+      badges.appendChild(el("span", "micro-pill mono pill-amber", `mode: ${pass.listeningMode}`));
+    }
+    if (pass.sonicRegister) {
+      badges.appendChild(el("span", "micro-pill mono", pass.sonicRegister));
+    }
+    if (pass.evidenceLevel) {
+      badges.appendChild(el("span", "micro-pill mono pill-verdigris", pass.evidenceLevel));
+    }
+    if (pass.claimPermissions?.heard_allowed === false) {
+      badges.appendChild(el("span", "micro-pill mono pill-vermilion", "heard_allowed: false"));
+    }
+    if (pass.orientationSha256) {
+      badges.appendChild(
+        el("span", "micro-pill mono pill-slate", `orientation: ${pass.orientationSha256.slice(0, 12)}…`),
+      );
+    }
+    if (pass.policyLayerIds.length > 0) {
+      badges.appendChild(
+        el(
+          "span",
+          "micro-pill mono pill-verdigris",
+          `policy_layer_ids: ${pass.policyLayerIds.length}`,
+        ),
+      );
+    }
+    if (badges.firstChild) {
+      card.appendChild(badges);
+    }
+
+    // Model identity & substitution alert
+    if (pass.modelSubstituted) {
+      const alert = el("div", "substitution-alert mono");
+      alert.appendChild(
+        el(
+          "strong",
+          undefined,
+          `MODEL SUBSTITUTED · requested "${pass.requestedModelId}" -> actual "${pass.modelId}"`,
+        ),
+      );
+      card.appendChild(alert);
+    } else if (pass.modelId || pass.requestedModelId) {
+      const modelLine = pass.modelId
+        ? `model_id: ${pass.modelId}`
+        : `requested_model_id: ${pass.requestedModelId} (actual model_id omitted)`;
+      card.appendChild(el("p", "mono-muted pass-line", modelLine));
+    }
+
+    // Input rendition disclosure
+    if (pass.inputRendition) {
+      const ir = pass.inputRendition;
+      const irParts: string[] = [];
+      if (ir.representation_form) irParts.push(ir.representation_form);
+      if (typeof ir.sample_rate_hz === "number") irParts.push(`${ir.sample_rate_hz} Hz`);
+      if (typeof ir.channels === "number") irParts.push(`${ir.channels}ch`);
+      if (ir.encoding) irParts.push(ir.encoding);
+      if (ir.binding_basis) irParts.push(`binding: ${ir.binding_basis}`);
+      const irBox = el("div", "rendition-strip mono");
+      irBox.appendChild(el("span", "rendition-label", "input_rendition"));
+      irBox.appendChild(el("span", undefined, irParts.join(" · ") || "declared"));
+      if (ir.transformations && ir.transformations.length > 0) {
+        const txRow = el("div", "badge-row");
+        for (const tx of ir.transformations) {
+          txRow.appendChild(el("span", "micro-pill mono", tx));
+        }
+        irBox.appendChild(txRow);
+      }
+      card.appendChild(irBox);
+    }
+
+    // Telemetry strip
+    if (pass.telemetry) {
+      const tel = pass.telemetry;
+      const telParts: string[] = [`status: ${tel.status}`];
+      if (typeof tel.latency_ms === "number") telParts.push(`${tel.latency_ms} ms`);
+      if (typeof tel.input_tokens === "number" || typeof tel.output_tokens === "number") {
+        telParts.push(`tokens: ${tel.input_tokens ?? 0} in / ${tel.output_tokens ?? 0} out`);
+      }
+      if (typeof tel.cost_usd === "number") {
+        telParts.push(`$${tel.cost_usd.toFixed(4)}`);
+      }
+      card.appendChild(el("p", "mono-muted pass-line", `telemetry · ${telParts.join(" · ")}`));
+    }
+
+    if (pass.knownBlindSpots.length > 0) {
+      card.appendChild(
+        el("p", "mono-muted pass-line", `blind spots: ${pass.knownBlindSpots.join("; ")}`),
+      );
+    }
+
+    return card;
+  }
+
+  function renderDagSvg(
+    nodes: readonly DagNodeModel[],
+    onSelect: (node: DagNodeModel) => void,
+  ): SVGSVGElement {
     const colW = 196;
     const rowH = 86;
     const padX = 24;
@@ -598,7 +1228,6 @@ export function mountAuditumPlayer(): void {
       pos.set(n.id, { x: padX + n.depth * colW, y: padY + n.lane * rowH });
     }
 
-    // Draw parent edges first
     for (const n of nodes) {
       const to = pos.get(n.id);
       if (!to) {
@@ -637,7 +1266,8 @@ export function mountAuditumPlayer(): void {
         }),
       );
       const tKind = svgEl("text", { x: 10, y: 19, class: "dag-kind" });
-      tKind.textContent = `${n.kind.toUpperCase()}${n.isHead ? " ★" : ""}${n.signatureStatus === "verified" ? " ✓" : ""}`;
+      const kindDisplay = n.subtype ? `${n.kind}:${n.subtype}` : n.kind;
+      tKind.textContent = `${kindDisplay.toUpperCase().slice(0, 18)}${n.isHead ? " ★" : ""}${n.signatureStatus === "verified" ? " ✓" : ""}`;
       g.appendChild(tKind);
 
       const tId = svgEl("text", { x: 10, y: 36, class: "dag-id" });
@@ -674,7 +1304,9 @@ export function mountAuditumPlayer(): void {
     function updateInspector(node: DagNodeModel | undefined): void {
       clear(inspector);
       if (!node) {
-        inspector.appendChild(el("p", "mono-muted", "Click any node in the DAG to inspect its canonical layer JSON."));
+        inspector.appendChild(
+          el("p", "mono-muted", "Click any node in the DAG to inspect its canonical layer JSON."),
+        );
         return;
       }
       inspector.appendChild(el("h3", "inspector-title", `${node.kind} · ${node.id}`));
@@ -689,7 +1321,13 @@ export function mountAuditumPlayer(): void {
         const pre = el("pre", "json-pre mono", JSON.stringify(node.layer, null, 2));
         inspector.appendChild(pre);
       } else {
-        inspector.appendChild(el("p", "mono-muted", "Pruned ancestor layer bytes are intentionally absent from this archive."));
+        inspector.appendChild(
+          el(
+            "p",
+            "mono-muted",
+            "Pruned ancestor layer bytes are intentionally absent from this archive.",
+          ),
+        );
       }
     }
 
@@ -699,6 +1337,17 @@ export function mountAuditumPlayer(): void {
     });
     dagWrap.appendChild(svg);
     left.appendChild(dagWrap);
+
+    if (s.modelPasses.length > 0) {
+      const passesBox = el("div", "passes-section");
+      passesBox.appendChild(
+        el("h3", "sub-title", `Model & Listening Passes (${s.modelPasses.length})`),
+      );
+      for (const pass of s.modelPasses) {
+        passesBox.appendChild(renderModelPassCard(pass));
+      }
+      left.appendChild(passesBox);
+    }
 
     if (s.disputes.length > 0) {
       const dispBox = el("div", "dispute-strip");
@@ -719,6 +1368,51 @@ export function mountAuditumPlayer(): void {
     left.appendChild(inspector);
 
     const right = el("aside", "panel");
+
+    if (s.policyConformance) {
+      const pc = s.policyConformance;
+      right.appendChild(el("h3", "sub-title", `Policy Conformance (${pc.status.toUpperCase()})`));
+      const pcCard = el("div", `policy-card status-${pc.status}`);
+      const pcHead = el("div", "absence-card-head");
+      pcHead.appendChild(el("strong", undefined, `auditum.policy/1 · ${pc.status.toUpperCase()}`));
+      pcHead.appendChild(
+        el(
+          "span",
+          "cue-badge",
+          `${pc.checked_policies.length} checked · ${pc.violations.length} violations`,
+        ),
+      );
+      pcCard.appendChild(pcHead);
+
+      for (const cp of pc.checked_policies) {
+        pcCard.appendChild(
+          el(
+            "p",
+            "mono-muted",
+            `${cp.policy_id} (${cp.mode}) · profile ${cp.policy_profile_sha256.slice(0, 14)}…`,
+          ),
+        );
+      }
+      for (const ext of pc.unverified_external_policies) {
+        pcCard.appendChild(
+          el(
+            "p",
+            "mono-muted",
+            `External policy ${ext.policy_id} · digest ${ext.policy_sha256.slice(0, 14)}… (supply .listening.md externally to verify)`,
+          ),
+        );
+      }
+      for (const v of pc.violations) {
+        pcCard.appendChild(el("p", "mono-muted violation-line", `${v.rule}: ${v.message}`));
+      }
+      if (s.currentSnapshot) {
+        pcCard.appendChild(
+          el("p", "mono-muted", "Sole-head snapshot_attestation signature verified."),
+        );
+      }
+      right.appendChild(pcCard);
+    }
+
     right.appendChild(
       el(
         "h2",
@@ -739,7 +1433,9 @@ export function mountAuditumPlayer(): void {
     }
 
     if (s.signatures.length > 0) {
-      right.appendChild(el("h3", "sub-title", `Ed25519 Detached Signatures (${s.signatures.length})`));
+      right.appendChild(
+        el("h3", "sub-title", `Ed25519 Detached Signatures (${s.signatures.length})`),
+      );
       for (const sig of s.signatures) {
         const card = el("div", `sig-card${sig.valid ? " is-valid" : " is-invalid"}`);
         card.appendChild(
@@ -756,6 +1452,17 @@ export function mountAuditumPlayer(): void {
             `target ${sig.signature.target_layer_id.slice(0, 19)}… · purpose ${sig.signature.purpose ?? "unspecified"} · ${sig.signature.signed_at}`,
           ),
         );
+        if (sig.signature.timestamps && sig.signature.timestamps.length > 0) {
+          for (const ts of sig.signature.timestamps) {
+            card.appendChild(
+              el(
+                "p",
+                "mono-muted",
+                `timestamp: ${ts.standard} (${ts.digest_alg} on ${ts.target})${ts.tsa_uri ? ` · TSA ${ts.tsa_uri}` : ""}`,
+              ),
+            );
+          }
+        }
         right.appendChild(card);
       }
     }
@@ -783,12 +1490,193 @@ export function mountAuditumPlayer(): void {
     return svg;
   }
 
+  function renderSpectralHeatmap(hm: SpectralHeatmapPreview): SVGSVGElement {
+    const cellW = 6;
+    const cellH = 4;
+    const w = hm.timeCols * cellW;
+    const h = hm.freqRows * cellH;
+    const svg = svgEl("svg", {
+      class: "spectrogram-svg",
+      viewBox: `0 0 ${w} ${h}`,
+      role: "img",
+      "aria-label": `Quantized spectrogram preview (${hm.timeCols}x${hm.freqRows})`,
+    });
+    for (let r = 0; r < hm.freqRows; r++) {
+      for (let c = 0; c < hm.timeCols; c++) {
+        const v = hm.cells[r * hm.timeCols + c] ?? 0;
+        if (v <= 0.02) continue;
+        // Blend obsidian -> verdigris -> warm amber at peaks
+        const fill =
+          v > 0.65
+            ? `rgba(226, 160, 63, ${Math.min(1, v).toFixed(2)})`
+            : `rgba(92, 169, 141, ${Math.max(0.14, v * 1.15).toFixed(2)})`;
+        svg.appendChild(
+          svgEl("rect", {
+            x: c * cellW,
+            y: r * cellH,
+            width: cellW - 0.4,
+            height: cellH - 0.4,
+            fill,
+          }),
+        );
+      }
+    }
+    return svg;
+  }
+
+  function renderFeatureCard(feat: FeatureArtifactModel): HTMLElement {
+    const card = el("article", "feature-card");
+    card.appendChild(el("h3", "feature-title", `${feat.path}${feat.kind ? ` (${feat.kind})` : ""}`));
+
+    const badges = el("div", "badge-row");
+    if (feat.representationClass) {
+      badges.appendChild(el("span", "micro-pill mono pill-amber", feat.representationClass));
+    }
+    badges.appendChild(
+      el(
+        "span",
+        `micro-pill mono recon-${feat.reconstructability}`,
+        `reconstructability: ${feat.reconstructability}`,
+      ),
+    );
+    if (feat.dtype) {
+      badges.appendChild(el("span", "micro-pill mono", `dtype: ${feat.dtype}`));
+    }
+    if (feat.reidentificationRisk) {
+      badges.appendChild(el("span", "micro-pill mono", `reid_risk: ${feat.reidentificationRisk}`));
+    }
+    if (feat.windowMs) {
+      badges.appendChild(
+        el("span", "micro-pill mono", `${formatMs(feat.windowMs[0])}–${formatMs(feat.windowMs[1])}`),
+      );
+    }
+    card.appendChild(badges);
+
+    card.appendChild(
+      el(
+        "p",
+        "mono-muted",
+        `${feat.summary} · ${formatBytes(feat.byteLength)} · sha256:${feat.sha256.slice(0, 16)}…`,
+      ),
+    );
+
+    if (feat.embeddingSpace) {
+      const es = feat.embeddingSpace;
+      const dl = el("dl", "kv-grid compact-kv mono");
+      const pairs: ReadonlyArray<[string, string]> = [
+        ["Model", es.model],
+        ["Revision", es.revision],
+        ["Space", `${es.dimensions}d · metric ${es.metric} · pooling ${es.pooling}`],
+        ["Preprocessing", `sha256:${es.preprocessing_sha256.slice(0, 20)}…`],
+      ];
+      for (const [k, v] of pairs) {
+        dl.appendChild(el("dt", undefined, k));
+        dl.appendChild(el("dd", undefined, v));
+      }
+      card.appendChild(dl);
+    }
+
+    if (feat.tensor || feat.spectral) {
+      const dl = el("dl", "kv-grid compact-kv mono");
+      if (feat.tensor) {
+        dl.appendChild(el("dt", undefined, "Tensor Shape"));
+        dl.appendChild(
+          el(
+            "dd",
+            undefined,
+            `[${feat.tensor.shape.join(", ")}]${feat.tensor.axes ? ` (${feat.tensor.axes.join(" × ")})` : ""}${feat.tensor.layout ? ` · ${feat.tensor.layout}` : ""}`,
+          ),
+        );
+        if (feat.tensor.quantization) {
+          const q = feat.tensor.quantization;
+          dl.appendChild(el("dt", undefined, "Quantization"));
+          dl.appendChild(
+            el(
+              "dd",
+              undefined,
+              `scale=${q.scale}${q.min_value !== undefined && q.max_value !== undefined ? ` · [${q.min_value}, ${q.max_value}] ${q.unit ?? ""}` : ""}`,
+            ),
+          );
+        }
+      }
+      if (feat.spectral) {
+        const sp = feat.spectral;
+        dl.appendChild(el("dt", undefined, "Spectral"));
+        dl.appendChild(
+          el(
+            "dd",
+            undefined,
+            `${sp.transform} · ${sp.sample_rate_hz} Hz${sp.n_bins ? ` · ${sp.n_bins} bins` : ""}${sp.fmin_hz !== undefined && sp.fmax_hz !== undefined ? ` · ${sp.fmin_hz}–${sp.fmax_hz} Hz` : ""}${sp.phase_preserved === false ? " · phase discarded" : ""}`,
+          ),
+        );
+        if (sp.losses && sp.losses.length > 0) {
+          dl.appendChild(el("dt", undefined, "Declared Losses"));
+          dl.appendChild(el("dd", undefined, sp.losses.join("; ")));
+        }
+      }
+      card.appendChild(dl);
+    }
+
+    if (feat.spectralHeatmap) {
+      card.appendChild(renderSpectralHeatmap(feat.spectralHeatmap));
+    }
+
+    if (feat.binaryCode) {
+      const bc = feat.binaryCode;
+      const stride = bc.record_stride_bytes;
+      const records = stride && stride > 0 ? Math.floor(feat.byteLength / stride) : null;
+      const dl = el("dl", "kv-grid compact-kv mono");
+      dl.appendChild(el("dt", undefined, "Grammar"));
+      dl.appendChild(el("dd", undefined, `${bc.grammar_id} (${bc.encoding}, executable: false)`));
+      if (stride !== undefined) {
+        dl.appendChild(el("dt", undefined, "Record Stride"));
+        dl.appendChild(
+          el(
+            "dd",
+            undefined,
+            `${stride} bytes/frame${records !== null ? ` (${records} records)` : ""}`,
+          ),
+        );
+      }
+      card.appendChild(dl);
+
+      if (bc.bitfield_layout && bc.bitfield_layout.length > 0) {
+        const bfList = el("ul", "bitfield-list mono");
+        for (const bf of bc.bitfield_layout) {
+          const item = el("li");
+          item.appendChild(
+            el("strong", undefined, `${bf.name} [bits ${bf.bit_offset}..${bf.bit_offset + bf.bit_width - 1}]`),
+          );
+          if (bf.interpretation) {
+            item.appendChild(el("span", "mono-muted", ` — ${bf.interpretation}`));
+          }
+          bfList.appendChild(item);
+        }
+        card.appendChild(bfList);
+      }
+    }
+
+    if (feat.numericPreview.length >= 4) {
+      card.appendChild(renderSparkline(feat.numericPreview));
+    }
+    if (feat.parsedJson !== null) {
+      card.appendChild(el("pre", "json-pre mono", JSON.stringify(feat.parsedJson, null, 2)));
+    }
+    return card;
+  }
+
   function renderInscriptionMode(s: PlayerSession): void {
     clear(stage);
     const layout = el("div", "mode-grid inscription-layout");
 
     const left = el("section", "panel");
-    left.appendChild(el("h2", "panel-title", `03 · Feature Artifacts & Non-Audio Inscriptions (${s.features.length})`));
+    left.appendChild(
+      el(
+        "h2",
+        "panel-title",
+        `03 · Feature Artifacts & Non-Audio Inscriptions (${s.features.length})`,
+      ),
+    );
 
     if (s.features.length === 0) {
       left.appendChild(
@@ -796,18 +1684,7 @@ export function mountAuditumPlayer(): void {
       );
     } else {
       for (const feat of s.features) {
-        const card = el("article", "feature-card");
-        card.appendChild(el("h3", "feature-title", `${feat.path}${feat.kind ? ` (${feat.kind})` : ""}`));
-        card.appendChild(
-          el("p", "mono-muted", `${feat.summary} · ${formatBytes(feat.byteLength)} · sha256:${feat.sha256.slice(0, 16)}…`),
-        );
-        if (feat.numericPreview.length >= 4) {
-          card.appendChild(renderSparkline(feat.numericPreview));
-        }
-        if (feat.parsedJson !== null) {
-          card.appendChild(el("pre", "json-pre mono", JSON.stringify(feat.parsedJson, null, 2)));
-        }
-        left.appendChild(card);
+        left.appendChild(renderFeatureCard(feat));
       }
     }
 
@@ -885,7 +1762,11 @@ export function mountAuditumPlayer(): void {
     if (s.durationMs > 0) {
       const scoreDur = s.durationMs;
       const clockBox = el("div", "silence-clock");
-      const clockReadout = el("div", "clock-digits mono", `${formatMs(currentTimeMs)} / ${formatMs(scoreDur)}`);
+      const clockReadout = el(
+        "div",
+        "clock-digits mono",
+        `${formatMs(currentTimeMs)} / ${formatMs(scoreDur)}`,
+      );
       const barWrap = el("div", "silence-bar");
       const barFill = el("div", "silence-fill");
       barFill.style.width = `${Math.min(100, (currentTimeMs / scoreDur) * 100)}%`;
@@ -900,7 +1781,11 @@ export function mountAuditumPlayer(): void {
       );
 
       const clockControls = el("div", "callout-actions");
-      const playBtn = el("button", "btn btn-accent", absencePlaying ? "Pause Silent Score" : "Play Silent Score");
+      const playBtn = el(
+        "button",
+        "btn btn-accent",
+        absencePlaying ? "Pause Silent Score" : "Play Silent Score",
+      );
       playBtn.type = "button";
       const resetBtn = el("button", "btn", "Reset");
       resetBtn.type = "button";
@@ -950,7 +1835,9 @@ export function mountAuditumPlayer(): void {
       score.appendChild(clockBox);
 
       if (timedAbsenceCues.length > 0) {
-        score.appendChild(el("h3", "sub-title", `Timed Cues Without Audio (${timedAbsenceCues.length})`));
+        score.appendChild(
+          el("h3", "sub-title", `Timed Cues Without Audio (${timedAbsenceCues.length})`),
+        );
         const ul = el("ul", "cue-list");
         for (const cue of timedAbsenceCues) {
           const li = el("li", `cue-item basis-${cue.basis}`);
@@ -964,7 +1851,9 @@ export function mountAuditumPlayer(): void {
             ),
           );
           li.appendChild(head);
-          li.appendChild(el("p", "cue-detail", `${cue.actorName} (${cue.actorType}) · ${cue.detail}`));
+          li.appendChild(
+            el("p", "cue-detail", `${cue.actorName} (${cue.actorType}) · ${cue.detail}`),
+          );
           ul.appendChild(li);
         }
         score.appendChild(ul);
@@ -982,6 +1871,29 @@ export function mountAuditumPlayer(): void {
       score.appendChild(unanchored);
     }
 
+    if (s.routeDecisions.length > 0) {
+      score.appendChild(
+        el("h3", "sub-title", `Route Decisions & Coded Silence (${s.routeDecisions.length})`),
+      );
+      for (const rd of s.routeDecisions) {
+        const card = el("article", `absence-card cat-${rd.isCodedSilence ? "coded_silence" : "refusal"}`);
+        const head = el("div", "absence-card-head");
+        head.appendChild(el("strong", undefined, `${rd.gate} -> ${(rd.outcome ?? "halt").toUpperCase()}`));
+        head.appendChild(
+          el("span", "cue-badge", rd.modeChain.length > 0 ? rd.modeChain.join(" -> ") : "route_decision"),
+        );
+        card.appendChild(head);
+        if (rd.reason) {
+          card.appendChild(el("p", undefined, rd.reason));
+        }
+        const metaBits: string[] = [`authority: ${rd.authority}`];
+        if (rd.subject) metaBits.push(`subject: ${rd.subject}`);
+        if (rd.controlIds.length > 0) metaBits.push(`controls: ${rd.controlIds.join(", ")}`);
+        card.appendChild(el("p", "mono-muted", metaBits.join(" · ")));
+        score.appendChild(card);
+      }
+    }
+
     if (s.pruningState) {
       score.appendChild(
         el("p", "mono-muted", `Pruning state: ${s.pruningState} · Assurance: ${s.assurance}`),
@@ -989,7 +1901,9 @@ export function mountAuditumPlayer(): void {
     }
 
     const ledger = el("section", "panel absence-ledger");
-    ledger.appendChild(el("h2", "panel-title", `Attributed Absences & Boundaries (${s.absences.length})`));
+    ledger.appendChild(
+      el("h2", "panel-title", `Attributed Absences & Boundaries (${s.absences.length})`),
+    );
 
     if (s.absences.length === 0) {
       ledger.appendChild(
@@ -1029,7 +1943,451 @@ export function mountAuditumPlayer(): void {
     stage.appendChild(layout);
   }
 
+  function renderCollectionMemberCard(
+    member: CollectionMemberSummary,
+    collectionBaseUrl: string | null,
+  ): HTMLElement {
+    const card = el("article", `member-card status-${member.status}`);
+    const head = el("div", "absence-card-head");
+    head.appendChild(el("strong", undefined, member.role ?? member.shortGenesisId));
+    head.appendChild(el("span", `cue-badge status-badge-${member.status}`, member.status.toUpperCase()));
+    card.appendChild(head);
+
+    const details: string[] = [`genesis: ${member.shortGenesisId}…`];
+    if (member.headCount > 0) details.push(`${member.headCount} head(s)`);
+    if (member.offsetMs !== null) {
+      details.push(
+        `offset ${formatMs(member.offsetMs)}${member.durationMs !== null ? ` (${formatMs(member.durationMs)})` : ""}`,
+      );
+    }
+    if (member.relativePath) details.push(member.relativePath);
+    if (member.resolverUri) details.push(`resolver: ${member.resolverUri}`);
+    card.appendChild(el("p", "mono-muted", details.join(" · ")));
+
+    if (member.absenceReason) {
+      card.appendChild(el("p", "member-absence-note", member.absenceReason));
+    }
+
+    if (member.status === "present" && member.relativePath && collectionBaseUrl) {
+      let safeTargetUrl: string | null = null;
+      try {
+        const base = new URL(collectionBaseUrl);
+        const candidate = new URL(member.relativePath, base);
+        if (
+          (candidate.protocol === "http:" || candidate.protocol === "https:") &&
+          candidate.origin === base.origin
+        ) {
+          safeTargetUrl = candidate.toString();
+        }
+      } catch {
+        safeTargetUrl = null;
+      }
+      if (safeTargetUrl) {
+        const openBtn = el("button", "btn btn-sm", "Inspect Member Archive ->");
+        openBtn.type = "button";
+        openBtn.addEventListener("click", () => {
+          remoteInput.value = safeTargetUrl!;
+          void openRemote(safeTargetUrl!, member.relativePath!);
+        });
+        card.appendChild(openBtn);
+      }
+    }
+    return card;
+  }
+
+  function renderCollectionStage(c: CollectionSession): void {
+    clear(stage);
+    const layout = el("div", "mode-grid collection-layout");
+    const left = el("section", "panel collection-primary");
+    const right = el("aside", "panel collection-secondary");
+
+    const memberByGenesis = new Map<string, CollectionMemberSummary>(
+      c.members.map((m) => [m.genesisId, m]),
+    );
+
+    if (c.description) {
+      left.appendChild(el("p", "absence-epigraph", c.description));
+    }
+
+    // 1. Listening Score Interactive Scrubber & Coded Silence Evaluator
+    if (c.scoreTracks.length > 0) {
+      const dur = Math.max(1, c.durationMs);
+      left.appendChild(
+        el("h2", "panel-title", `Listening Score · ${c.scoreTracks.length} Tracks (${formatMs(dur)})`),
+      );
+
+      const deck = el("div", "score-deck");
+      const clockRow = el("div", "controls-row");
+      const clockDigits = el("div", "clock-digits mono", `${formatMs(scoreTimeMs)} / ${formatMs(dur)}`);
+      const playBtn = el("button", "btn btn-accent", scorePlaying ? "Pause Score" : "Play Score");
+      playBtn.type = "button";
+      const resetBtn = el("button", "btn", "Reset");
+      resetBtn.type = "button";
+      const ctrlGroup = el("div", "callout-actions");
+      ctrlGroup.appendChild(playBtn);
+      ctrlGroup.appendChild(resetBtn);
+      clockRow.appendChild(clockDigits);
+      clockRow.appendChild(ctrlGroup);
+      deck.appendChild(clockRow);
+
+      const scrubber = el("input", "score-scrubber");
+      scrubber.type = "range";
+      scrubber.min = "0";
+      scrubber.max = String(dur);
+      scrubber.step = "100";
+      scrubber.value = String(Math.round(scoreTimeMs));
+      scrubber.setAttribute("aria-label", "Score playhead (ms)");
+      deck.appendChild(scrubber);
+
+      // Quick jump buttons for coded_silence & withheld cues
+      const jumpRow = el("div", "track-switcher");
+      const jumpPoints: Array<{ label: string; ms: number; tone: string }> = [
+        { label: "Start (0.0s)", ms: 0, tone: "" },
+      ];
+      for (const track of c.scoreTracks) {
+        for (const cue of track.cues) {
+          if (track.kind === "coded_silence") {
+            const mid = Math.round((cue.start_ms + cue.end_ms) / 2);
+            jumpPoints.push({
+              label: `Coded Silence (${(mid / 1000).toFixed(1)}s)`,
+              ms: mid,
+              tone: "jump-silence",
+            });
+          } else if (
+            track.kind === "sound" &&
+            cue.member_genesis_id &&
+            memberByGenesis.get(cue.member_genesis_id)?.status !== "present"
+          ) {
+            const mid = Math.round((cue.start_ms + cue.end_ms) / 2);
+            jumpPoints.push({
+              label: `Withheld Window (${(mid / 1000).toFixed(1)}s)`,
+              ms: mid,
+              tone: "jump-absent",
+            });
+          }
+        }
+      }
+      for (const jp of jumpPoints) {
+        const b = el("button", `chip-btn ${jp.tone}`, jp.label);
+        b.type = "button";
+        b.addEventListener("click", () => {
+          updateScoreCursor(jp.ms);
+        });
+        jumpRow.appendChild(b);
+      }
+      deck.appendChild(jumpRow);
+
+      // Swimlanes for every ScoreTrack
+      const lanesShell = el("div", "aperture-lanes-shell score-lanes");
+      const playheads: HTMLElement[] = [];
+
+      for (const track of c.scoreTracks) {
+        const laneEl = el("div", `aperture-lane score-track-${track.kind}`);
+        const gutter = el("div", "lane-gutter");
+        gutter.appendChild(el("span", "lane-title", track.label ?? track.track_id));
+        gutter.appendChild(el("span", "lane-subtitle mono", track.kind));
+
+        const trackArea = el("div", "lane-track");
+        const ph = el("div", "timeline-playhead");
+        playheads.push(ph);
+        trackArea.appendChild(ph);
+
+        const rowEl = el("div", "lane-row");
+        for (const cue of track.cues) {
+          const leftPct = Math.max(0, Math.min(98, (cue.start_ms / dur) * 100));
+          const widthPct = Math.max(
+            2,
+            Math.min(100 - leftPct, ((cue.end_ms - cue.start_ms) / dur) * 100),
+          );
+          const mem = cue.member_genesis_id ? memberByGenesis.get(cue.member_genesis_id) : undefined;
+          const isAbsentMember = Boolean(mem && mem.status !== "present");
+          const segClass =
+            track.kind === "coded_silence"
+              ? "aperture-seg score-cue-coded_silence"
+              : isAbsentMember
+                ? "aperture-seg score-cue-absent"
+                : `aperture-seg score-cue-${track.kind}`;
+          const seg = el("button", segClass);
+          seg.type = "button";
+          seg.style.left = `${leftPct}%`;
+          seg.style.width = `${widthPct}%`;
+          seg.title = `${cue.cue_id} (${formatMs(cue.start_ms)}–${formatMs(cue.end_ms)})${cue.text ? ` · ${cue.text}` : ""}${cue.absence_reason ? ` · ${cue.absence_reason}` : ""}`;
+          seg.appendChild(el("span", "seg-label", cue.text ?? cue.cue_id));
+          seg.addEventListener("click", () => {
+            updateScoreCursor(Math.round((cue.start_ms + cue.end_ms) / 2));
+          });
+          rowEl.appendChild(seg);
+        }
+        trackArea.appendChild(rowEl);
+        laneEl.appendChild(gutter);
+        laneEl.appendChild(trackArea);
+        lanesShell.appendChild(laneEl);
+      }
+      deck.appendChild(lanesShell);
+
+      // Live Evaluation Box driven directly by c.evaluateAt(scoreTimeMs)
+      const evalBox = el("div", "score-eval-box");
+      deck.appendChild(evalBox);
+
+      function updateScoreCursor(nextMs: number): void {
+        scoreTimeMs = Math.max(0, Math.min(dur, nextMs));
+        clockDigits.textContent = `${formatMs(scoreTimeMs)} / ${formatMs(dur)}`;
+        scrubber.value = String(Math.round(scoreTimeMs));
+        const pct = `${(scoreTimeMs / dur) * 100}%`;
+        for (const ph of playheads) {
+          ph.style.left = pct;
+        }
+
+        const ev = c.evaluateAt(scoreTimeMs);
+        clear(evalBox);
+
+        const stateTone = ev.coded_silence_active
+          ? "state-coded-silence"
+          : ev.absent_sound_cues.length > 0
+            ? "state-absent"
+            : ev.audible_sound_cues.length > 0
+              ? "state-audible"
+              : "state-quiet";
+        const stateText = ev.coded_silence_active
+          ? ev.sound_overridden_by_coded_silence
+            ? "CODED SILENCE ACTIVE — OVERLAPPING SOUND CUES SUPPRESSED"
+            : "CODED SILENCE ACTIVE — ZERO AUDIO"
+          : ev.absent_sound_cues.length > 0
+            ? `HONEST ABSENCE ACTIVE (${ev.absent_sound_cues.map((a) => a.member_status.toUpperCase()).join(", ")})`
+            : ev.audible_sound_cues.length > 0
+              ? `AUDIBLE SOUND ACTIVE (${ev.audible_sound_cues.length} cue${ev.audible_sound_cues.length === 1 ? "" : "s"})`
+              : "NO ACTIVE SOUND CUE";
+
+        evalBox.appendChild(el("div", `score-state-banner mono ${stateTone}`, stateText));
+
+        const evalGrid = el("div", "score-eval-grid");
+        const addBucket = (title: string, lines: string[], emptyText: string): void => {
+          const b = el("div", "eval-bucket");
+          b.appendChild(el("h4", "eval-bucket-title mono", title));
+          if (lines.length === 0) {
+            b.appendChild(el("p", "mono-muted", emptyText));
+          } else {
+            const ul = el("ul", "eval-list");
+            for (const line of lines) {
+              ul.appendChild(el("li", "mono-muted", line));
+            }
+            b.appendChild(ul);
+          }
+          evalGrid.appendChild(b);
+        };
+
+        addBucket(
+          `Audible Sound (${ev.audible_sound_cues.length})`,
+          ev.audible_sound_cues.map(
+            (cue) => `${cue.cue_id} [${formatMs(cue.start_ms)}–${formatMs(cue.end_ms)}]`,
+          ),
+          "None audible at playhead.",
+        );
+        addBucket(
+          `Suppressed by Coded Silence (${ev.suppressed_sound_cues.length})`,
+          ev.suppressed_sound_cues.map(
+            (cue) => `${cue.cue_id} (muted without skipping playhead time)`,
+          ),
+          "None suppressed.",
+        );
+        addBucket(
+          `Absent / Withheld Sound (${ev.absent_sound_cues.length})`,
+          ev.absent_sound_cues.map(
+            (cue) =>
+              `${cue.cue_id} [${cue.member_status}]${cue.absence_reason ? ` — ${cue.absence_reason}` : ""}`,
+          ),
+          "No absent member cues at playhead.",
+        );
+        addBucket(
+          `Coded Silence / Listening / Text (${ev.coded_silence_cues.length + ev.listening_cues.length + ev.text_cues.length})`,
+          [
+            ...ev.coded_silence_cues.map(
+              (cue) => `CODED SILENCE · ${cue.absence_reason ?? cue.cue_id}`,
+            ),
+            ...ev.listening_cues.map((cue) => `LISTENING · ${cue.text ?? cue.cue_id}`),
+            ...ev.text_cues.map((cue) => `NOTE · ${cue.text ?? cue.cue_id}`),
+          ],
+          "No synchronized overlay cues.",
+        );
+        evalBox.appendChild(evalGrid);
+      }
+
+      scrubber.addEventListener("input", () => {
+        updateScoreCursor(Number(scrubber.value));
+      });
+
+      playBtn.addEventListener("click", () => {
+        if (scorePlaying) {
+          stopScoreClock();
+          playBtn.textContent = "Play Score";
+          return;
+        }
+        scorePlaying = true;
+        playBtn.textContent = "Pause Score";
+        scoreLastTick = performance.now();
+        scoreTimerId = window.setInterval(() => {
+          const now = performance.now();
+          const next = scoreTimeMs + (now - scoreLastTick);
+          scoreLastTick = now;
+          updateScoreCursor(next);
+          if (scoreTimeMs >= dur) {
+            stopScoreClock();
+            playBtn.textContent = "Play Score";
+          }
+        }, 100);
+      });
+
+      resetBtn.addEventListener("click", () => {
+        stopScoreClock();
+        playBtn.textContent = "Play Score";
+        updateScoreCursor(0);
+      });
+
+      updateScoreCursor(scoreTimeMs);
+      left.appendChild(deck);
+    }
+
+    // 2. Session Weave Moves Timeline
+    if (c.moves.length > 0) {
+      left.appendChild(el("h2", "panel-title", `Session Weave Moves (${c.moves.length})`));
+      const moveList = el("ol", "moves-timeline");
+      for (const mv of c.moves) {
+        const li = el("li", `move-card role-${mv.role}`);
+        const head = el("div", "absence-card-head");
+        const titleCluster = el("div", "pass-title-wrap");
+        titleCluster.appendChild(el("span", `micro-pill mono move-role-${mv.role}`, mv.role.toUpperCase()));
+        if (mv.decision_outcome) {
+          titleCluster.appendChild(
+            el(
+              "span",
+              `micro-pill mono ${mv.decision_outcome === "proceed" ? "pill-verdigris" : "pill-vermilion"}`,
+              mv.decision_outcome.toUpperCase(),
+            ),
+          );
+        }
+        if (mv.move_id) {
+          titleCluster.appendChild(el("strong", "mono", mv.move_id));
+        }
+        head.appendChild(titleCluster);
+        head.appendChild(el("span", "cue-badge", mv.timestamp));
+        li.appendChild(head);
+        if (mv.summary) {
+          li.appendChild(el("p", undefined, mv.summary));
+        }
+        const refBits: string[] = [];
+        if (mv.genesis_id) {
+          const m = memberByGenesis.get(mv.genesis_id);
+          refBits.push(`encounter: ${m?.role ?? mv.genesis_id.slice(0, 19) + "…"}`);
+        }
+        if (mv.layer_id) {
+          refBits.push(`layer: ${mv.layer_id.slice(0, 19)}…`);
+        }
+        if (refBits.length > 0) {
+          li.appendChild(el("p", "mono-muted", refBits.join(" · ")));
+        }
+        moveList.appendChild(li);
+      }
+      left.appendChild(moveList);
+    }
+
+    // 3. Cross-Encounter Ties
+    if (c.ties.length > 0) {
+      left.appendChild(el("h3", "sub-title", `Cross-Encounter Ties (${c.ties.length})`));
+      for (const tie of c.ties) {
+        const fromMem = memberByGenesis.get(tie.from_genesis_id);
+        const toMem = memberByGenesis.get(tie.to_genesis_id);
+        const card = el("article", "tie-card");
+        const head = el("div", "tie-head mono");
+        head.appendChild(
+          el(
+            "span",
+            `micro-pill status-badge-${fromMem?.status ?? "present"}`,
+            `${fromMem?.role ?? tie.from_genesis_id.slice(0, 15)} (${fromMem?.status ?? "present"})`,
+          ),
+        );
+        head.appendChild(el("span", "tie-arrow", `--[${tie.relation_type}]-->`));
+        head.appendChild(
+          el(
+            "span",
+            `micro-pill status-badge-${toMem?.status ?? "present"}`,
+            `${toMem?.role ?? tie.to_genesis_id.slice(0, 15)} (${toMem?.status ?? "present"})`,
+          ),
+        );
+        card.appendChild(head);
+        if (tie.note) {
+          card.appendChild(el("p", undefined, tie.note));
+        }
+        const rangeBits: string[] = [];
+        if (tie.from_time_range_ms) {
+          rangeBits.push(
+            `from ${formatMs(tie.from_time_range_ms[0])}–${formatMs(tie.from_time_range_ms[1])}`,
+          );
+        }
+        if (tie.to_time_range_ms) {
+          rangeBits.push(
+            `to ${formatMs(tie.to_time_range_ms[0])}–${formatMs(tie.to_time_range_ms[1])}`,
+          );
+        }
+        if (rangeBits.length > 0) {
+          card.appendChild(el("p", "mono-muted", rangeBits.join("  ->  ")));
+        }
+        left.appendChild(card);
+      }
+    }
+
+    // Right rail: Members & Honest Absence counts + Child Collections
+    right.appendChild(
+      el("h2", "panel-title", `Members & Honest Absence (${c.members.length})`),
+    );
+
+    const statusStrip = el("div", "badge-row status-summary-strip");
+    for (const status of ["present", "withheld", "forgotten", "unavailable"] as const) {
+      statusStrip.appendChild(
+        el(
+          "span",
+          `micro-pill mono status-badge-${status}`,
+          `${status}: ${c.statusCounts[status]}`,
+        ),
+      );
+    }
+    right.appendChild(statusStrip);
+
+    const baseUrl =
+      activeSourceUrl &&
+      (activeSourceUrl.startsWith("http://") || activeSourceUrl.startsWith("https://"))
+        ? activeSourceUrl
+        : null;
+    for (const member of c.members) {
+      right.appendChild(renderCollectionMemberCard(member, baseUrl));
+    }
+
+    if (c.childCollections.length > 0) {
+      right.appendChild(
+        el("h3", "sub-title", `Child Collections (${c.childCollections.length})`),
+      );
+      for (const child of c.childCollections) {
+        const card = el("article", "feature-card");
+        card.appendChild(el("strong", "mono", child.collection_id));
+        const bits: string[] = [];
+        if (child.member_count !== undefined) bits.push(`${child.member_count} members`);
+        if (child.sha256) bits.push(`sha256:${child.sha256.slice(0, 14)}…`);
+        if (child.relative_path) bits.push(child.relative_path);
+        if (child.resolver_uri) bits.push(child.resolver_uri);
+        card.appendChild(el("p", "mono-muted", bits.join(" · ")));
+        right.appendChild(card);
+      }
+    }
+
+    layout.appendChild(left);
+    layout.appendChild(right);
+    stage.appendChild(layout);
+  }
+
   async function renderStage(): Promise<void> {
+    if (collectionSession) {
+      renderCollectionStage(collectionSession);
+      return;
+    }
     if (!session) {
       renderEmptyLanding();
       return;
@@ -1045,50 +2403,119 @@ export function mountAuditumPlayer(): void {
     }
   }
 
+  async function openErrorState(
+    sourceName: string,
+    code: string,
+    message: string,
+    targetRef: string | null,
+  ): Promise<PlayerSession> {
+    const errSession = await openAuditumSession(new Uint8Array(0), { sourceName });
+    const patched: PlayerSession = {
+      ...errSession,
+      title: `Load failed (${sourceName})`,
+      subject: message,
+      absences: [
+        {
+          category: "verification_error",
+          title: code,
+          detail: message,
+          authority: null,
+          timestamp: null,
+          targetRef,
+          basis: "refused",
+        },
+      ],
+    };
+    await loadSession(patched, { sourceUrl: null, specimenId: null });
+    return patched;
+  }
+
   async function openFile(file: File, reservedGen?: number): Promise<void> {
     const gen = reservedGen ?? ++loadGeneration;
     setStatus("VERIFYING…", "idle");
+    if (isCollectionPath(file.name) || file.type === "application/json") {
+      try {
+        const text = await file.text();
+        const doc = JSON.parse(text) as unknown;
+        const col = openAuditumCollection(doc, { sourceName: file.name });
+        if (gen !== loadGeneration) return;
+        loadCollection(col, { sourceUrl: null, specimenId: null });
+      } catch (err) {
+        if (gen !== loadGeneration) return;
+        const msg = err instanceof Error ? err.message : String(err);
+        await openErrorState(file.name, "INVALID_COLLECTION", msg, file.name);
+      }
+      return;
+    }
     const next = await openAuditumSession(file, { sourceName: file.name });
     if (gen !== loadGeneration) {
       return;
     }
-    await loadSession(next);
+    await loadSession(next, { sourceUrl: null, specimenId: null });
   }
 
-  async function openRemote(url: string, label?: string): Promise<PlayerSession> {
+  async function openRemote(
+    url: string,
+    label?: string,
+    specimenId?: string | null,
+  ): Promise<PlayerSession | CollectionSession> {
     const gen = ++loadGeneration;
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(url, window.location.href);
+    } catch {
+      return openErrorState(label ?? url, "INVALID_URL", "Invalid remote URL", url);
+    }
+    if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
+      return openErrorState(
+        label ?? url,
+        "INVALID_URL",
+        `Remote URL must use http: or https:, got ${parsedUrl.protocol}`,
+        url,
+      );
+    }
+    const resolvedUrl = parsedUrl.toString();
+    const matchedSpecimen = specimenId !== undefined ? specimenId : detectSpecimenId(url);
+
+    if (isCollectionPath(resolvedUrl)) {
+      setStatus("FETCHING COLLECTION…", "idle");
+      try {
+        const res = await fetch(resolvedUrl);
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status} fetching collection`);
+        }
+        const rawText = await res.text();
+        if (rawText.length > 8 * 1024 * 1024) {
+          throw new Error("Collection JSON exceeds 8 MiB safety budget");
+        }
+        const doc = JSON.parse(rawText) as unknown;
+        const col = openAuditumCollection(doc, { sourceName: label ?? resolvedUrl });
+        if (gen !== loadGeneration) return col;
+        loadCollection(col, { sourceUrl: resolvedUrl, specimenId: matchedSpecimen });
+        return col;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (gen !== loadGeneration) {
+          return openAuditumSession(new Uint8Array(0), { sourceName: label ?? url });
+        }
+        return openErrorState(label ?? url, "REMOTE_COLLECTION_ERROR", msg, resolvedUrl);
+      }
+    }
+
     setStatus("FETCHING RANGE…", "idle");
     try {
-      const next = await openRemoteAuditumSession(url, { sourceName: label ?? url });
+      const next = await openRemoteAuditumSession(resolvedUrl, { sourceName: label ?? resolvedUrl });
       if (gen !== loadGeneration) {
         return next;
       }
-      await loadSession(next);
+      await loadSession(next, { sourceUrl: resolvedUrl, specimenId: matchedSpecimen });
       return next;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      const errSession = await openAuditumSession(new Uint8Array(0), { sourceName: label ?? url });
-      const patched: PlayerSession = {
-        ...errSession,
-        title: `Remote load failed (${label ?? url})`,
-        subject: msg,
-        absences: [
-          {
-            category: "verification_error",
-            title: "REMOTE_FETCH_ERROR",
-            detail: msg,
-            authority: null,
-            timestamp: null,
-            targetRef: url,
-            basis: "refused",
-          },
-        ],
-      };
       if (gen !== loadGeneration) {
-        return patched;
+        return openAuditumSession(new Uint8Array(0), { sourceName: label ?? url });
       }
-      await loadSession(patched);
-      return patched;
+      return openErrorState(label ?? url, "REMOTE_FETCH_ERROR", msg, resolvedUrl);
     }
   }
 
@@ -1126,12 +2553,21 @@ export function mountAuditumPlayer(): void {
     }
   });
 
-  // Keyboard shortcuts 1-4 for modes
+  // Keyboard shortcuts 1-4 for archive modes
   window.addEventListener("keydown", (ev) => {
-    if (ev.target instanceof HTMLInputElement || ev.target instanceof HTMLTextAreaElement || ev.target instanceof HTMLSelectElement) {
+    if (
+      ev.target instanceof HTMLInputElement ||
+      ev.target instanceof HTMLTextAreaElement ||
+      ev.target instanceof HTMLSelectElement
+    ) {
       return;
     }
-    const map: Record<string, PlayerMode> = { "1": "audio", "2": "trajectory", "3": "inscription", "4": "absence" };
+    const map: Record<string, PlayerMode> = {
+      "1": "audio",
+      "2": "trajectory",
+      "3": "inscription",
+      "4": "absence",
+    };
     const mode = map[ev.key];
     if (mode && session) {
       switchMode(mode);
@@ -1153,18 +2589,23 @@ export function mountAuditumPlayer(): void {
     });
   }
 
-  // Built-in sample buttons (resolved relative to /vectors/ when served over HTTP)
+  // Curated v1.0-draft3 showcase tray (relative ./demos/... URLs so GitHub Pages subpath hosting never 404s)
   if (window.location.protocol === "http:" || window.location.protocol === "https:") {
     for (const s of SAMPLE_SPECIMENS) {
-      const btn = el("button", "sample-chip");
+      const btn = el(
+        "button",
+        `sample-chip${s.kind === "collection" ? " is-collection" : ""}`,
+      );
       btn.type = "button";
+      btn.dataset.specimenId = s.id;
       btn.appendChild(el("span", "sample-label", s.label));
       btn.appendChild(el("span", "sample-hint", s.hint));
       btn.addEventListener("click", () => {
-        const url = new URL(`/vectors/${s.file}`, window.location.href).toString();
+        const url = new URL(s.path, window.location.href).toString();
         remoteInput.value = url;
-        void openRemote(url, s.file);
+        void openRemote(url, s.path.split("/").pop() ?? s.id, s.id);
       });
+      sampleButtons.set(s.id, btn);
       sampleTray.appendChild(btn);
     }
   }
@@ -1178,23 +2619,42 @@ export function mountAuditumPlayer(): void {
       if (gen !== loadGeneration) {
         return next;
       }
-      await loadSession(next);
+      await loadSession(next, { sourceUrl: null, specimenId: null });
+      return next;
+    },
+    openCollection(doc: unknown, name = "collection.json"): CollectionSession {
+      ++loadGeneration;
+      const next = openAuditumCollection(doc, { sourceName: name });
+      loadCollection(next, { sourceUrl: null, specimenId: null });
       return next;
     },
     setMode(mode: PlayerMode): void {
       switchMode(mode);
     },
+    setScoreTime(timeMs: number): void {
+      if (!collectionSession) return;
+      scoreTimeMs = Math.max(0, Math.min(collectionSession.durationMs, timeMs));
+      renderCollectionStage(collectionSession);
+    },
     getState() {
       return {
         mode: activeMode,
-        valid: session ? session.valid : null,
-        title: session ? session.title : "",
+        isCollection: collectionSession !== null,
+        collectionKind: collectionSession ? collectionSession.collectionKind : null,
+        valid: session ? session.valid : collectionSession ? true : null,
+        title: session ? session.title : collectionSession ? collectionSession.title : "",
         recommendedMode: session ? session.recommendedMode : null,
         trackCount: session ? session.tracks.length : 0,
         dagNodeCount: session ? session.dagNodes.length : 0,
+        modelPassCount: session ? session.modelPasses.length : 0,
         featureCount: session ? session.features.length : 0,
-        absenceCount: session ? session.absences.length : 0,
+        absenceCount: session
+          ? session.absences.length
+          : collectionSession
+            ? collectionSession.absentMemberCount
+            : 0,
         signatureCount: session ? session.signatures.filter((s) => s.valid).length : 0,
+        policyStatus: session?.policyConformance ? session.policyConformance.status : null,
         transportKind: session ? session.transport.sourceKind : null,
       };
     },
@@ -1204,14 +2664,19 @@ export function mountAuditumPlayer(): void {
   renderModeBar();
   renderEmptyLanding();
 
-  // Support deep-link query param ?src=<url>
+  // Support deep-link query param ?src=<url> (supports both .auditum and .collection.json)
   const querySrc = new URLSearchParams(window.location.search).get("src");
   if (querySrc) {
     remoteInput.value = querySrc;
     void openRemote(querySrc);
   }
 
-  if ("serviceWorker" in navigator && (window.location.protocol === "https:" || window.location.hostname === "127.0.0.1" || window.location.hostname === "localhost")) {
+  if (
+    "serviceWorker" in navigator &&
+    (window.location.protocol === "https:" ||
+      window.location.hostname === "127.0.0.1" ||
+      window.location.hostname === "localhost")
+  ) {
     navigator.serviceWorker.register("./sw.js").catch(() => {});
   }
 }

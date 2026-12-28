@@ -179,6 +179,7 @@ def sign_layer_bytes(
     signer_label: str | None = None,
     signer_uri: str | None = None,
     purpose: str | None = None,
+    timestamps: list[dict[str, Any]] | None = None,
     ext: dict[str, dict[str, Any]] | None = None,
 ) -> tuple[str, dict[str, Any], bytes]:
     """Sign raw UTF-8 JCS bytes of a layer with Ed25519.
@@ -220,6 +221,8 @@ def sign_layer_bytes(
         sig_obj["signer_uri"] = signer_uri
     if purpose is not None:
         sig_obj["purpose"] = purpose
+    if timestamps is not None:
+        sig_obj["timestamps"] = timestamps
     if ext is not None:
         sig_obj["ext"] = ext
 

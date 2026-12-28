@@ -14,7 +14,7 @@ const ajv = new Ajv2020({
 formats(ajv);
 const schemas = {};
 const counts = {};
-for (const name of ["manifest", "layer", "signature", "disclosure", "collection"]) {
+for (const name of ["manifest", "layer", "signature", "disclosure", "collection", "policy", "acoulogy"]) {
   schemas[name] = ajv.compile(require("../schemas/v1/" + name + ".schema.json"));
   counts[name] = 0;
 }
@@ -39,7 +39,7 @@ async function run() {
     }
   }
   console.log(
-    "5 schemas compiled,",
+    "7 schemas compiled,",
     idx.positive.length + idx.companions.length,
     "archives,",
     Object.values(counts).reduce((a, b) => a + b, 0),

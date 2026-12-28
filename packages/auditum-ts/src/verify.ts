@@ -24,6 +24,7 @@ import type {
   AuditumLayer,
   AuditumSignature,
   ParserLimits,
+  PolicyConformanceReport,
   Sha256Ref,
   VerificationResult,
   VerifiedSignatureInfo,
@@ -33,11 +34,13 @@ import { validateManifest, requireValid as check } from "./manifest.ts";
 import { validate } from "./schema.ts";
 import { authorize, checkGraph, type HostEvidence, type ExportContext } from "./graph.ts";
 import { renderAuditumMarkdown } from "./markdown.ts";
+import { evaluatePolicyConformance, type PolicyInput } from "./policy.ts";
 
 export interface VerifyOptions extends HostEvidence {
   limits?: Partial<ParserLimits>;
   supportedProfiles?: Iterable<string>;
   verifySignatures?: boolean;
+  policies?: readonly PolicyInput[];
 }
 export interface VerifyEntriesOptions extends VerifyOptions {
   zipRecords?: Map<string, ZipEntryRecord>;
@@ -204,6 +207,7 @@ export async function verifyAuditumEntries(
       disclosures,
       signatures.map((s) => s.signature),
       options,
+      entries,
     );
     const verified = new Set<Sha256Ref>(),
       signed = new Set<string>(),
@@ -240,6 +244,50 @@ export async function verifyAuditumEntries(
         E.MARKDOWN_INVALID,
         "Summary differs from canonical rendering",
       );
+    const currentSnapshot = !!current && verified.has(current);
+    const hasPolicyDisclosure = [...disclosures.values()].some(
+      (d) => d.category === "policy_constraints",
+    );
+    let policyConformance: PolicyConformanceReport | undefined;
+    if (options?.policies !== undefined || hasPolicyDisclosure) {
+      policyConformance = await evaluatePolicyConformance(
+        m,
+        layers,
+        disclosures,
+        signatures.map((s) => s.signature),
+        {
+          policies: options?.policies ?? [],
+          verifiedTargets: verified,
+          currentSnapshot,
+        },
+      );
+      if (policyConformance.violations.length > 0) {
+        return {
+          valid: false,
+          errors: policyConformance.violations.map((v) => ({
+            code: E.POLICY_VIOLATION,
+            message: v.message,
+            ...(v.layer_id !== undefined ? { path: v.layer_id } : {}),
+          })),
+          warnings,
+          manifest: m,
+          layers,
+          disclosures,
+          signatures,
+          ...graph,
+          assurance:
+            signatures.length && options?.verifySignatures === false ? "skipped" : "complete",
+          verifiedTargets: [...verified].sort(),
+          signedMedia: [...signed].sort(),
+          authenticatedMedia: m.media
+            .filter((d) => d.status === "embedded" && trusted.has(d.id))
+            .map((d) => d.id)
+            .sort(),
+          currentSnapshot,
+          policyConformance,
+        };
+      }
+    }
     return {
       valid: true,
       errors: [],
@@ -256,7 +304,8 @@ export async function verifyAuditumEntries(
         .filter((d) => d.status === "embedded" && trusted.has(d.id))
         .map((d) => d.id)
         .sort(),
-      currentSnapshot: !!current && verified.has(current),
+      currentSnapshot,
+      ...(policyConformance !== undefined ? { policyConformance } : {}),
     };
   } catch (err) {
     return failed(err);

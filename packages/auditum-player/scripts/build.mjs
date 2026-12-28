@@ -1,13 +1,17 @@
 #!/usr/bin/env node
 /**
- * Build @auditum/player browser/PWA bundle using tsc with zero external bundlers.
- * Populates dist/web/sw.js with the complete compiled JS module shell list so
- * offline PWA launches work without network access.
+ * Build @auditum/player npm library (`dist/`) and static browser/PWA bundle (`dist/web/`)
+ * using tsc with zero external bundlers.
+ *
+ * Copies `@auditum/core/dist/*.js` into `dist/web/vendor/auditum-core/` (resolved via
+ * browser `<script type="importmap">` in `index.html`), copies showcase `demos/` into
+ * `dist/web/demos/`, and populates `dist/web/sw.js` with the exact generated `SHELL_ASSETS`.
  */
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { ensureLocalCoreLink } from "./link-core.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const pkgDir = path.resolve(__dirname, "..");
@@ -15,6 +19,7 @@ const repoRoot = path.resolve(pkgDir, "../..");
 const distDir = path.join(pkgDir, "dist");
 const publicDir = path.join(pkgDir, "public");
 const webDir = path.join(distDir, "web");
+const demosSrcDir = path.join(repoRoot, "demos");
 
 function findTsc() {
   const candidates = [
@@ -37,6 +42,62 @@ function findTsc() {
   );
 }
 
+function resolveCoreDistDir() {
+  try {
+    const entryPath = fileURLToPath(import.meta.resolve("@auditum/core"));
+    const dir = path.dirname(entryPath);
+    if (fs.existsSync(path.join(dir, "index.js"))) {
+      return dir;
+    }
+  } catch {
+    // Fall back to monorepo sibling path
+  }
+  const siblingDist = path.join(repoRoot, "packages/auditum-ts/dist");
+  if (fs.existsSync(path.join(siblingDist, "index.js"))) {
+    return siblingDist;
+  }
+  throw new Error(
+    "@auditum/core dist/index.js not found. Build packages/auditum-ts (`npm --prefix packages/auditum-ts run build`) or install @auditum/core first.",
+  );
+}
+
+function copyRuntimeFiles(srcDir, destDir) {
+  fs.mkdirSync(destDir, { recursive: true });
+  let copied = 0;
+  for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
+    if (entry.isFile() && (entry.name.endsWith(".js") || entry.name.endsWith(".js.map"))) {
+      fs.copyFileSync(path.join(srcDir, entry.name), path.join(destDir, entry.name));
+      copied += 1;
+    }
+  }
+  return copied;
+}
+
+function copyShowcaseDemos(srcDir, destDir) {
+  if (!fs.existsSync(srcDir)) {
+    return [];
+  }
+  fs.mkdirSync(destDir, { recursive: true });
+  const copied = [];
+  for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
+    if (!entry.isFile()) {
+      continue;
+    }
+    const name = entry.name;
+    const include =
+      name.endsWith(".auditum") ||
+      name.endsWith(".collection.json") ||
+      name === "demos-index.json" ||
+      name === "quiet-hours.listening.md";
+    if (!include) {
+      continue;
+    }
+    fs.copyFileSync(path.join(srcDir, name), path.join(destDir, name));
+    copied.push(name);
+  }
+  return copied.sort();
+}
+
 function collectJsAssets(rootDir, baseRel) {
   const out = [];
   if (!fs.existsSync(rootDir)) {
@@ -54,20 +115,39 @@ function collectJsAssets(rootDir, baseRel) {
   return out.sort();
 }
 
+ensureLocalCoreLink();
 const tscBin = findTsc();
+
+if (process.argv.includes("--check")) {
+  execFileSync(tscBin, ["-p", path.join(pkgDir, "tsconfig.json"), "--noEmit"], {
+    stdio: "inherit",
+  });
+  process.exit(0);
+}
+
+const coreDistDir = resolveCoreDistDir();
+
 fs.rmSync(distDir, { recursive: true, force: true });
 execFileSync(tscBin, ["-p", path.join(pkgDir, "tsconfig.json")], { stdio: "inherit" });
 
 fs.mkdirSync(webDir, { recursive: true });
 for (const name of fs.readdirSync(publicDir)) {
-  fs.copyFileSync(path.join(publicDir, name), path.join(webDir, name));
+  const srcPath = path.join(publicDir, name);
+  if (fs.statSync(srcPath).isFile()) {
+    fs.copyFileSync(srcPath, path.join(webDir, name));
+  }
 }
-fs.cpSync(path.join(distDir, "auditum-ts"), path.join(webDir, "dist/auditum-ts"), {
-  recursive: true,
-});
-fs.cpSync(path.join(distDir, "auditum-player"), path.join(webDir, "dist/auditum-player"), {
-  recursive: true,
-});
+
+const playerJsCount = copyRuntimeFiles(distDir, path.join(webDir, "dist"));
+const vendorDir = path.join(webDir, "vendor/auditum-core");
+const vendorJsCount = copyRuntimeFiles(coreDistDir, vendorDir);
+const demoFiles = copyShowcaseDemos(demosSrcDir, path.join(webDir, "demos"));
+
+const indexHtmlPath = path.join(webDir, "index.html");
+const indexHtml = fs.readFileSync(indexHtmlPath, "utf8");
+if (!indexHtml.includes('"@auditum/core": "./vendor/auditum-core/index.js"')) {
+  throw new Error("dist/web/index.html is missing the @auditum/core browser importmap.");
+}
 
 // Populate dist/web/sw.js with all compiled executable JS modules for full offline PWA boot.
 const shellAssets = [
@@ -76,8 +156,8 @@ const shellAssets = [
   "./styles.css",
   "./manifest.webmanifest",
   "./icon.svg",
-  ...collectJsAssets(path.join(webDir, "dist/auditum-ts/src"), "./dist/auditum-ts/src"),
-  ...collectJsAssets(path.join(webDir, "dist/auditum-player/src"), "./dist/auditum-player/src"),
+  ...collectJsAssets(path.join(webDir, "dist"), "./dist"),
+  ...collectJsAssets(vendorDir, "./vendor/auditum-core"),
 ];
 const swPath = path.join(webDir, "sw.js");
 const swSource = fs.readFileSync(swPath, "utf8");
@@ -87,4 +167,6 @@ const replacedSw = swSource.replace(
 );
 fs.writeFileSync(swPath, replacedSw);
 
-console.log(`Built @auditum/player PWA bundle in ${webDir} (${shellAssets.length} offline shell assets)`);
+console.log(
+  `Built @auditum/player PWA bundle in ${webDir} (${shellAssets.length} offline shell assets, ${playerJsCount} player runtime files, ${vendorJsCount} @auditum/core vendor files, ${demoFiles.length} demo showcase files)`,
+);

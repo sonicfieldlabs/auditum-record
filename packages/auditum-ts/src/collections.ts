@@ -2,9 +2,18 @@
  * Tier 2 composable collections (auditum.collection/1): constellations, session weaves, and listening scores.
  */
 
+import { validateSignatureStructure } from "./crypto.ts";
 import { AUDITUM_ERRORS as E, AuditumError } from "./errors.ts";
+import { safeResolver } from "./manifest.ts";
 import { validate } from "./schema.ts";
-import type { ExtMap, ProfileId, Rfc3339Timestamp, Sha256Ref } from "./types.ts";
+import type {
+  AuditumSignature,
+  ExtMap,
+  ProfileId,
+  Rfc3339Timestamp,
+  Sha256Hex,
+  Sha256Ref,
+} from "./types.ts";
 
 export type CollectionKind = "corpus" | "constellation" | "session_weave" | "listening_score";
 export type CollectionMemberStatus = "present" | "forgotten" | "withheld" | "unavailable";
@@ -78,6 +87,21 @@ export interface ScoreTrack {
   cues: ScoreCue[];
 }
 
+export interface ChildCollectionRef {
+  collection_id: string;
+  sha256?: Sha256Hex;
+  member_count?: number;
+  resolver_uri?: string;
+  relative_path?: string;
+}
+
+export interface CollectionPolicyRef {
+  policy_id: string;
+  policy_sha256: Sha256Hex;
+  policy_profile_sha256?: Sha256Hex;
+  content_included: false;
+}
+
 export interface AuditumCollection {
   schema: "auditum.collection/1";
   collection_id: string;
@@ -88,10 +112,14 @@ export interface AuditumCollection {
   created_at: Rfc3339Timestamp;
   profiles?: ProfileId[];
   logical_ids?: string[];
+  orientation_sha256?: Sha256Hex;
+  policy_ref?: CollectionPolicyRef;
+  child_collections?: ChildCollectionRef[];
   members: CollectionMember[];
   ties?: CollectionTie[];
   moves?: CollectionMove[];
   score_tracks?: ScoreTrack[];
+  signature?: AuditumSignature;
   ext?: ExtMap;
 }
 
@@ -119,6 +147,19 @@ export function validateCollection(doc: unknown): AuditumCollection {
   validate(doc, "collection", E.INVALID_MANIFEST);
   const col = doc as AuditumCollection;
   const policy = col.missing_member_policy ?? "surface_absence";
+  const seenChildren = new Set<string>();
+  for (const child of col.child_collections ?? []) {
+    if (seenChildren.has(child.collection_id)) {
+      throw new AuditumError(E.INVALID_MANIFEST, "Duplicate child collection_id");
+    }
+    seenChildren.add(child.collection_id);
+    if (child.resolver_uri !== undefined && !safeResolver(child.resolver_uri, child.sha256)) {
+      throw new AuditumError(E.INVALID_MANIFEST, "Unsafe child collection resolver_uri");
+    }
+  }
+  if (col.signature !== undefined) {
+    validateSignatureStructure(col.signature);
+  }
   const memberIds = new Set<Sha256Ref>();
   const memberMeta = new Map<Sha256Ref, { status: CollectionMemberStatus; reason?: string }>();
   for (const m of col.members) {

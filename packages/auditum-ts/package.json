@@ -1,23 +1,33 @@
 {
   "name": "@auditum/core",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Zero-dependency, zero-WASM browser-safe and Node-safe TypeScript reference codec for Auditum Record (auditum/1).",
+  "author": "Sonic Field Labs",
   "license": "Apache-2.0",
+  "homepage": "https://github.com/sonicfieldlabs/auditum-record",
+  "bugs": {
+    "url": "https://github.com/sonicfieldlabs/auditum-record/issues"
+  },
   "repository": {
     "type": "git",
     "url": "https://github.com/sonicfieldlabs/auditum-record.git",
     "directory": "packages/auditum-ts"
+  },
+  "publishConfig": {
+    "access": "public"
   },
   "type": "module",
   "sideEffects": false,
   "engines": {
     "node": ">=22.0.0"
   },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js",
-      "default": "./src/index.ts"
+      "default": "./dist/index.js"
     }
   },
   "files": [
@@ -30,6 +40,7 @@
   "scripts": {
     "build": "tsc",
     "typecheck": "tsc --noEmit",
+    "prepublishOnly": "npm run build",
     "test": "node --test test/*.test.ts"
   },
   "keywords": [

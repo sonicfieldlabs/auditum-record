@@ -1,30 +1,54 @@
 /** Present edges alone determine reachability, ancestry and current tips. */
-import { AUDITUM_ERRORS as E } from "./errors.ts";
+import { AUDITUM_ERRORS as E, AuditumError } from "./errors.ts";
 import { canonicalizeJcs, sha256Jcs } from "./jcs.ts";
 import { requireValid as check, checkIsolation, unsafe } from "./manifest.ts";
-import { instant, audience } from "./schema.ts";
+import { instant, audience, validate } from "./schema.ts";
+import {
+  EXPLICIT_RECONSTRUCTABLE_STATES,
+  FLOAT_OR_COMPLEX_DTYPES,
+  NUMERIC_DTYPES,
+  RECONSTRUCTABLE_STATES,
+  dtypeByteWidth,
+  effectiveReconstructability,
+  expectedTensorBytes,
+  isJsonMime,
+  validateBinaryCodeBytes,
+  validateFeatureReconstructability,
+  validateStaticSvg,
+  validateTensorBytes,
+} from "./tensors.ts";
 import type {
+  AcoulogyExtension,
+  AuditumDisclosure,
   AuditumLayer,
   AuditumManifest,
-  AuditumDisclosure,
   AuditumSignature,
-  Sha256Ref,
+  FeatureRef,
   GovernanceLayer,
+  MediaBinding,
+  MediaEntry,
+  ObservationLayer,
+  Sha256Hex,
+  Sha256Ref,
   VerificationResult,
 } from "./types.ts";
 
 type Layers = Map<Sha256Ref, AuditumLayer>;
+
 export interface TombstoneLedger {
   genesisId: Sha256Ref;
   prunedLayerIds?: Iterable<Sha256Ref>;
   prunedMediaSha256?: Iterable<string>;
   prunedDisclosureIds?: Iterable<Sha256Ref>;
+  prunedFeatureSha256?: Iterable<string>;
 }
+
 export interface HostEvidence {
   tombstoneLedger?: TombstoneLedger;
   approvedPruning?: { genesisId: Sha256Ref; receiptId: Sha256Ref; scope: "encounter" | "store" }[];
   trustedMediaKeys?: string[];
 }
+
 export interface ExportContext {
   destination_audience: string;
   evaluation_time: string;
@@ -42,17 +66,24 @@ export interface ExportContext {
   approved_extension?: string[];
   approved_external?: string[];
   approved_absence_metadata?: string[];
+  allow_low_res_spectral?: boolean;
+  waive_withheld_low_res_spectral?: boolean;
 }
+
 const bad = E.INVALID_LAYER,
   disc = E.INVALID_DISCLOSURE,
   deny = E.MISSING_MEDIA_RELEASE,
-  digest = E.DIGEST_MISMATCH;
-export function heads(layers: Layers) {
+  digest = E.DIGEST_MISMATCH,
+  pol = E.POLICY_VIOLATION,
+  ACOULOGY = "auditum.acoulogy/1";
+
+export function heads(layers: Layers): Sha256Ref[] {
   const tips = new Set(layers.keys());
   for (const l of layers.values()) for (const p of l.parent_ids) tips.delete(p);
   return [...tips].sort();
 }
-export function ancestors(layers: Layers, lid: Sha256Ref) {
+
+export function ancestors(layers: Layers, lid: Sha256Ref): Set<Sha256Ref> {
   const stack = [...layers.get(lid)!.parent_ids],
     seen = new Set<Sha256Ref>();
   while (stack.length) {
@@ -64,30 +95,43 @@ export function ancestors(layers: Layers, lid: Sha256Ref) {
   }
   return seen;
 }
-function checkCycles(layers: Layers) {
+
+function topologicalOrder(layers: Layers): Sha256Ref[] {
   const degree = new Map<Sha256Ref, number>(),
     children = new Map<Sha256Ref, Sha256Ref[]>(),
-    queue: Sha256Ref[] = [];
+    ready: Sha256Ref[] = [];
   for (const [k, l] of layers) {
     let n = 0;
-    for (const p of l.parent_ids)
+    for (const p of l.parent_ids) {
       if (layers.has(p)) {
         n++;
-        if (!children.has(p)) children.set(p, []);
-        children.get(p)!.push(k);
+        let list = children.get(p);
+        if (!list) {
+          list = [];
+          children.set(p, list);
+        }
+        list.push(k);
       }
-    if (!n) queue.push(k);
+    }
+    if (!n) ready.push(k);
     degree.set(k, n);
   }
-  for (const id of queue)
+  ready.sort();
+  const order: Sha256Ref[] = [];
+  while (ready.length) {
+    const id = ready.shift()!;
+    order.push(id);
     for (const child of children.get(id) ?? []) {
       const n = degree.get(child)! - 1;
       degree.set(child, n);
-      if (!n) queue.push(child);
+      if (!n) ready.push(child);
     }
-  check(queue.length === layers.size, E.CYCLE_DETECTED, "Layer cycle");
+  }
+  check(order.length === layers.size, E.CYCLE_DETECTED, "Layer cycle");
+  return order;
 }
-export async function snapshotDigest(m: AuditumManifest, parents: Sha256Ref[]) {
+
+export async function snapshotDigest(m: AuditumManifest, parents: Sha256Ref[]): Promise<Sha256Hex> {
   return (
     await sha256Jcs({
       format: m.format,
@@ -101,14 +145,168 @@ export async function snapshotDigest(m: AuditumManifest, parents: Sha256Ref[]) {
     })
   ).sha256;
 }
+
+export function allMediaBindings(layers: Layers): Map<string, MediaBinding> {
+  const out = new Map<string, MediaBinding>();
+  for (const l of layers.values()) {
+    if (l.kind === "encounter" || l.kind === "governance") {
+      for (const b of l.media_bindings ?? []) {
+        if (!out.has(b.media_id)) out.set(b.media_id, b);
+      }
+    }
+  }
+  return out;
+}
+
+export function boundMediaInfo(
+  layer: ObservationLayer,
+  fref: FeatureRef,
+  media: ReadonlyMap<string, MediaEntry>,
+  bindings: ReadonlyMap<string, MediaBinding>,
+): [Set<string>, Set<string>] {
+  const boundMids = new Set<string>();
+  if (fref.source_media_ref) boundMids.add(fref.source_media_ref);
+  if (layer.media_ref) boundMids.add(layer.media_ref);
+
+  const boundMshas = new Set<string>();
+  if (fref.source_media_sha256) boundMshas.add(fref.source_media_sha256);
+  if (layer.input_rendition?.submitted_sha256) boundMshas.add(layer.input_rendition.submitted_sha256);
+
+  for (const mid of boundMids) {
+    const desc = media.get(mid);
+    if (desc?.sha256) boundMshas.add(desc.sha256);
+    const binding = bindings.get(mid);
+    if (binding?.sha256) boundMshas.add(binding.sha256);
+  }
+  return [boundMids, boundMshas];
+}
+
+export function featureRefsByPath(
+  m: AuditumManifest,
+  layers: Layers,
+): Map<string, Array<[Sha256Ref, ObservationLayer, FeatureRef]>> {
+  const featuresBySha = new Map<string, string[]>();
+  for (const [p, e] of Object.entries(m.entries)) {
+    if (e.role === "feature") {
+      let list = featuresBySha.get(e.sha256);
+      if (!list) {
+        list = [];
+        featuresBySha.set(e.sha256, list);
+      }
+      list.push(p);
+    }
+  }
+  const byPath = new Map<string, Array<[Sha256Ref, ObservationLayer, FeatureRef]>>();
+  for (const [lid, l] of layers) {
+    if (l.kind !== "observation") continue;
+    for (const f of l.feature_refs ?? []) {
+      const candidates = featuresBySha.get(f.sha256) ?? [];
+      const matches = candidates.filter(
+        (p) => (!f.path || f.path === p) && m.entries[p]!.media_type === f.mime,
+      );
+      for (const mp of matches) {
+        let list = byPath.get(mp);
+        if (!list) {
+          list = [];
+          byPath.set(mp, list);
+        }
+        list.push([lid, l, f]);
+      }
+    }
+  }
+  return byPath;
+}
+
+function validateAcoulogyExt(
+  acoulogyObj: unknown,
+  layers: Layers,
+  pl: ReadonlySet<Sha256Ref>,
+  knownFeatureShas: ReadonlySet<string>,
+  pf: ReadonlySet<string>,
+  getAncestors: (id: Sha256Ref) => Set<Sha256Ref>,
+): void {
+  validate(acoulogyObj, "acoulogy", bad);
+  const ext = acoulogyObj as AcoulogyExtension;
+  for (const ap of ext.apertures ?? []) {
+    for (const pair of [ap.range_hz, ap.window_ms, ap.dynamic_range_db]) {
+      if (pair) check(pair[0]! <= pair[1]!, bad, "Reversed acoulogy aperture range");
+    }
+  }
+  for (const rel of ext.cross_scale_relations ?? []) {
+    if (rel.time_range_ms) {
+      check(
+        rel.time_range_ms[0]! <= rel.time_range_ms[1]!,
+        bad,
+        "Reversed acoulogy cross_scale time_range_ms",
+      );
+    }
+  }
+  for (const ar of ext.alternative_readings ?? []) {
+    if (ar.layer_id !== undefined) {
+      check(
+        layers.has(ar.layer_id) || pl.has(ar.layer_id),
+        bad,
+        "acoulogy alternative_reading references unknown layer",
+      );
+    }
+  }
+  const ens = ext.ensemble;
+  if (ens) {
+    for (const pid of ens.participant_layer_ids) {
+      check(
+        layers.has(pid) || pl.has(pid),
+        bad,
+        "acoulogy ensemble participant_layer_id not found",
+      );
+    }
+    const edges = ens.influence_edges ?? [];
+    let verifiedEdges = 0;
+    for (const edge of edges) {
+      const src = edge.from_layer_id;
+      const dst = edge.to_layer_id;
+      check(src !== dst, bad, "acoulogy influence_edge cannot self-reference");
+      check(
+        (layers.has(src) || pl.has(src)) && (layers.has(dst) || pl.has(dst)),
+        bad,
+        "acoulogy influence_edge references unknown layer",
+      );
+      if (layers.has(src) && layers.has(dst)) {
+        check(
+          getAncestors(dst).has(src),
+          bad,
+          "acoulogy ear_swarm influence_edge must follow causal DAG ancestry",
+        );
+      }
+      verifiedEdges++;
+    }
+    if (ens.kind === "ear_swarm") {
+      check(
+        verifiedEdges >= 1,
+        bad,
+        "acoulogy ear_swarm requires at least one verified causal influence_edge",
+      );
+    }
+  }
+  for (const hp of ext.human_projections ?? []) {
+    if (hp.source_feature_sha256 !== undefined) {
+      check(
+        knownFeatureShas.has(hp.source_feature_sha256) || pf.has(hp.source_feature_sha256),
+        bad,
+        "acoulogy human_projection references unknown source_feature_sha256",
+      );
+    }
+  }
+}
+
 export async function checkGraph(
   m: AuditumManifest,
   layers: Layers,
   disclosures: Map<Sha256Ref, AuditumDisclosure>,
   signatures: AuditumSignature[],
   options?: HostEvidence,
+  payloads?: ReadonlyMap<string, Uint8Array>,
 ) {
-  checkCycles(layers);
+  const order = topologicalOrder(layers);
   const media = new Map(m.media.map((d) => [d.id, d])),
     profiles = new Set(m.profiles);
   check(
@@ -120,7 +318,8 @@ export async function checkGraph(
     options?.tombstoneLedger?.genesisId === m.genesis_id ? options.tombstoneLedger : undefined;
   const pl = new Set<Sha256Ref>(),
     pm = new Set<string>(),
-    pd = new Set<Sha256Ref>();
+    pd = new Set<Sha256Ref>(),
+    pf = new Set<string>();
   let pruning: NonNullable<VerificationResult["pruning"]> = "intact";
   const cuts = new Set<Sha256Ref>();
   let governed = !!(disclosures.size || signatures.length);
@@ -141,6 +340,7 @@ export async function checkGraph(
     for (const k of l.pruned_layer_ids) pl.add(k);
     for (const k of l.pruned_media_sha256) pm.add(k);
     for (const k of l.pruned_disclosure_ids) pd.add(k);
+    for (const k of l.pruned_feature_sha256 ?? []) pf.add(k);
   }
   // Always check resurrection against the union. Keep track of omissions explained
   // only by the ledger separately from matching in-bundle evidence.
@@ -148,17 +348,23 @@ export async function checkGraph(
   const ledgerDisclosures = new Set(
     [...(ledger?.prunedDisclosureIds ?? [])].filter((k) => !pd.has(k)),
   );
+  const ledgerFeatures = new Set(
+    [...(ledger?.prunedFeatureSha256 ?? [])].filter((k) => !pf.has(k)),
+  );
   for (const k of ledgerLayers) pl.add(k);
   for (const k of ledger?.prunedMediaSha256 ?? []) pm.add(k);
   for (const k of ledgerDisclosures) pd.add(k);
+  for (const k of ledgerFeatures) pf.add(k);
+
   let registryDependent = ledgerLayers.has(m.genesis_id);
-  const payloads = new Set(Object.values(m.entries).map((e) => e.sha256));
-  const accessible = new Set(payloads);
+  const payloadShas = new Set(Object.values(m.entries).map((e) => e.sha256));
+  const accessible = new Set(payloadShas);
   for (const d of m.media) if (d.status === "external") accessible.add(d.sha256);
   check(
     ![...pl].some((k) => layers.has(k)) &&
       ![...pd].some((k) => disclosures.has(k)) &&
-      ![...pm].some((h) => accessible.has(h)),
+      ![...pm].some((h) => accessible.has(h)) &&
+      ![...pf].some((h) => payloadShas.has(h)),
     E.FORGETTING_INVALID,
     "Resurrection in encounter",
   );
@@ -181,24 +387,50 @@ export async function checkGraph(
     E.INVALID_MANIFEST,
     "Governance profile required",
   );
+
   const refs = new Map<string, Set<Sha256Ref>>();
   function reference(s: string, id: Sha256Ref) {
-    if (!refs.has(s)) refs.set(s, new Set());
-    refs.get(s)!.add(id);
+    let set = refs.get(s);
+    if (!set) {
+      set = new Set();
+      refs.set(s, set);
+    }
+    set.add(id);
   }
+
   const features = new Map<string, string[]>(),
     used = new Set<string>(),
-    bindings = new Map<string, string>(),
+    bindingsClaim = new Map<string, string>(),
+    bindingsMap = new Map<string, MediaBinding>(),
     bound = new Map<Sha256Ref, Set<string>>(),
     grants = new Set<string>(),
     receipts = new Map<Sha256Ref, GovernanceLayer>(),
-    stripped = new Set<string>();
+    stripped = new Set<string>(),
+    featureRefsOnPath = new Map<string, Array<[Sha256Ref, ObservationLayer, FeatureRef]>>(),
+    allDeclaredFeatureShas = new Set<string>();
+
   for (const [p, e] of Object.entries(m.entries))
     if (e.role === "feature") {
-      if (!features.has(e.sha256)) features.set(e.sha256, []);
-      features.get(e.sha256)!.push(p);
+      let list = features.get(e.sha256);
+      if (!list) {
+        list = [];
+        features.set(e.sha256, list);
+      }
+      list.push(p);
     }
-  for (const [id, l] of layers) {
+
+  const ancestorsCache = new Map<Sha256Ref, Set<Sha256Ref>>();
+  const getAncestors = (lid: Sha256Ref): Set<Sha256Ref> => {
+    let cached = ancestorsCache.get(lid);
+    if (!cached) {
+      cached = ancestors(layers, lid);
+      ancestorsCache.set(lid, cached);
+    }
+    return cached;
+  };
+
+  for (const id of order) {
+    const l = layers.get(id)!;
     check(
       l.parent_ids.every((p) => layers.has(p) || pl.has(p)),
       E.MISSING_PARENT,
@@ -206,17 +438,24 @@ export async function checkGraph(
     );
     registryDependent ||= l.parent_ids.some((k) => ledgerLayers.has(k));
     for (const d of l.disclosures ?? []) reference("disclosure:" + d, id);
-    if (l.kind.includes("/"))
+    if (l.kind.includes("/")) {
       check(
         m.profiles.some((k) => k.split("/")[0] === l.kind.split("/")[0]),
         bad,
         "Unknown extension domain",
       );
-    const ids =
+      continue;
+    }
+
+    const ids: string[] =
       l.kind === "encounter"
         ? (l.media_refs ?? [])
         : l.kind === "derivation"
-          ? [...(l.input_media_refs ?? []), ...(l.output_media_refs ?? [])]
+          ? [
+              ...(l.input_media_refs ?? []),
+              ...(l.output_media_refs ?? []),
+              ...(l.preserves_timeline_of ? [l.preserves_timeline_of] : []),
+            ]
           : l.kind === "observation" && l.media_ref
             ? [l.media_ref]
             : [];
@@ -225,6 +464,7 @@ export async function checkGraph(
       E.INVALID_MEDIA,
       "Unknown media reference",
     );
+
     if (l.kind === "annotation" || l.kind === "dispute") {
       registryDependent ||= l.target_layer_ids.some((k) => ledgerLayers.has(k));
       check(
@@ -233,6 +473,86 @@ export async function checkGraph(
         "Missing target",
       );
     }
+
+    // Policy ancestor binding checks (v1.0-draft3)
+    const plids =
+      l.kind === "observation" || l.kind === "annotation" || l.kind === "derivation"
+        ? (l.policy_layer_ids ?? [])
+        : [];
+    if (plids.length > 0) {
+      const past = getAncestors(id);
+      for (const pid of plids) {
+        check(pid !== id, pol, "policy_layer_ids cannot self-reference");
+        if (layers.has(pid)) {
+          check(
+            past.has(pid),
+            pol,
+            "policy_layer_ids must reference a strict ancestor policy_ref layer",
+          );
+          const targetPol = layers.get(pid)!;
+          check(
+            targetPol.kind === "governance" && targetPol.subtype === "policy_ref",
+            pol,
+            "policy_layer_ids must reference a governance policy_ref layer",
+          );
+          if (l.kind === "observation" && l.orientation_sha256 !== undefined) {
+            check(
+              l.orientation_sha256 === targetPol.policy_sha256,
+              pol,
+              "observation.orientation_sha256 must match ancestor policy_ref.policy_sha256",
+            );
+          }
+        } else {
+          check(pl.has(pid), pol, "policy_layer_ids references missing policy layer");
+          registryDependent ||= ledgerLayers.has(pid);
+        }
+      }
+    } else if (l.kind === "observation" && l.orientation_sha256 !== undefined) {
+      const past = getAncestors(id);
+      const ancPolicyRefs: GovernanceLayer[] = [];
+      for (const a of past) {
+        const al = layers.get(a)!;
+        if (al.kind === "governance" && al.subtype === "policy_ref") {
+          ancPolicyRefs.push(al);
+        }
+      }
+      if (ancPolicyRefs.length > 0) {
+        check(
+          ancPolicyRefs.some((pr) => pr.policy_sha256 === l.orientation_sha256),
+          pol,
+          "observation.orientation_sha256 does not match any ancestor policy_ref.policy_sha256",
+        );
+      }
+    }
+
+    if (l.kind === "governance") {
+      for (const [refKey, refPid] of [
+        ["policy_layer_id", l.policy_layer_id],
+        ["supersedes_policy_layer_id", l.supersedes_policy_layer_id],
+      ] as const) {
+        if (refPid !== undefined) {
+          const past = getAncestors(id);
+          check(refPid !== id, pol, `${refKey} cannot self-reference`);
+          if (layers.has(refPid)) {
+            check(
+              past.has(refPid),
+              pol,
+              `${refKey} must reference a strict ancestor policy_ref layer`,
+            );
+            const targetPol = layers.get(refPid)!;
+            check(
+              targetPol.kind === "governance" && targetPol.subtype === "policy_ref",
+              pol,
+              `${refKey} must reference a governance policy_ref layer`,
+            );
+          } else {
+            check(pl.has(refPid), pol, `${refKey} references missing policy layer`);
+            registryDependent ||= ledgerLayers.has(refPid);
+          }
+        }
+      }
+    }
+
     if (l.kind === "annotation") {
       for (const rel of l.relations ?? []) {
         if (rel.source_time_range_ms) {
@@ -251,13 +571,18 @@ export async function checkGraph(
         }
       }
     }
+
     if (l.kind === "derivation") {
       const condIds = l.conditioning_layer_ids ?? [];
       for (const cid of condIds) {
         check(cid !== id && (layers.has(cid) || pl.has(cid)), bad, "Invalid conditioning layer ref");
       }
       registryDependent ||= condIds.some((k) => ledgerLayers.has(k));
+      for (const rr of l.redacted_ranges_ms ?? []) {
+        check(rr.start_ms <= rr.end_ms, bad, "Reversed redacted_ranges_ms interval");
+      }
     }
+
     const range =
       l.kind === "dispute"
         ? l.time_range_ms
@@ -265,6 +590,7 @@ export async function checkGraph(
           ? l.apparatus?.aperture_hz
           : undefined;
     if (range) check(range[0]! <= range[1]!, bad, "Reversed endpoints");
+
     if (l.kind === "observation") {
       const cids = l.context_layer_ids ?? [];
       if (l.context_policy === "independent") {
@@ -278,7 +604,11 @@ export async function checkGraph(
       registryDependent ||= cids.some((k) => ledgerLayers.has(k));
       const rids = l.report_of_layer_ids ?? [];
       for (const rid of rids) {
-        check(rid !== id && (layers.has(rid) || pl.has(rid)), bad, "Invalid report_of_layer_ids ref");
+        check(
+          rid !== id && (layers.has(rid) || pl.has(rid)),
+          bad,
+          "Invalid report_of_layer_ids ref",
+        );
       }
       registryDependent ||= rids.some((k) => ledgerLayers.has(k));
       if (l.input_rendition) {
@@ -300,8 +630,11 @@ export async function checkGraph(
           );
         }
       }
+
       const perms = l.claim_permissions;
-      for (const t of l.tiers)
+      let hasUndetermined = false;
+      for (const t of l.tiers) {
+        if (t.category === "undetermined_limits") hasUndetermined = true;
         for (const e of t.events) {
           if (
             e.value_status === "unknown" ||
@@ -316,12 +649,18 @@ export async function checkGraph(
               "absence_reason required when value_status is absent",
             );
           }
+          if (e.basis === "undetermined") hasUndetermined = true;
           if (perms && e.basis) {
-            if (perms.heard_allowed === false) check(e.basis !== "observed", bad, "Basis observed disallowed");
-            if (perms.measured_allowed === false) check(e.basis !== "measured", bad, "Basis measured disallowed");
-            if (perms.inferred_allowed === false) check(e.basis !== "inferred", bad, "Basis inferred disallowed");
-            if (perms.interpreted_allowed === false) check(e.basis !== "interpreted", bad, "Basis interpreted disallowed");
-            if (perms.speculative_allowed === false) check(e.basis !== "speculative", bad, "Basis speculative disallowed");
+            if (perms.heard_allowed === false)
+              check(e.basis !== "observed", bad, "Basis observed disallowed");
+            if (perms.measured_allowed === false)
+              check(e.basis !== "measured", bad, "Basis measured disallowed");
+            if (perms.inferred_allowed === false)
+              check(e.basis !== "inferred", bad, "Basis inferred disallowed");
+            if (perms.interpreted_allowed === false)
+              check(e.basis !== "interpreted", bad, "Basis interpreted disallowed");
+            if (perms.speculative_allowed === false)
+              check(e.basis !== "speculative", bad, "Basis speculative disallowed");
           }
           if (e.start_ms !== undefined) {
             const end = e.end_ms ?? e.start_ms;
@@ -333,16 +672,58 @@ export async function checkGraph(
               "Invalid event interval",
             );
           }
-          if (e.start_utc !== undefined)
+          if (e.start_sample !== undefined) {
+            const end = e.end_sample ?? e.start_sample;
+            check(
+              l.time_basis === "media_sample" && end >= e.start_sample,
+              bad,
+              "Invalid event sample interval",
+            );
+          }
+          if (e.start_utc !== undefined) {
             check(
               l.time_basis === "utc_iso" &&
                 instant(e.end_utc ?? e.start_utc)! >= instant(e.start_utc)!,
               bad,
               "Invalid event interval",
             );
+          }
         }
+      }
+      if (perms?.must_include_undetermined === true) {
+        check(
+          hasUndetermined,
+          bad,
+          "claim_permissions.must_include_undetermined requires an undetermined event or undetermined_limits tier",
+        );
+      }
+
+      const layerFeatureShas = new Set<string>();
       for (const f of l.feature_refs ?? []) {
+        allDeclaredFeatureShas.add(f.sha256);
+        layerFeatureShas.add(f.sha256);
         if (f.window_ms) check(f.window_ms[0]! <= f.window_ms[1]!, bad, "Reversed feature window");
+        if (f.spectral?.fmin_hz !== undefined && f.spectral?.fmax_hz !== undefined) {
+          check(f.spectral.fmin_hz <= f.spectral.fmax_hz, bad, "Reversed spectral frequency range");
+        }
+        if (f.visual?.time_axis_ms) {
+          check(
+            f.visual.time_axis_ms[0]! <= f.visual.time_axis_ms[1]!,
+            bad,
+            "Reversed visual axis range",
+          );
+        }
+        if (f.visual?.freq_axis_hz) {
+          check(
+            f.visual.freq_axis_hz[0]! <= f.visual.freq_axis_hz[1]!,
+            bad,
+            "Reversed visual axis range",
+          );
+        }
+        if (f.source_media_ref !== undefined) {
+          check(media.has(f.source_media_ref), E.INVALID_MEDIA, "Unknown feature source_media_ref");
+        }
+        validateFeatureReconstructability(f as unknown as Record<string, unknown>);
         reference("feature:sha256:" + f.sha256, id);
         const paths = features.get(f.sha256) ?? [];
         const matches = paths.filter(
@@ -364,12 +745,38 @@ export async function checkGraph(
             "Feature .f32 requires application/octet-stream MIME",
           );
         }
-        if (
-          f.dtype === "float32" ||
-          f.dtype === "float16" ||
-          f.dtype === "int16" ||
-          f.dtype === "uint8"
-        ) {
+        if (f.tensor !== undefined) {
+          check(
+            f.dtype !== undefined && NUMERIC_DTYPES.has(f.dtype),
+            bad,
+            "Tensor feature requires numeric dtype",
+          );
+          check(
+            f.mime === "application/octet-stream",
+            bad,
+            "Tensor feature requires application/octet-stream MIME",
+          );
+          if (f.tensor.axes !== undefined) {
+            check(
+              f.tensor.axes.length === f.tensor.shape.length,
+              bad,
+              "Tensor axes length must equal tensor shape rank",
+            );
+          }
+          const expBytes = expectedTensorBytes(f.tensor.shape, f.dtype);
+          if (matches.length === 1) {
+            const mp = matches[0]!;
+            check(
+              m.entries[mp]!.bytes === expBytes,
+              bad,
+              `Tensor ${f.dtype} [${f.tensor.shape.join(",")}] byte length mismatch`,
+            );
+            const raw = payloads?.get(mp);
+            if (raw !== undefined) {
+              validateTensorBytes(raw, f.tensor.shape, f.dtype);
+            }
+          }
+        } else if (f.dtype !== undefined && NUMERIC_DTYPES.has(f.dtype)) {
           check(
             f.mime === "application/octet-stream",
             bad,
@@ -379,39 +786,107 @@ export async function checkGraph(
           if (f.dtype !== "float32") {
             check(!isF32Path, bad, `Feature dtype ${f.dtype} contradicts .f32 path`);
           }
+          if (matches.length === 1) {
+            const mp = matches[0]!;
+            const nbytes = m.entries[mp]!.bytes;
+            const width = dtypeByteWidth(f.dtype);
+            if (f.embedding_space) {
+              const dims = f.embedding_space.dimensions;
+              check(nbytes === dims * width, bad, `Embedding ${f.dtype} byte length mismatch`);
+            } else {
+              check(
+                nbytes >= width && nbytes % width === 0,
+                bad,
+                `Feature ${f.dtype} byte length invalid`,
+              );
+            }
+            const raw = payloads?.get(mp);
+            if (raw !== undefined && FLOAT_OR_COMPLEX_DTYPES.has(f.dtype)) {
+              validateTensorBytes(raw, [nbytes / width], f.dtype);
+            }
+          }
         } else if (f.dtype === "json") {
-          const mimeL = f.mime.toLowerCase();
-          const validJsonMime =
-            mimeL === "application/json" ||
-            /^[a-z0-9][a-z0-9!#$&^_.-]{0,63}\/[a-z0-9][a-z0-9!#$&^_.+-]{0,63}\+json$/.test(mimeL);
-          check(validJsonMime, bad, "Feature dtype json requires valid JSON MIME");
+          check(isJsonMime(f.mime), bad, "Feature dtype json requires valid JSON MIME");
           check(!isF32Path, bad, "Feature dtype json contradicts .f32 path");
+        } else if (matches.length === 1 && f.embedding_space !== undefined) {
+          const mp = matches[0]!;
+          if (mp.endsWith(".f32")) {
+            const dims = f.embedding_space.dimensions;
+            check(m.entries[mp]!.bytes === dims * 4, bad, "Embedding float32 byte length mismatch");
+            const raw = payloads?.get(mp);
+            if (raw !== undefined) {
+              validateTensorBytes(raw, [dims], "float32");
+            }
+          }
+        }
+        if (f.representation_class === "binary_code") {
+          check(
+            f.binary_code !== undefined,
+            bad,
+            "binary_code representation_class requires binary_code metadata",
+          );
+        }
+        if (f.binary_code !== undefined) {
+          if (f.dtype === "hex") {
+            check(
+              f.binary_code.encoding === "hex_utf8",
+              bad,
+              "Feature dtype hex requires binary_code.encoding hex_utf8",
+            );
+          } else if (f.dtype === "binary") {
+            check(
+              f.binary_code.encoding === "raw_binary",
+              bad,
+              "Feature dtype binary requires binary_code.encoding raw_binary",
+            );
+          }
+          if (matches.length === 1) {
+            const raw = payloads?.get(matches[0]!);
+            if (raw !== undefined) {
+              validateBinaryCodeBytes(raw, f.binary_code as unknown as Record<string, unknown>);
+            }
+          }
+        }
+        if (f.mime.toLowerCase() === "image/svg+xml" && matches.length === 1) {
+          const raw = payloads?.get(matches[0]!);
+          if (raw !== undefined) {
+            validateStaticSvg(raw);
+          }
         }
         if (matches.length === 1) {
           const mp = matches[0]!;
-          const nbytes = m.entries[mp]!.bytes;
-          const effectiveDtype =
-            f.dtype ?? (f.embedding_space && mp.endsWith(".f32") ? "float32" : undefined);
-          if (f.embedding_space) {
-            const dims = f.embedding_space.dimensions;
-            if (effectiveDtype === "float32") {
-              check(nbytes === dims * 4, bad, "Embedding float32 byte length mismatch");
-            } else if (effectiveDtype === "float16" || effectiveDtype === "int16") {
-              check(nbytes === dims * 2, bad, `Embedding ${effectiveDtype} byte length mismatch`);
-            } else if (effectiveDtype === "uint8") {
-              check(nbytes === dims, bad, "Embedding uint8 byte length mismatch");
-            }
-          } else if (f.dtype === "float32") {
-            check(nbytes >= 4 && nbytes % 4 === 0, bad, "Feature float32 byte length invalid");
-          } else if (f.dtype === "float16" || f.dtype === "int16") {
-            check(nbytes >= 2 && nbytes % 2 === 0, bad, `Feature ${f.dtype} byte length invalid`);
-          } else if (f.dtype === "uint8") {
-            check(nbytes >= 1, bad, "Feature uint8 byte length invalid");
+          let list = featureRefsOnPath.get(mp);
+          if (!list) {
+            list = [];
+            featureRefsOnPath.set(mp, list);
           }
+          list.push([id, l, f]);
         }
         for (const path of matches) used.add(path);
       }
+
+      // Verify tier.feature_ref_sha256 references a feature in this layer or an ancestor observation
+      const tierFshas = l.tiers
+        .map((t) => t.feature_ref_sha256)
+        .filter((x): x is Sha256Hex => x !== undefined);
+      if (tierFshas.length > 0) {
+        const visibleFshas = new Set<string>([...layerFeatureShas, ...pf]);
+        for (const ancId of getAncestors(id)) {
+          const anc = layers.get(ancId)!;
+          if (anc.kind === "observation") {
+            for (const af of anc.feature_refs ?? []) visibleFshas.add(af.sha256);
+          }
+        }
+        for (const fsha of tierFshas) {
+          check(
+            visibleFshas.has(fsha) || pl.size > 0,
+            bad,
+            `tier.feature_ref_sha256 ${fsha} not found in layer or ancestor feature_refs`,
+          );
+        }
+      }
     }
+
     if (l.kind === "encounter" || l.kind === "governance") {
       const mids = new Set<string>();
       for (const b of l.media_bindings ?? []) {
@@ -420,7 +895,7 @@ export async function checkGraph(
         check(
           d &&
             !mids.has(d.id) &&
-            (!bindings.has(d.id) || bindings.get(d.id) === claim) &&
+            (!bindingsClaim.has(d.id) || bindingsClaim.get(d.id) === claim) &&
             (d.sha256 ?? b.sha256) === b.sha256 &&
             (d.bytes ?? b.byte_length) === b.byte_length &&
             (d.mime ?? b.mime_type) === b.mime_type,
@@ -429,7 +904,8 @@ export async function checkGraph(
         );
         checkIsolation(d, b.sha256, accessible);
         mids.add(d.id);
-        bindings.set(d.id, claim);
+        bindingsClaim.set(d.id, claim);
+        if (!bindingsMap.has(d.id)) bindingsMap.set(d.id, b);
       }
       bound.set(id, mids);
     }
@@ -448,6 +924,94 @@ export async function checkGraph(
       if (l.subtype === "projection_receipt") receipts.set(id, l);
     }
   }
+
+  // Validate Tier 2 auditum.acoulogy/1 extension payloads (including ear_swarm causal DAG check)
+  for (const id of order) {
+    const extMap = layers.get(id)!.ext;
+    if (extMap && Object.hasOwn(extMap, ACOULOGY)) {
+      validateAcoulogyExt(extMap[ACOULOGY], layers, pl, allDeclaredFeatureShas, pf, getAncestors);
+    }
+  }
+
+  // Reconstructability & Forgetting Cascade Gate for present features
+  const restrictedMediaDigests = new Map<string, string>();
+  for (const [mid, desc] of media) {
+    if (
+      (desc.status === "ephemeral_local" || desc.status === "withheld" || desc.status === "absent") &&
+      desc.absence_kind !== "non_audio"
+    ) {
+      if (desc.sha256) restrictedMediaDigests.set(desc.sha256, desc.status);
+      const b = bindingsMap.get(mid);
+      if (b) restrictedMediaDigests.set(b.sha256, desc.status);
+    }
+  }
+
+  for (const [mp, refList] of featureRefsOnPath) {
+    const fSha = m.entries[mp]!.sha256;
+    for (const [, layer, fref] of refList) {
+      const recon = effectiveReconstructability(fref as unknown as Record<string, unknown>);
+      const [boundMids, boundMshas] = boundMediaInfo(layer, fref, media, bindingsMap);
+      if (RECONSTRUCTABLE_STATES.has(recon)) {
+        const forgottenBound =
+          [...boundMshas].some((s) => pm.has(s)) ||
+          [...boundMids].some((mid) => {
+            const desc = media.get(mid);
+            return desc !== undefined && "absence_kind" in desc && desc.absence_kind === "forgotten";
+          });
+        if (forgottenBound) {
+          throw new AuditumError(
+            E.FORGETTING_INVALID,
+            "Surviving reconstructable feature bound to forgotten media",
+            { path: mp },
+          );
+        }
+        for (const mid of boundMids) {
+          const desc = media.get(mid);
+          if (
+            desc &&
+            (desc.status === "ephemeral_local" ||
+              desc.status === "withheld" ||
+              desc.status === "absent") &&
+            desc.absence_kind !== "non_audio"
+          ) {
+            throw new AuditumError(
+              desc.status === "ephemeral_local" ? E.EPHEMERAL_MEDIA_EXPORT : E.INVALID_MEDIA,
+              "Reconstructable feature bound to restricted media",
+              { path: mp },
+            );
+          }
+        }
+        for (const msha of boundMshas) {
+          const rstat = restrictedMediaDigests.get(msha);
+          if (rstat !== undefined) {
+            throw new AuditumError(
+              rstat === "ephemeral_local" ? E.EPHEMERAL_MEDIA_EXPORT : E.INVALID_MEDIA,
+              "Reconstructable feature bound to restricted media digest",
+              { path: mp },
+            );
+          }
+        }
+      }
+      if (EXPLICIT_RECONSTRUCTABLE_STATES.has(recon)) {
+        if (m.projection === "absent") {
+          throw new AuditumError(
+            E.INVALID_MEDIA,
+            "Reconstructable feature forbidden in absent projection",
+            { path: mp },
+          );
+        }
+        if (m.projection !== "full") {
+          check(
+            grants.has(fSha) || [...boundMshas].some((s) => grants.has(s)),
+            deny,
+            "Missing media_release grant declaration for reconstructable feature",
+            mp,
+          );
+        }
+      }
+    }
+  }
+
   if (m.projection !== "full")
     check(
       m.media.every((d) => d.status !== "embedded" || grants.has(d.sha256)),
@@ -461,7 +1025,7 @@ export async function checkGraph(
   );
   const maximal = new Set(receipts.keys());
   for (const [id, l] of receipts) {
-    const past = ancestors(layers, id);
+    const past = getAncestors(id);
     for (const p of past) maximal.delete(p);
     const subjects = [
       ...l.stripped_disclosure_ids!.map((h) => "disclosure:" + h),
@@ -475,7 +1039,7 @@ export async function checkGraph(
       "Stripping absence mismatch",
     );
     for (const subject of subjects) {
-      check(!payloads.has(subject.slice(-64)), disc, "Stripped artifact still present");
+      check(!payloadShas.has(subject.slice(-64)), disc, "Stripped artifact still present");
       const origins = refs.get(subject);
       if (!subject.startsWith("media:"))
         check(
@@ -486,7 +1050,7 @@ export async function checkGraph(
                 return (
                   cut.kind === "forgetting" &&
                   cut.pruned_layer_ids.length &&
-                  ancestors(layers, c).has(id)
+                  getAncestors(c).has(id)
                 );
               }),
           disc,
@@ -508,8 +1072,11 @@ export async function checkGraph(
   for (const k of disclosures.keys()) check(refs.has("disclosure:" + k), disc, "Orphan disclosure");
   for (const s of refs.keys())
     if (!stripped.has(s)) {
-      if (s.startsWith("feature:")) check(features.has(s.slice(-64)), bad, "Missing feature");
-      else {
+      if (s.startsWith("feature:")) {
+        const fhex = s.slice(-64);
+        check(features.has(fhex) || pf.has(fhex), bad, "Missing feature");
+        registryDependent ||= ledgerFeatures.has(fhex);
+      } else {
         const k = s.slice(11) as Sha256Ref;
         registryDependent ||= ledgerDisclosures.has(k);
         check(disclosures.has(k) || pd.has(k), disc, "Missing disclosure");
@@ -517,18 +1084,22 @@ export async function checkGraph(
     }
   if (registryDependent && pruning === "intact") pruning = "authorized_pruned";
   let current: Sha256Ref | undefined;
-  const id = m.head_ids[0]!,
-    l = layers.get(id)!;
-  if (m.head_ids.length === 1 && l.kind === "governance" && l.subtype === "snapshot_attestation") {
+  const headId = m.head_ids[0]!,
+    headLayer = layers.get(headId)!;
+  if (
+    m.head_ids.length === 1 &&
+    headLayer.kind === "governance" &&
+    headLayer.subtype === "snapshot_attestation"
+  ) {
     const previous = new Map(layers);
-    previous.delete(id);
+    previous.delete(headId);
     check(
-      canonicalizeJcs([...l.parent_ids].sort()) === canonicalizeJcs(heads(previous)) &&
-        l.snapshot_sha256 === (await snapshotDigest(m, l.parent_ids)),
+      canonicalizeJcs([...headLayer.parent_ids].sort()) === canonicalizeJcs(heads(previous)) &&
+        headLayer.snapshot_sha256 === (await snapshotDigest(m, headLayer.parent_ids)),
       digest,
       "Snapshot mismatch",
     );
-    current = id;
+    current = headId;
   }
   return {
     pruning,
@@ -536,10 +1107,12 @@ export async function checkGraph(
     prunedLayerIds: pl,
     prunedDisclosureIds: pd,
     prunedMediaSha256: pm,
+    prunedFeatureSha256: pf,
     bound,
     current,
   };
 }
+
 export function requireContext(ctx: ExportContext) {
   for (const k of [
     "trusted_authorities",
@@ -582,7 +1155,8 @@ export function requireContext(ctx: ExportContext) {
     "Host export context required",
   );
 }
-export function active(layers: Layers, genesis: string, h: string, ctx: ExportContext) {
+
+export function active(layers: Layers, genesis: string, h: string, ctx: ExportContext): boolean {
   requireContext(ctx);
   const grants = new Map<Sha256Ref, string>(),
     revocations = new Map<Sha256Ref, string>(),
@@ -615,7 +1189,8 @@ export function active(layers: Layers, genesis: string, h: string, ctx: ExportCo
   }
   return false;
 }
-export async function authorize(result: VerificationResult, ctx: ExportContext) {
+
+export async function authorize(result: VerificationResult, ctx: ExportContext): Promise<boolean> {
   requireContext(ctx);
   check(
     result.valid &&
@@ -628,6 +1203,10 @@ export async function authorize(result: VerificationResult, ctx: ExportContext) 
   );
   const m = result.manifest!,
     layers = result.layers!;
+  const mediaMap = new Map(m.media.map((d) => [d.id, d]));
+  const bindings = allMediaBindings(layers);
+  const featRefs = featureRefsByPath(m, layers);
+
   for (const d of m.media) {
     if (d.status === "embedded")
       check(active(layers, m.genesis_id, d.sha256, ctx), deny, "No active grant");
@@ -663,7 +1242,7 @@ export async function authorize(result: VerificationResult, ctx: ExportContext) 
     deny,
     "Review public fields for unsafe content",
   );
-  for (const e of Object.values(m.entries)) {
+  for (const [p, e] of Object.entries(m.entries)) {
     const h = e.sha256,
       role = e.role;
     if (role === "preview" || role === "feature" || role === "extension" || role === "disclosure") {
@@ -686,6 +1265,35 @@ export async function authorize(result: VerificationResult, ctx: ExportContext) 
         (e.media_type.toLowerCase().startsWith("audio/") || !ctx.non_audio_previews?.includes(h))
       )
         check(active(layers, m.genesis_id, h, ctx), deny, "Unreleased preview");
+      if (role === "feature") {
+        for (const [, layer, fref] of featRefs.get(p) ?? []) {
+          const recon = effectiveReconstructability(fref as unknown as Record<string, unknown>);
+          const [boundMids, boundMshas] = boundMediaInfo(layer, fref, mediaMap, bindings);
+          if (RECONSTRUCTABLE_STATES.has(recon)) {
+            const candidates = new Set<string>([h, ...boundMshas]);
+            const releaseOk = [...candidates].some((sha) =>
+              active(layers, m.genesis_id, sha, ctx),
+            );
+            check(releaseOk, deny, "Reconstructable feature requires active media_release");
+          } else if (recon === "low_res_spectral") {
+            check(
+              ctx.allow_low_res_spectral === true,
+              deny,
+              "low_res_spectral feature requires allow_low_res_spectral",
+            );
+            if (
+              m.projection === "absent" &&
+              [...boundMids].some((mid) => mediaMap.get(mid)?.status === "withheld")
+            ) {
+              check(
+                ctx.waive_withheld_low_res_spectral === true,
+                deny,
+                "low_res_spectral from withheld media forbidden in absent projection",
+              );
+            }
+          }
+        }
+      }
     }
   }
   return true;

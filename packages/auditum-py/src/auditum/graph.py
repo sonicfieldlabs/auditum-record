@@ -1,18 +1,34 @@
 """Iterative DAG validation, evidence and host-scoped policy decisions."""
 
 from collections import defaultdict, deque
-import re
 
 from . import errors as E
 from .jcs import sha256_jcs_hex
 from .manifest import check_isolation, require, strings, unsafe_text
-from .schema import audience, instant
+from .schema import audience, instant, validate
+from .tensors import (
+    EXPLICIT_RECONSTRUCTABLE_STATES,
+    NUMERIC_DTYPES,
+    RECONSTRUCTABLE_STATES,
+    dtype_byte_width,
+    effective_reconstructability,
+    expected_tensor_bytes,
+    is_json_mime,
+    validate_binary_code_bytes,
+    validate_feature_reconstructability,
+    validate_static_svg,
+    validate_tensor_bytes,
+)
 
 BAD = E.AUDITUM_E_INVALID_LAYER
 DISC = E.AUDITUM_E_DISCLOSURE_INVALID
 DIGEST = E.AUDITUM_E_DIGEST_MISMATCH
 DENY = E.AUDITUM_E_MISSING_MEDIA_RELEASE
+POL = E.AUDITUM_E_POLICY_VIOLATION
 GOV = "auditum.governance/1"
+ACOULOGY = "auditum.acoulogy/1"
+
+_FLOAT_OR_COMPLEX_DTYPES = frozenset(("float16", "float32", "float64", "complex64", "complex128"))
 
 
 def tips(layers):
@@ -73,6 +89,8 @@ _CLAIM_PERMISSION_BASIS = (
 def check_time(l, media):
     for pair in (l.get("time_range_ms"), l.get("apparatus", {}).get("aperture_hz")):
         require(not pair or pair[0] <= pair[1], BAD, "Reversed endpoints")
+    for rr in l.get("redacted_ranges_ms", []):
+        require(rr["start_ms"] <= rr["end_ms"], BAD, "Reversed redacted_ranges_ms interval")
     rendition = l.get("input_rendition")
     if isinstance(rendition, dict):
         if "start_sample" in rendition and "end_sample" in rendition:
@@ -94,8 +112,19 @@ def check_time(l, media):
     for f in l.get("feature_refs", []):
         pair = f.get("window_ms")
         require(not pair or pair[0] <= pair[1], BAD, "Reversed feature window")
+        spec = f.get("spectral")
+        if isinstance(spec, dict) and "fmin_hz" in spec and "fmax_hz" in spec:
+            require(spec["fmin_hz"] <= spec["fmax_hz"], BAD, "Reversed spectral frequency range")
+        vis = f.get("visual")
+        if isinstance(vis, dict):
+            for key in ("time_axis_ms", "freq_axis_hz"):
+                vp = vis.get(key)
+                require(not vp or vp[0] <= vp[1], BAD, "Reversed visual axis range")
     perms = l.get("claim_permissions") if isinstance(l.get("claim_permissions"), dict) else {}
+    has_undetermined = False
     for tier in l.get("tiers", []):
+        if tier.get("category") == "undetermined_limits":
+            has_undetermined = True
         for event in tier["events"]:
             vstatus = event.get("value_status")
             if vstatus in _ABSENT_VALUE_STATUSES:
@@ -106,11 +135,17 @@ def check_time(l, media):
                     "absence_reason required when value_status is absent",
                 )
             ev_basis = event.get("basis")
+            if ev_basis == "undetermined":
+                has_undetermined = True
             if ev_basis:
                 for perm_key, blocked_basis in _CLAIM_PERMISSION_BASIS:
                     if perms.get(perm_key) is False:
-                        require(ev_basis != blocked_basis, BAD, f"Basis {blocked_basis} disallowed by claim_permissions")
-            for unit, basis in (("ms", "media_offset_ms"), ("utc", "utc_iso")):
+                        require(
+                            ev_basis != blocked_basis,
+                            BAD,
+                            f"Basis {blocked_basis} disallowed by claim_permissions",
+                        )
+            for unit, basis in (("ms", "media_offset_ms"), ("sample", "media_sample"), ("utc", "utc_iso")):
                 start = event.get("start_" + unit)
                 end = event.get("end_" + unit, start)
                 if start is None:
@@ -118,23 +153,136 @@ def check_time(l, media):
                 require(l["time_basis"] == basis, BAD, "Event time basis")
                 if unit == "utc":
                     start, end = instant(start), instant(end)
-                else:
+                elif unit == "ms":
                     require(
                         end <= media[l["media_ref"]].get("duration_ms", end), BAD, "Media duration"
                     )
                 require(start <= end, BAD, "Reversed event")
+    if l.get("kind") == "observation" and perms.get("must_include_undetermined") is True:
+        require(
+            has_undetermined,
+            BAD,
+            "claim_permissions.must_include_undetermined requires an undetermined event or undetermined_limits tier",
+        )
 
 
-def check_graph(m, layers, disclosures, signatures, *, registry=None, approved_pruning=()):
+def _bound_media_info(layer, fref, media, bindings):
+    bound_mids = {x for x in (fref.get("source_media_ref"), layer.get("media_ref")) if x}
+    bound_mshas = set()
+    if fref.get("source_media_sha256"):
+        bound_mshas.add(fref["source_media_sha256"])
+    rend = layer.get("input_rendition")
+    if isinstance(rend, dict) and rend.get("submitted_sha256"):
+        bound_mshas.add(rend["submitted_sha256"])
+    for mid in bound_mids:
+        desc = media.get(mid)
+        if desc and desc.get("sha256"):
+            bound_mshas.add(desc["sha256"])
+        if mid in bindings:
+            bound_mshas.add(bindings[mid]["sha256"])
+    return bound_mids, bound_mshas
+
+
+def _feature_refs_by_path(m, layers):
+    entries = m["entries"]
+    features_by_sha = defaultdict(list)
+    for p, e in entries.items():
+        if e["role"] == "feature":
+            features_by_sha[e["sha256"]].append(p)
+    by_path = defaultdict(list)
+    for lid, l in layers.items():
+        if l.get("kind") != "observation":
+            continue
+        for f in l.get("feature_refs", []):
+            h = f["sha256"]
+            matches = [
+                p
+                for p in features_by_sha[h]
+                if p == f.get("path", p) and entries[p]["media_type"] == f["mime"]
+            ]
+            for mp in matches:
+                by_path[mp].append((lid, l, f))
+    return by_path
+
+
+def _all_media_bindings(layers):
+    bindings = {}
+    for l in layers.values():
+        for b in l.get("media_bindings", []):
+            bindings.setdefault(b["media_id"], b)
+    return bindings
+
+
+def _validate_acoulogy_ext(acoulogy_obj, layers, pl, known_feature_shas, pf):
+    validate(acoulogy_obj, "acoulogy", BAD)
+    for ap in acoulogy_obj.get("apertures", []):
+        for key in ("range_hz", "window_ms", "dynamic_range_db"):
+            pair = ap.get(key)
+            require(not pair or pair[0] <= pair[1], BAD, "Reversed acoulogy aperture range")
+    for rel in acoulogy_obj.get("cross_scale_relations", []):
+        pair = rel.get("time_range_ms")
+        require(not pair or pair[0] <= pair[1], BAD, "Reversed acoulogy cross_scale time_range_ms")
+    for ar in acoulogy_obj.get("alternative_readings", []):
+        if "layer_id" in ar:
+            require(
+                ar["layer_id"] in layers or ar["layer_id"] in pl,
+                BAD,
+                "acoulogy alternative_reading references unknown layer",
+            )
+    ens = acoulogy_obj.get("ensemble")
+    if isinstance(ens, dict):
+        for pid in ens["participant_layer_ids"]:
+            require(
+                pid in layers or pid in pl,
+                BAD,
+                "acoulogy ensemble participant_layer_id not found",
+            )
+        edges = ens.get("influence_edges", [])
+        verified_edges = 0
+        for edge in edges:
+            src = edge["from_layer_id"]
+            dst = edge["to_layer_id"]
+            require(src != dst, BAD, "acoulogy influence_edge cannot self-reference")
+            require(
+                (src in layers or src in pl) and (dst in layers or dst in pl),
+                BAD,
+                "acoulogy influence_edge references unknown layer",
+            )
+            if src in layers and dst in layers:
+                require(
+                    src in ancestors(layers, dst),
+                    BAD,
+                    "acoulogy ear_swarm influence_edge must follow causal DAG ancestry",
+                )
+            verified_edges += 1
+        if ens["kind"] == "ear_swarm":
+            require(
+                verified_edges >= 1,
+                BAD,
+                "acoulogy ear_swarm requires at least one verified causal influence_edge",
+            )
+    for hp in acoulogy_obj.get("human_projections", []):
+        fsha = hp.get("source_feature_sha256")
+        if fsha is not None:
+            require(
+                fsha in known_feature_shas or fsha in pf,
+                BAD,
+                "acoulogy human_projection references unknown source_feature_sha256",
+            )
+
+
+def check_graph(
+    m, layers, disclosures, signatures, *, registry=None, approved_pruning=(), payloads=None
+):
     order = topological(layers)
     genesis = m["genesis_id"]
     media = {d["id"]: d for d in m["media"]}
     profiles = set(m["profiles"])
     require(sorted(m["head_ids"]) == tips(layers), E.AUDITUM_E_HEAD_INVALID, "Head set mismatch")
     registry = (registry or {}).get(genesis, {})
-    keys = ("pruned_layer_ids", "pruned_media_sha256", "pruned_disclosure_ids")
+    keys = ("pruned_layer_ids", "pruned_media_sha256", "pruned_disclosure_ids", "pruned_feature_sha256")
     removed = [set() for _ in keys]
-    pl, pm, pd = removed
+    pl, pm, pd, pf = removed
     state = "intact"
     cuts = {}
     for lid, l in layers.items():
@@ -145,20 +293,22 @@ def check_graph(m, layers, disclosures, signatures, *, registry=None, approved_p
             elif state == "intact":
                 state = "authorized_pruned"
             for bag, k in zip(removed, keys):
-                bag.update(l[k])
+                bag.update(l.get(k, ()))
     # Ledger entries always prevent resurrection. Only missing references without
     # in-bundle evidence make the verification depend on the ledger.
     ledger_layers = set(registry.get(keys[0], ())) - pl
     ledger_disclosures = set(registry.get(keys[2], ())) - pd
+    ledger_features = set(registry.get(keys[3], ())) - pf
     pl.update(ledger_layers)
     pm.update(registry.get(keys[1], ()))
     pd.update(ledger_disclosures)
+    pf.update(ledger_features)
     dependent = genesis in ledger_layers
     entries = m["entries"]
-    payloads = {e["sha256"] for e in entries.values()}
-    accessible = payloads | {d["sha256"] for d in media.values() if d["status"] == "external"}
+    payload_shas = {e["sha256"] for e in entries.values()}
+    accessible = payload_shas | {d["sha256"] for d in media.values() if d["status"] == "external"}
     require(
-        not (pl & layers.keys() or pd & disclosures.keys() or pm & accessible),
+        not (pl & layers.keys() or pd & disclosures.keys() or pm & accessible or pf & payload_shas),
         E.AUDITUM_E_FORGETTING_INVALID,
         "Resurrection in encounter",
     )
@@ -187,9 +337,18 @@ def check_graph(m, layers, disclosures, signatures, *, registry=None, approved_p
     grants = set()
     receipts = {}
     stripped = set()
+    feature_refs_on_path = defaultdict(list)
+    all_declared_feature_shas = set()
     for p, e in entries.items():
         if e["role"] == "feature":
             features[e["sha256"]].append(p)
+    ancestors_cache = {}
+
+    def get_ancestors(layer_id):
+        if layer_id not in ancestors_cache:
+            ancestors_cache[layer_id] = ancestors(layers, layer_id)
+        return ancestors_cache[layer_id]
+
     for lid in order:
         l = layers[lid]
         kind = l["kind"]
@@ -208,8 +367,18 @@ def check_graph(m, layers, disclosures, signatures, *, registry=None, approved_p
                 "Unknown extension domain",
             )
             continue
-        for key in ("media_refs", "input_media_refs", "output_media_refs", "media_ref"):
-            ids = [l[key]] if key == "media_ref" and key in l else l.get(key, [])
+        for key in (
+            "media_refs",
+            "input_media_refs",
+            "output_media_refs",
+            "media_ref",
+            "preserves_timeline_of",
+        ):
+            ids = (
+                [l[key]]
+                if key in ("media_ref", "preserves_timeline_of") and key in l
+                else l.get(key, [])
+            )
             require(
                 all(x in media for x in ids),
                 E.AUDITUM_E_INVALID_MEDIA_ENTRY,
@@ -221,6 +390,72 @@ def check_graph(m, layers, disclosures, signatures, *, registry=None, approved_p
             "Missing target",
         )
         dependent |= not ledger_layers.isdisjoint(l.get("target_layer_ids", []))
+
+        # Policy ancestor binding checks (v1.0-draft3)
+        plids = l.get("policy_layer_ids", [])
+        if plids:
+            past = get_ancestors(lid)
+            for pid in plids:
+                require(pid != lid, POL, "policy_layer_ids cannot self-reference")
+                if pid in layers:
+                    require(
+                        pid in past,
+                        POL,
+                        "policy_layer_ids must reference a strict ancestor policy_ref layer",
+                    )
+                    target_pol = layers[pid]
+                    require(
+                        target_pol["kind"] == "governance"
+                        and target_pol.get("subtype") == "policy_ref",
+                        POL,
+                        "policy_layer_ids must reference a governance policy_ref layer",
+                    )
+                    if kind == "observation" and "orientation_sha256" in l:
+                        require(
+                            l["orientation_sha256"] == target_pol["policy_sha256"],
+                            POL,
+                            "observation.orientation_sha256 must match ancestor policy_ref.policy_sha256",
+                        )
+                else:
+                    require(pid in pl, POL, "policy_layer_ids references missing policy layer")
+                    dependent |= pid in ledger_layers
+        elif kind == "observation" and "orientation_sha256" in l:
+            past = get_ancestors(lid)
+            anc_policy_refs = [
+                layers[a]
+                for a in past
+                if layers[a]["kind"] == "governance" and layers[a].get("subtype") == "policy_ref"
+            ]
+            if anc_policy_refs:
+                require(
+                    any(pr["policy_sha256"] == l["orientation_sha256"] for pr in anc_policy_refs),
+                    POL,
+                    "observation.orientation_sha256 does not match any ancestor policy_ref.policy_sha256",
+                )
+
+        if kind == "governance":
+            for ref_key in ("policy_layer_id", "supersedes_policy_layer_id"):
+                ref_pid = l.get(ref_key)
+                if ref_pid is not None:
+                    past = get_ancestors(lid)
+                    require(ref_pid != lid, POL, f"{ref_key} cannot self-reference")
+                    if ref_pid in layers:
+                        require(
+                            ref_pid in past,
+                            POL,
+                            f"{ref_key} must reference a strict ancestor policy_ref layer",
+                        )
+                        target_pol = layers[ref_pid]
+                        require(
+                            target_pol["kind"] == "governance"
+                            and target_pol.get("subtype") == "policy_ref",
+                            POL,
+                            f"{ref_key} must reference a governance policy_ref layer",
+                        )
+                    else:
+                        require(ref_pid in pl, POL, f"{ref_key} references missing policy layer")
+                        dependent |= ref_pid in ledger_layers
+
         if kind == "observation":
             cpol = l.get("context_policy")
             cids = l.get("context_layer_ids", [])
@@ -233,17 +468,36 @@ def check_graph(m, layers, disclosures, signatures, *, registry=None, approved_p
             dependent |= not ledger_layers.isdisjoint(cids)
             rids = l.get("report_of_layer_ids", [])
             for rid in rids:
-                require(rid != lid and (rid in layers or rid in pl), BAD, "Invalid report_of_layer_ids ref")
+                require(
+                    rid != lid and (rid in layers or rid in pl),
+                    BAD,
+                    "Invalid report_of_layer_ids ref",
+                )
             dependent |= not ledger_layers.isdisjoint(rids)
         if kind == "derivation":
             cond_ids = l.get("conditioning_layer_ids", [])
             for cid in cond_ids:
-                require(cid != lid and (cid in layers or cid in pl), BAD, "Invalid conditioning layer ref")
+                require(
+                    cid != lid and (cid in layers or cid in pl),
+                    BAD,
+                    "Invalid conditioning layer ref",
+                )
             dependent |= not ledger_layers.isdisjoint(cond_ids)
         check_time(l, media)
+
+        layer_feature_shas = set()
         for f in l.get("feature_refs", []):
             h = f["sha256"]
+            all_declared_feature_shas.add(h)
+            layer_feature_shas.add(h)
             refs["feature:sha256:" + h].add(lid)
+            if "source_media_ref" in f:
+                require(
+                    f["source_media_ref"] in media,
+                    E.AUDITUM_E_INVALID_MEDIA_ENTRY,
+                    "Unknown feature source_media_ref",
+                )
+            validate_feature_reconstructability(f)
             matches = [
                 p
                 for p in features[h]
@@ -252,6 +506,9 @@ def check_graph(m, layers, disclosures, signatures, *, registry=None, approved_p
             require(not features[h] or len(matches) == 1, BAD, "Feature reference mismatch")
             dtype = f.get("dtype")
             space = f.get("embedding_space")
+            tensor = f.get("tensor")
+            binary_code = f.get("binary_code")
+            rclass = f.get("representation_class")
             declared_path = f.get("path")
             target_path = matches[0] if matches else declared_path
             is_f32_path = bool(target_path and target_path.endswith(".f32"))
@@ -267,7 +524,34 @@ def check_graph(m, layers, disclosures, signatures, *, registry=None, approved_p
                     BAD,
                     "Feature .f32 requires application/octet-stream MIME",
                 )
-            if dtype in ("float32", "float16", "int16", "uint8"):
+            if isinstance(tensor, dict):
+                require(
+                    dtype in NUMERIC_DTYPES,
+                    BAD,
+                    "Tensor feature requires numeric dtype",
+                )
+                require(
+                    f["mime"] == "application/octet-stream",
+                    BAD,
+                    "Tensor feature requires application/octet-stream MIME",
+                )
+                if "axes" in tensor:
+                    require(
+                        len(tensor["axes"]) == len(tensor["shape"]),
+                        BAD,
+                        "Tensor axes length must equal tensor shape rank",
+                    )
+                exp_bytes = expected_tensor_bytes(tensor["shape"], dtype)
+                if matches:
+                    mp = matches[0]
+                    require(
+                        entries[mp]["bytes"] == exp_bytes,
+                        BAD,
+                        f"Tensor {dtype} {tensor['shape']} byte length mismatch",
+                    )
+                    if payloads is not None and mp in payloads:
+                        validate_tensor_bytes(payloads[mp], tensor["shape"], dtype)
+            elif dtype in NUMERIC_DTYPES:
                 require(
                     f["mime"] == "application/octet-stream",
                     BAD,
@@ -276,35 +560,82 @@ def check_graph(m, layers, disclosures, signatures, *, registry=None, approved_p
                 require(not is_json_path, BAD, f"Feature dtype {dtype} contradicts .json path")
                 if dtype != "float32":
                     require(not is_f32_path, BAD, f"Feature dtype {dtype} contradicts .f32 path")
+                if matches:
+                    mp = matches[0]
+                    nbytes = entries[mp]["bytes"]
+                    width = dtype_byte_width(dtype)
+                    if isinstance(space, dict):
+                        dims = space["dimensions"]
+                        require(
+                            nbytes == dims * width,
+                            BAD,
+                            f"Embedding {dtype} byte length mismatch",
+                        )
+                    else:
+                        require(
+                            nbytes >= width and nbytes % width == 0,
+                            BAD,
+                            f"Feature {dtype} byte length invalid",
+                        )
+                    if payloads is not None and mp in payloads and dtype in _FLOAT_OR_COMPLEX_DTYPES:
+                        validate_tensor_bytes(payloads[mp], [nbytes // width], dtype)
             elif dtype == "json":
-                mime_l = f["mime"].lower()
-                valid_json_mime = mime_l == "application/json" or bool(
-                    re.fullmatch(
-                        r"[a-z0-9][a-z0-9!#$&^_.-]{0,63}/[a-z0-9][a-z0-9!#$&^_.+-]{0,63}\+json",
-                        mime_l,
-                    )
-                )
-                require(valid_json_mime, BAD, "Feature dtype json requires valid JSON MIME")
+                require(is_json_mime(f["mime"]), BAD, "Feature dtype json requires valid JSON MIME")
                 require(not is_f32_path, BAD, "Feature dtype json contradicts .f32 path")
-            if matches:
+            elif matches and isinstance(space, dict):
                 mp = matches[0]
-                nbytes = entries[mp]["bytes"]
-                effective_dtype = dtype or ("float32" if (isinstance(space, dict) and mp.endswith(".f32")) else None)
-                if isinstance(space, dict):
-                    dims = space["dimensions"]
-                    if effective_dtype == "float32":
-                        require(nbytes == dims * 4, BAD, "Embedding float32 byte length mismatch")
-                    elif effective_dtype in ("float16", "int16"):
-                        require(nbytes == dims * 2, BAD, f"Embedding {effective_dtype} byte length mismatch")
-                    elif effective_dtype == "uint8":
-                        require(nbytes == dims, BAD, "Embedding uint8 byte length mismatch")
-                elif dtype == "float32":
-                    require(nbytes >= 4 and nbytes % 4 == 0, BAD, "Feature float32 byte length invalid")
-                elif dtype in ("float16", "int16"):
-                    require(nbytes >= 2 and nbytes % 2 == 0, BAD, f"Feature {dtype} byte length invalid")
-                elif dtype == "uint8":
-                    require(nbytes >= 1, BAD, "Feature uint8 byte length invalid")
+                if mp.endswith(".f32"):
+                    require(
+                        entries[mp]["bytes"] == space["dimensions"] * 4,
+                        BAD,
+                        "Embedding float32 byte length mismatch",
+                    )
+                    if payloads is not None and mp in payloads:
+                        validate_tensor_bytes(payloads[mp], [space["dimensions"]], "float32")
+            if rclass == "binary_code":
+                require(
+                    isinstance(binary_code, dict),
+                    BAD,
+                    "binary_code representation_class requires binary_code metadata",
+                )
+            if isinstance(binary_code, dict):
+                if dtype == "hex":
+                    require(
+                        binary_code["encoding"] == "hex_utf8",
+                        BAD,
+                        "Feature dtype hex requires binary_code.encoding hex_utf8",
+                    )
+                elif dtype == "binary":
+                    require(
+                        binary_code["encoding"] == "raw_binary",
+                        BAD,
+                        "Feature dtype binary requires binary_code.encoding raw_binary",
+                    )
+                if matches and payloads is not None and matches[0] in payloads:
+                    validate_binary_code_bytes(payloads[matches[0]], binary_code)
+            if f["mime"].lower() == "image/svg+xml" and matches and payloads is not None and matches[0] in payloads:
+                validate_static_svg(payloads[matches[0]])
+            if matches:
+                feature_refs_on_path[matches[0]].append((lid, l, f))
             used.update(matches)
+
+        # Verify tier.feature_ref_sha256 references a feature in this layer or an ancestor observation
+        if kind == "observation":
+            tier_fshas = [t["feature_ref_sha256"] for t in l.get("tiers", []) if "feature_ref_sha256" in t]
+            if tier_fshas:
+                visible_fshas = set(layer_feature_shas) | pf
+                for anc_id in get_ancestors(lid):
+                    anc = layers[anc_id]
+                    if anc.get("kind") == "observation":
+                        for af in anc.get("feature_refs", []):
+                            visible_fshas.add(af["sha256"])
+                for fsha in tier_fshas:
+                    require(
+                        fsha in visible_fshas or bool(pl),
+                        BAD,
+                        f"tier.feature_ref_sha256 {fsha} not found in layer or ancestor feature_refs",
+                    )
+
         for b in l.get("media_bindings", []):
             mid = b["media_id"]
             require(
@@ -331,6 +662,75 @@ def check_graph(m, layers, disclosures, signatures, *, registry=None, approved_p
                 grants.add(key[0])
         if l.get("subtype") == "projection_receipt":
             receipts[lid] = l
+
+    # Validate Tier 2 auditum.acoulogy/1 extension payloads (including ear_swarm causal DAG check)
+    for lid in order:
+        ext_map = layers[lid].get("ext")
+        if isinstance(ext_map, dict) and ACOULOGY in ext_map:
+            _validate_acoulogy_ext(ext_map[ACOULOGY], layers, pl, all_declared_feature_shas, pf)
+
+    # Reconstructability & Forgetting Cascade Gate for present features
+    restricted_media_digests = {}
+    for mid, desc in media.items():
+        if desc["status"] in ("ephemeral_local", "withheld", "absent") and desc.get("absence_kind") != "non_audio":
+            if desc.get("sha256"):
+                restricted_media_digests[desc["sha256"]] = desc["status"]
+            if mid in bindings:
+                restricted_media_digests[bindings[mid]["sha256"]] = desc["status"]
+
+    for mp, ref_list in feature_refs_on_path.items():
+        f_sha = entries[mp]["sha256"]
+        for _lid, layer, fref in ref_list:
+            recon = effective_reconstructability(fref)
+            bound_mids, bound_mshas = _bound_media_info(layer, fref, media, bindings)
+            if recon in RECONSTRUCTABLE_STATES:
+                if (bound_mshas & pm) or any(
+                    mid in media and media[mid].get("absence_kind") == "forgotten"
+                    for mid in bound_mids
+                ):
+                    raise E.AuditumError(
+                        E.AUDITUM_E_FORGETTING_INVALID,
+                        "Surviving reconstructable feature bound to forgotten media",
+                        path=mp,
+                    )
+                for mid in bound_mids:
+                    if (
+                        mid in media
+                        and media[mid]["status"] in ("ephemeral_local", "withheld", "absent")
+                        and media[mid].get("absence_kind") != "non_audio"
+                    ):
+                        raise E.AuditumError(
+                            E.AUDITUM_E_EPHEMERAL_MEDIA_EXPORT
+                            if media[mid]["status"] == "ephemeral_local"
+                            else E.AUDITUM_E_INVALID_MEDIA_ENTRY,
+                            "Reconstructable feature bound to restricted media",
+                            path=mp,
+                        )
+                for msha in bound_mshas:
+                    if msha in restricted_media_digests:
+                        rstat = restricted_media_digests[msha]
+                        raise E.AuditumError(
+                            E.AUDITUM_E_EPHEMERAL_MEDIA_EXPORT
+                            if rstat == "ephemeral_local"
+                            else E.AUDITUM_E_INVALID_MEDIA_ENTRY,
+                            "Reconstructable feature bound to restricted media digest",
+                            path=mp,
+                        )
+            if recon in EXPLICIT_RECONSTRUCTABLE_STATES:
+                if m["projection"] == "absent":
+                    raise E.AuditumError(
+                        E.AUDITUM_E_INVALID_MEDIA_ENTRY,
+                        "Reconstructable feature forbidden in absent projection",
+                        path=mp,
+                    )
+                if m["projection"] != "full":
+                    require(
+                        f_sha in grants or bool(bound_mshas & grants),
+                        DENY,
+                        "Missing media_release grant declaration for reconstructable feature",
+                        mp,
+                    )
+
     if m["projection"] != "full":
         require(
             all(d["status"] != "embedded" or d["sha256"] in grants for d in media.values()),
@@ -340,7 +740,7 @@ def check_graph(m, layers, disclosures, signatures, *, registry=None, approved_p
     require(used == {p for ps in features.values() for p in ps}, BAD, "Orphan feature")
     maximal = set(receipts)
     for lid, l in receipts.items():
-        past = ancestors(layers, lid)
+        past = get_ancestors(lid)
         maximal.difference_update(past)
         subjects = ["disclosure:" + h for h in l["stripped_disclosure_ids"]]
         subjects += ["media:sha256:" + h for h in l["stripped_media_sha256"]]
@@ -351,7 +751,7 @@ def check_graph(m, layers, disclosures, signatures, *, registry=None, approved_p
             "Stripping absence mismatch",
         )
         for s in subjects:
-            require(s[-64:] not in payloads, DISC, "Stripped artifact still present")
+            require(s[-64:] not in payload_shas, DISC, "Stripped artifact still present")
             if not s.startswith("media:"):
                 require(
                     refs[s] & past
@@ -359,7 +759,7 @@ def check_graph(m, layers, disclosures, signatures, *, registry=None, approved_p
                         pl
                         and not refs[s]
                         and any(
-                            cuts[c]["pruned_layer_ids"] for c in cuts if lid in ancestors(layers, c)
+                            cuts[c]["pruned_layer_ids"] for c in cuts if lid in get_ancestors(c)
                         )
                     ),
                     DISC,
@@ -375,7 +775,9 @@ def check_graph(m, layers, disclosures, signatures, *, registry=None, approved_p
     require(all("disclosure:" + k in refs for k in disclosures), DISC, "Orphan disclosure")
     for s in refs.keys() - stripped:
         if s.startswith("feature:"):
-            require(features[s[-64:]], BAD, "Missing feature")
+            fhex = s[-64:]
+            require(bool(features[fhex]) or fhex in pf, BAD, "Missing feature")
+            dependent |= fhex in ledger_features
         else:
             require(s[11:] in disclosures or s[11:] in pd, DISC, "Missing disclosure")
             dependent |= s[11:] in ledger_disclosures
@@ -477,6 +879,9 @@ def authorize(m, layers, objects, state, ctx):
         DENY,
         "Incomplete policy history",
     )
+    media_map = {d["id"]: d for d in m["media"]}
+    bindings = _all_media_bindings(layers)
+    feat_refs = _feature_refs_by_path(m, layers)
     for d in m["media"]:
         if d["status"] == "embedded":
             require(active(layers, m["genesis_id"], d["sha256"], ctx), DENY, "No active grant")
@@ -517,4 +922,33 @@ def authorize(m, layers, objects, state, ctx):
                 or h not in ctx.get("non_audio_previews", ())
             ):
                 require(active(layers, m["genesis_id"], h, ctx), DENY, "Unreleased preview")
+            if role == "feature":
+                for _lid, layer, fref in feat_refs.get(p, ()):
+                    recon = effective_reconstructability(fref)
+                    bound_mids, bound_mshas = _bound_media_info(layer, fref, media_map, bindings)
+                    if recon in RECONSTRUCTABLE_STATES:
+                        release_ok = any(
+                            active(layers, m["genesis_id"], target_sha, ctx)
+                            for target_sha in {h, *bound_mshas}
+                        )
+                        require(
+                            release_ok,
+                            DENY,
+                            "Reconstructable feature requires active media_release",
+                        )
+                    elif recon == "low_res_spectral":
+                        require(
+                            ctx.get("allow_low_res_spectral") is True,
+                            DENY,
+                            "low_res_spectral feature requires allow_low_res_spectral",
+                        )
+                        if m["projection"] == "absent" and any(
+                            mid in media_map and media_map[mid]["status"] == "withheld"
+                            for mid in bound_mids
+                        ):
+                            require(
+                                ctx.get("waive_withheld_low_res_spectral") is True,
+                                DENY,
+                                "low_res_spectral from withheld media forbidden in absent projection",
+                            )
     return True

@@ -21,6 +21,7 @@ export {
 export type {
   AbsenceItemModel,
   ApertureCue,
+  CollectionMemberSummary,
   CollectionSession,
   DagNodeModel,
   DisclosureCardModel,
@@ -32,5 +33,7 @@ export type {
   OpenSessionOptions,
   PlayerMode,
   PlayerSession,
+  RouteDecisionModel,
+  SpectralHeatmapPreview,
   TransportTelemetry,
 } from "./engine.ts";

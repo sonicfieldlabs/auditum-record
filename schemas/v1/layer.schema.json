@@ -169,6 +169,32 @@
                 "type": "integer",
                 "minimum": 1
               },
+              "bit_depth": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 64
+              },
+              "sample_format": {
+                "type": "string",
+                "enum": [
+                  "pcm_int",
+                  "ieee_float",
+                  "compressed",
+                  "other"
+                ]
+              },
+              "clock_source": {
+                "type": "string",
+                "enum": [
+                  "internal_rtc",
+                  "ntp",
+                  "gps_pps",
+                  "smpte_ltc",
+                  "wordclock",
+                  "unverified",
+                  "other"
+                ]
+              },
               "notes": {
                 "type": "string",
                 "maxLength": 2048
@@ -232,6 +258,7 @@
             "type": "string",
             "enum": [
               "media_offset_ms",
+              "media_sample",
               "utc_iso",
               "unanchored"
             ]
@@ -299,6 +326,28 @@
                   "minimum": 0
                 }
               },
+              "substrate": {
+                "type": "string",
+                "enum": [
+                  "human_cochlear",
+                  "human_embodied",
+                  "dsp_deterministic",
+                  "neural_audio_model",
+                  "multimodal_llm",
+                  "hardware_sensor",
+                  "hybrid_ensemble",
+                  "other"
+                ]
+              },
+              "known_blind_spots": {
+                "type": "array",
+                "uniqueItems": true,
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 512
+                }
+              },
               "notes": {
                 "type": "string",
                 "maxLength": 2048
@@ -332,6 +381,121 @@
           },
           "orientation_sha256": {
             "$ref": "#/$defs/sha256Hex"
+          },
+          "policy_layer_ids": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+              "$ref": "#/$defs/sha256Ref"
+            }
+          },
+          "mode_frame": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "family"
+            ],
+            "properties": {
+              "family": {
+                "type": "string",
+                "enum": [
+                  "perceptual_morphological",
+                  "signal_material_machine",
+                  "semantic_vocal_symbolic",
+                  "ecological_mediated_lineage",
+                  "critical_evidentiary_sovereign"
+                ]
+              },
+              "mode_id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "submodes": {
+                "type": "array",
+                "uniqueItems": true,
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                }
+              },
+              "role": {
+                "type": "string",
+                "enum": [
+                  "solo",
+                  "primary",
+                  "secondary",
+                  "corrective",
+                  "comparative",
+                  "archival",
+                  "governance",
+                  "other"
+                ]
+              },
+              "causal_situation": {
+                "type": "string",
+                "enum": [
+                  "visualized_identified",
+                  "acousmatic_contextual",
+                  "acousmatic_unidentified",
+                  "causal_vagueness"
+                ]
+              },
+              "tradition": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "skill_ref": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              }
+            }
+          },
+          "sonic_register": {
+            "type": "string",
+            "enum": [
+              "acoustic_direct",
+              "electroacoustic_mediated",
+              "acousmatic",
+              "machine_signal",
+              "symbolic_inscribed",
+              "hybrid",
+              "other"
+            ]
+          },
+          "auditory_scales": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+              "$ref": "#/$defs/auditoryScale"
+            }
+          },
+          "clock_domain": {
+            "type": "string",
+            "enum": [
+              "utc_wall",
+              "media_sample",
+              "audio_buffer",
+              "musical_beat",
+              "ecological_cycle",
+              "session_relative",
+              "unanchored",
+              "other"
+            ]
+          },
+          "evidence_level": {
+            "type": "string",
+            "enum": [
+              "direct_perceptual",
+              "instrument_measured",
+              "model_inferred",
+              "second_order_report",
+              "contested",
+              "undetermined"
+            ]
           },
           "target_kind": {
             "type": "string",
@@ -402,7 +566,10 @@
             "if": {
               "properties": {
                 "time_basis": {
-                  "const": "media_offset_ms"
+                  "enum": [
+                    "media_offset_ms",
+                    "media_sample"
+                  ]
                 }
               },
               "required": [
@@ -465,6 +632,13 @@
           },
           "actor": {
             "$ref": "#/$defs/actor"
+          },
+          "policy_layer_ids": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+              "$ref": "#/$defs/sha256Ref"
+            }
           },
           "title": {
             "type": "string",
@@ -652,6 +826,52 @@
               "$ref": "#/$defs/sha256Ref"
             }
           },
+          "policy_layer_ids": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+              "$ref": "#/$defs/sha256Ref"
+            }
+          },
+          "preserves_timeline_of": {
+            "$ref": "#/$defs/mediaRefId"
+          },
+          "redacted_ranges_ms": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "start_ms",
+                "end_ms",
+                "absence_kind",
+                "attributed_to"
+              ],
+              "properties": {
+                "start_ms": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "end_ms": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "absence_kind": {
+                  "$ref": "#/$defs/absenceKind"
+                },
+                "attributed_to": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 512
+                },
+                "reason": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 1024
+                }
+              }
+            }
+          },
           "prompt_sha256": {
             "$ref": "#/$defs/sha256Hex"
           },
@@ -809,7 +1029,8 @@
               "refusal",
               "media_release",
               "projection_receipt",
-              "snapshot_attestation"
+              "snapshot_attestation",
+              "route_decision"
             ]
           },
           "authority": {
@@ -825,6 +1046,109 @@
           },
           "policy_sha256": {
             "$ref": "#/$defs/sha256Hex"
+          },
+          "policy_profile_sha256": {
+            "$ref": "#/$defs/sha256Hex"
+          },
+          "policy_grammar": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "commitment_count": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "supersedes_policy_layer_id": {
+            "$ref": "#/$defs/sha256Ref"
+          },
+          "rule_outcomes": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "rule_id",
+                "outcome"
+              ],
+              "properties": {
+                "rule_id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                "outcome": {
+                  "type": "string",
+                  "enum": [
+                    "enforced",
+                    "passed",
+                    "screened_negative",
+                    "refused",
+                    "withheld",
+                    "waived",
+                    "not_applicable"
+                  ]
+                },
+                "control_id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "gate": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                }
+              }
+            }
+          },
+          "policy_layer_id": {
+            "$ref": "#/$defs/sha256Ref"
+          },
+          "gate": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "control_ids": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            }
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "proceed",
+              "pause",
+              "defer",
+              "abstain",
+              "refuse",
+              "withhold",
+              "forget",
+              "do_not_act"
+            ]
+          },
+          "subject": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "mode_chain": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            }
+          },
+          "claim_permissions": {
+            "$ref": "#/$defs/claimPermissions"
           },
           "content_included": {
             "const": false
@@ -937,7 +1261,19 @@
               "properties": {
                 "policy_id": true,
                 "policy_sha256": true,
+                "policy_profile_sha256": true,
+                "policy_grammar": true,
+                "commitment_count": true,
+                "supersedes_policy_layer_id": true,
+                "rule_outcomes": true,
                 "content_included": true,
+                "policy_layer_id": false,
+                "gate": false,
+                "control_ids": false,
+                "outcome": false,
+                "subject": false,
+                "mode_chain": false,
+                "claim_permissions": false,
                 "absence_kind": false,
                 "attributed_to": false,
                 "reason": false,
@@ -973,7 +1309,19 @@
               "properties": {
                 "policy_id": false,
                 "policy_sha256": true,
+                "policy_profile_sha256": false,
+                "policy_grammar": false,
+                "commitment_count": false,
+                "supersedes_policy_layer_id": false,
+                "rule_outcomes": false,
                 "content_included": true,
+                "policy_layer_id": true,
+                "gate": true,
+                "control_ids": true,
+                "outcome": false,
+                "subject": false,
+                "mode_chain": false,
+                "claim_permissions": false,
                 "absence_kind": {
                   "const": "refused"
                 },
@@ -1012,7 +1360,19 @@
               "properties": {
                 "policy_id": false,
                 "policy_sha256": false,
+                "policy_profile_sha256": false,
+                "policy_grammar": false,
+                "commitment_count": false,
+                "supersedes_policy_layer_id": false,
+                "rule_outcomes": false,
                 "content_included": false,
+                "policy_layer_id": false,
+                "gate": false,
+                "control_ids": false,
+                "outcome": false,
+                "subject": false,
+                "mode_chain": false,
+                "claim_permissions": false,
                 "absence_kind": false,
                 "attributed_to": false,
                 "reason": false,
@@ -1046,7 +1406,19 @@
               "properties": {
                 "policy_id": false,
                 "policy_sha256": false,
+                "policy_profile_sha256": false,
+                "policy_grammar": false,
+                "commitment_count": false,
+                "supersedes_policy_layer_id": false,
+                "rule_outcomes": false,
                 "content_included": false,
+                "policy_layer_id": false,
+                "gate": false,
+                "control_ids": false,
+                "outcome": false,
+                "subject": false,
+                "mode_chain": false,
+                "claim_permissions": false,
                 "absence_kind": false,
                 "attributed_to": false,
                 "reason": false,
@@ -1083,7 +1455,19 @@
               "properties": {
                 "policy_id": false,
                 "policy_sha256": false,
+                "policy_profile_sha256": false,
+                "policy_grammar": false,
+                "commitment_count": false,
+                "supersedes_policy_layer_id": false,
+                "rule_outcomes": false,
                 "content_included": false,
+                "policy_layer_id": false,
+                "gate": false,
+                "control_ids": false,
+                "outcome": false,
+                "subject": false,
+                "mode_chain": false,
+                "claim_permissions": false,
                 "absence_kind": false,
                 "attributed_to": false,
                 "reason": false,
@@ -1099,6 +1483,56 @@
               },
               "required": [
                 "snapshot_sha256"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "subtype": {
+                  "const": "route_decision"
+                }
+              },
+              "required": [
+                "subtype"
+              ]
+            },
+            "then": {
+              "properties": {
+                "policy_id": false,
+                "policy_sha256": true,
+                "policy_profile_sha256": false,
+                "policy_grammar": false,
+                "commitment_count": false,
+                "supersedes_policy_layer_id": false,
+                "rule_outcomes": false,
+                "content_included": true,
+                "policy_layer_id": true,
+                "gate": true,
+                "control_ids": true,
+                "outcome": true,
+                "subject": true,
+                "reason": true,
+                "mode_chain": true,
+                "claim_permissions": true,
+                "rules_applied": true,
+                "absence_kind": false,
+                "attributed_to": false,
+                "media_releases": false,
+                "target_projection": false,
+                "stripped_disclosure_ids": false,
+                "stripped_media_sha256": false,
+                "absences": false,
+                "snapshot_sha256": false,
+                "stripped_feature_sha256": false,
+                "withheld": false
+              },
+              "required": [
+                "gate",
+                "outcome",
+                "subject",
+                "reason",
+                "content_included"
               ]
             }
           }
@@ -1152,6 +1586,13 @@
             "uniqueItems": true,
             "items": {
               "$ref": "#/$defs/sha256Ref"
+            }
+          },
+          "pruned_feature_sha256": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+              "$ref": "#/$defs/sha256Hex"
             }
           },
           "authority": {
@@ -1211,6 +1652,17 @@
             },
             "required": [
               "pruned_disclosure_ids"
+            ]
+          },
+          {
+            "properties": {
+              "pruned_feature_sha256": {
+                "type": "array",
+                "minItems": 1
+              }
+            },
+            "required": [
+              "pruned_feature_sha256"
             ]
           }
         ]
@@ -1302,8 +1754,25 @@
         "label": {
           "type": "string",
           "maxLength": 256
+        },
+        "role": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
         }
       }
+    },
+    "auditoryScale": {
+      "type": "string",
+      "enum": [
+        "micro",
+        "event",
+        "phrase",
+        "soundscape",
+        "long_duration",
+        "multi_scale",
+        "other"
+      ]
     },
     "legacyDigest": {
       "type": "object",
@@ -1471,6 +1940,9 @@
         },
         "speculative_allowed": {
           "type": "boolean"
+        },
+        "must_include_undetermined": {
+          "type": "boolean"
         }
       }
     },
@@ -1541,13 +2013,455 @@
           "enum": [
             "float32",
             "float16",
-            "int16",
+            "float64",
+            "complex64",
+            "complex128",
+            "int8",
             "uint8",
+            "int16",
+            "uint16",
+            "int32",
+            "uint32",
+            "binary",
+            "hex",
             "json"
+          ]
+        },
+        "representation_class": {
+          "type": "string",
+          "enum": [
+            "embedding",
+            "spectral_tensor",
+            "visual_representation",
+            "codec_tokens",
+            "binary_code",
+            "symbolic_stream",
+            "spatial_stream",
+            "structured_json"
+          ]
+        },
+        "reconstructability": {
+          "type": "string",
+          "enum": [
+            "non_invertible_summary",
+            "low_res_spectral",
+            "reconstructable_spectral",
+            "invertible_codec_tokens",
+            "unknown"
+          ]
+        },
+        "source_media_ref": {
+          "$ref": "#/$defs/mediaRefId"
+        },
+        "source_media_sha256": {
+          "$ref": "#/$defs/sha256Hex"
+        },
+        "source_kind": {
+          "type": "string",
+          "enum": [
+            "media",
+            "representation",
+            "layer",
+            "synthetic",
+            "external"
           ]
         },
         "embedding_space": {
           "$ref": "#/$defs/embeddingSpace"
+        },
+        "tensor": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "shape"
+          ],
+          "properties": {
+            "shape": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 8,
+              "items": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              }
+            },
+            "axes": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 8,
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              }
+            },
+            "layout": {
+              "const": "c_contiguous_le"
+            },
+            "quantization": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "scale"
+              ],
+              "properties": {
+                "scale": {
+                  "type": "number",
+                  "exclusiveMinimum": 0
+                },
+                "zero_point": {
+                  "type": "number"
+                },
+                "min_value": {
+                  "type": "number"
+                },
+                "max_value": {
+                  "type": "number"
+                },
+                "unit": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                }
+              }
+            }
+          }
+        },
+        "spectral": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "transform",
+            "sample_rate_hz"
+          ],
+          "properties": {
+            "transform": {
+              "type": "string",
+              "enum": [
+                "stft",
+                "mel",
+                "log_mel",
+                "cqt",
+                "nsgt",
+                "chroma",
+                "mfcc",
+                "bark",
+                "erb",
+                "scattering",
+                "f0_contour",
+                "envelope",
+                "other"
+              ]
+            },
+            "sample_rate_hz": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "window_samples": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "hop_samples": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "n_fft": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "n_bins": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "freq_scale": {
+              "type": "string",
+              "enum": [
+                "linear",
+                "mel",
+                "log",
+                "bark",
+                "erb",
+                "chroma",
+                "other"
+              ]
+            },
+            "fmin_hz": {
+              "type": "number",
+              "minimum": 0
+            },
+            "fmax_hz": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "phase_preserved": {
+              "type": "boolean"
+            },
+            "losses": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              }
+            }
+          }
+        },
+        "visual": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "visual_kind"
+          ],
+          "properties": {
+            "visual_kind": {
+              "type": "string",
+              "enum": [
+                "spectrogram_tile",
+                "waveform",
+                "phase_scope",
+                "spatial_map",
+                "score_graphic",
+                "other"
+              ]
+            },
+            "width_px": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "height_px": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "dpi": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "color_map": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "static_svg_verified": {
+              "type": "boolean"
+            },
+            "time_axis_ms": {
+              "type": "array",
+              "minItems": 2,
+              "maxItems": 2,
+              "items": {
+                "type": "number",
+                "minimum": 0
+              }
+            },
+            "freq_axis_hz": {
+              "type": "array",
+              "minItems": 2,
+              "maxItems": 2,
+              "items": {
+                "type": "number",
+                "minimum": 0
+              }
+            }
+          }
+        },
+        "codec_space": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "codec_id",
+            "frame_rate_hz",
+            "n_codebooks",
+            "decoder_available_publicly"
+          ],
+          "properties": {
+            "codec_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "weights_sha256": {
+              "$ref": "#/$defs/sha256Hex"
+            },
+            "frame_rate_hz": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "n_codebooks": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1024
+            },
+            "active_codebooks": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 1023
+              }
+            },
+            "latent_kind": {
+              "type": "string",
+              "enum": [
+                "discrete_rvq",
+                "discrete_fsq",
+                "continuous_latent",
+                "other"
+              ]
+            },
+            "decoder_available_publicly": {
+              "type": "boolean"
+            }
+          }
+        },
+        "binary_code": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "grammar_id",
+            "encoding",
+            "executable"
+          ],
+          "properties": {
+            "grammar_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "grammar_sha256": {
+              "$ref": "#/$defs/sha256Hex"
+            },
+            "encoding": {
+              "type": "string",
+              "enum": [
+                "raw_binary",
+                "hex_utf8"
+              ]
+            },
+            "record_stride_bytes": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65536
+            },
+            "executable": {
+              "const": false
+            },
+            "bitfield_layout": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "name",
+                  "bit_offset",
+                  "bit_width"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  },
+                  "bit_offset": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "bit_width": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 64
+                  },
+                  "interpretation": {
+                    "type": "string",
+                    "maxLength": 256
+                  }
+                }
+              }
+            }
+          }
+        },
+        "symbolic": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "notation",
+            "time_unit"
+          ],
+          "properties": {
+            "notation": {
+              "type": "string",
+              "enum": [
+                "midi",
+                "mpe",
+                "osc",
+                "musicxml",
+                "morse",
+                "text_score",
+                "other"
+              ]
+            },
+            "time_unit": {
+              "type": "string",
+              "enum": [
+                "ticks",
+                "media_offset_ms",
+                "beats",
+                "unanchored"
+              ]
+            },
+            "ppq": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "tempo_bpm": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            }
+          }
+        },
+        "spatial": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "format",
+            "coordinate_frame"
+          ],
+          "properties": {
+            "format": {
+              "type": "string",
+              "enum": [
+                "ambisonics_foa",
+                "ambisonics_hoa",
+                "adm_bs2076",
+                "doa_trajectory",
+                "scene_graph",
+                "other"
+              ]
+            },
+            "coordinate_frame": {
+              "type": "string",
+              "enum": [
+                "acn_sn3d",
+                "fuma",
+                "cartesian_xyz",
+                "spherical_az_el_r",
+                "listener_head",
+                "other"
+              ]
+            },
+            "order": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 16
+            },
+            "channel_count": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1024
+            }
+          }
         },
         "window_ms": {
           "type": "array",
@@ -1588,6 +2502,16 @@
         "end_ms": {
           "type": "number",
           "minimum": 0
+        },
+        "start_sample": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "end_sample": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
         },
         "start_utc": {
           "$ref": "#/$defs/rfc3339"
@@ -1656,6 +2580,9 @@
         "end_ms": [
           "start_ms"
         ],
+        "end_sample": [
+          "start_sample"
+        ],
         "end_utc": [
           "start_utc"
         ]
@@ -1673,6 +2600,38 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 128
+        },
+        "category": {
+          "type": "string",
+          "enum": [
+            "signal_measurement",
+            "spectral_morphology",
+            "temporal_rhythm",
+            "pitch_harmony",
+            "source_causality",
+            "voice_speech",
+            "spatial_field",
+            "affect_embodiment",
+            "mediation_apparatus",
+            "ecology_context",
+            "semantic_symbolic",
+            "aesthetic_evaluation",
+            "memory_lineage",
+            "governance_absence",
+            "undetermined_limits",
+            "other"
+          ]
+        },
+        "submode": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "auditory_scale": {
+          "$ref": "#/$defs/auditoryScale"
+        },
+        "feature_ref_sha256": {
+          "$ref": "#/$defs/sha256Hex"
         },
         "description": {
           "type": "string",

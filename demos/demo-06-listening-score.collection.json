@@ -1,0 +1,208 @@
+{
+  "schema": "auditum.collection/1",
+  "collection_id": "showcase:dawn-to-silence-score-2026",
+  "collection_kind": "listening_score",
+  "missing_member_policy": "surface_absence",
+  "title": "Dawn Chorus to Coded Silence — Four-Movement Listening Score",
+  "description": "Tier 2 auditum.collection/1 listening score composing showcase .auditum encounters across sound, listening, text, and coded_silence tracks while honestly surfacing a withheld member.",
+  "created_at": "2026-12-28T16:00:00Z",
+  "profiles": [
+    "auditum.collection/1",
+    "auditum.acoulogy/1"
+  ],
+  "members": [
+    {
+      "genesis_id": "sha256:e538bdaa1d0432b59c2984efba4999badd9c7ffa19d5bb7c74cccac2a940a895",
+      "status": "present",
+      "head_ids": [
+        "sha256:bddb16143db4d7608c30ddfa256356bcb38e4d2ce1511da9711caa38bee0572e"
+      ],
+      "role": "movement_1_bioacoustics",
+      "offset_ms": 0,
+      "duration_ms": 10000,
+      "relative_path": "demo-01-bioacoustics-redacted.auditum"
+    },
+    {
+      "genesis_id": "sha256:fb05e4961f8cb9f439f4be29be3636d89374553514a335d09bff8a6d492ebc82",
+      "status": "present",
+      "head_ids": [
+        "sha256:600dbcc6669440afaf58e43d112537a35c729bc9cfb8a396c2d9c5c89386f8e0"
+      ],
+      "role": "movement_2_acoulogy",
+      "offset_ms": 9500,
+      "duration_ms": 10000,
+      "relative_path": "demo-02-multi-mode-acoulogy.auditum"
+    },
+    {
+      "genesis_id": "sha256:5476297368edab3cd6c919f33050422b26900489250e33ef76d9bd9d71ca9f24",
+      "status": "present",
+      "head_ids": [
+        "sha256:997d2ed816892e2bb24e412943b7aca0e91777d1e8263b149a1202434e8b2983"
+      ],
+      "role": "movement_3_bells",
+      "offset_ms": 19500,
+      "duration_ms": 8000,
+      "relative_path": "demo-03-clap-embedding-kinship.auditum"
+    },
+    {
+      "genesis_id": "sha256:5bc2a55fff7caf2172b315f22ba5a7a9a238f2d1997220c4fa77dfba2e21c852",
+      "status": "withheld",
+      "absence_reason": "Field take withheld pending community consent review; surfaced honestly on the score timeline.",
+      "role": "movement_3b_withheld_interlude",
+      "offset_ms": 27500,
+      "duration_ms": 3000
+    },
+    {
+      "genesis_id": "sha256:434270b72ec99875601adab09e540e236910e0e776af0e6fcc10e9b331af2d69",
+      "status": "present",
+      "head_ids": [
+        "sha256:51476f9aa66f996c99b55715bb4ca10c547e83928ed82e552aaef3ccaab39602"
+      ],
+      "role": "movement_4_refusal",
+      "offset_ms": 30500,
+      "duration_ms": 4000,
+      "relative_path": "demo-05-playing-absence-refusal.auditum"
+    }
+  ],
+  "score_tracks": [
+    {
+      "track_id": "sound-main",
+      "kind": "sound",
+      "label": "Primary Acoustic Field",
+      "gain_db": 0.0,
+      "pan": 0.0,
+      "cues": [
+        {
+          "cue_id": "cue-dawn-chorus",
+          "start_ms": 0,
+          "end_ms": 10000,
+          "member_genesis_id": "sha256:e538bdaa1d0432b59c2984efba4999badd9c7ffa19d5bb7c74cccac2a940a895",
+          "media_id": "m0",
+          "source_start_ms": 0,
+          "source_end_ms": 10000,
+          "fade_in_ms": 200,
+          "fade_out_ms": 500
+        },
+        {
+          "cue_id": "cue-metallic-acoulogy",
+          "start_ms": 9500,
+          "end_ms": 19500,
+          "member_genesis_id": "sha256:fb05e4961f8cb9f439f4be29be3636d89374553514a335d09bff8a6d492ebc82",
+          "media_id": "m0",
+          "source_start_ms": 0,
+          "source_end_ms": 10000,
+          "fade_in_ms": 400,
+          "fade_out_ms": 600,
+          "automation": [
+            {
+              "parameter": "gain_db",
+              "points": [
+                {
+                  "at_ms": 9500,
+                  "value": -6.0
+                },
+                {
+                  "at_ms": 14000,
+                  "value": 0.0
+                },
+                {
+                  "at_ms": 19500,
+                  "value": -3.0
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "cue_id": "cue-pentatonic-bells",
+          "start_ms": 19500,
+          "end_ms": 27500,
+          "member_genesis_id": "sha256:5476297368edab3cd6c919f33050422b26900489250e33ef76d9bd9d71ca9f24",
+          "media_id": "m0",
+          "source_start_ms": 0,
+          "source_end_ms": 8000,
+          "fade_in_ms": 250,
+          "fade_out_ms": 400
+        },
+        {
+          "cue_id": "cue-withheld-interlude",
+          "start_ms": 27500,
+          "end_ms": 30500,
+          "member_genesis_id": "sha256:5bc2a55fff7caf2172b315f22ba5a7a9a238f2d1997220c4fa77dfba2e21c852",
+          "absence_reason": "Withheld field take: sound suppressed and absence surfaced without fabricating silence."
+        }
+      ]
+    },
+    {
+      "track_id": "coded-silence-gate",
+      "kind": "coded_silence",
+      "label": "Coded Silence Override",
+      "cues": [
+        {
+          "cue_id": "cs-mid-transition",
+          "start_ms": 10500,
+          "end_ms": 12500,
+          "overrides_sound": true,
+          "absence_reason": "Intentional 2s coded silence between dawn chorus and metallic continuant without skipping playhead time."
+        },
+        {
+          "cue_id": "cs-quiet-hours-coda",
+          "start_ms": 30500,
+          "end_ms": 34500,
+          "member_genesis_id": "sha256:434270b72ec99875601adab09e540e236910e0e776af0e6fcc10e9b331af2d69",
+          "layer_id": "sha256:636825ee3fd7e626234432785bbd8e0da31c7720de432a1b971e1f600c19cb8c",
+          "overrides_sound": true,
+          "absence_reason": "Quiet-hours pre-capture refusal coda (zero audio bytes)."
+        }
+      ]
+    },
+    {
+      "track_id": "listening-overlay",
+      "kind": "listening",
+      "label": "Synchronized Observation Passes",
+      "cues": [
+        {
+          "cue_id": "obs-dispute-window",
+          "start_ms": 6400,
+          "end_ms": 8600,
+          "member_genesis_id": "sha256:e538bdaa1d0432b59c2984efba4999badd9c7ffa19d5bb7c74cccac2a940a895",
+          "layer_id": "sha256:9f89455152ee08243a197b02e13c3a8b02c3b721e3a058f91ea7438884557b5f",
+          "text": "Open dispute: model merges overlapping duet at 6.4-8.6s."
+        },
+        {
+          "cue_id": "obs-swarm-window",
+          "start_ms": 12500,
+          "end_ms": 18500,
+          "member_genesis_id": "sha256:fb05e4961f8cb9f439f4be29be3636d89374553514a335d09bff8a6d492ebc82",
+          "layer_id": "sha256:600dbcc6669440afaf58e43d112537a35c729bc9cfb8a396c2d9c5c89386f8e0",
+          "text": "Ear swarm aligns DSP spectral flux with reduced-listening allure."
+        }
+      ]
+    },
+    {
+      "track_id": "program-notes",
+      "kind": "text",
+      "label": "Score Annotations",
+      "cues": [
+        {
+          "cue_id": "txt-1",
+          "start_ms": 0,
+          "end_ms": 10000,
+          "text": "I. Cloud-forest dawn chorus (GPS stripped via projection receipt)."
+        },
+        {
+          "cue_id": "txt-2",
+          "start_ms": 10500,
+          "end_ms": 12500,
+          "text": "Coded silence window active: audio cues muted while clock continues."
+        },
+        {
+          "cue_id": "txt-3",
+          "start_ms": 27500,
+          "end_ms": 30500,
+          "text": "Withheld member surfaced explicitly under missing_member_policy: surface_absence."
+        }
+      ]
+    }
+  ]
+}

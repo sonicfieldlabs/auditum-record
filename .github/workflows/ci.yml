@@ -1,0 +1,101 @@
+name: CI
+
+on:
+  pull_request:
+    branches:
+      - main
+  push:
+    branches:
+      - main
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Schemas, Python, TypeScript, Player & Demos
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+
+      - name: Verify embedded schemas are synchronized
+        run: python3 conformance/embed_schemas.py --check
+
+      - name: Install Python reference package with dev extras
+        run: |
+          python3 -m pip install --upgrade pip
+          python3 -m pip install -e "packages/auditum-py[dev]"
+
+      - name: Install TypeScript compiler for @auditum/core and @auditum/player
+        run: npm --prefix packages/auditum-ts install --no-audit --no-fund
+
+      - name: Run Python conformance, vendor-neutrality, and draft3 tests
+        run: python3 -m pytest packages/auditum-py/tests
+
+      - name: Build, typecheck, and test @auditum/core (TypeScript)
+        working-directory: packages/auditum-ts
+        run: |
+          npm run build
+          npx tsc --noEmit
+          npm test
+
+      - name: Build and test @auditum/player
+        working-directory: packages/auditum-player
+        run: |
+          npm run build
+          npm test
+
+      - name: Verify showcase demos and collections
+        run: |
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          import auditum as a
+
+          demos_dir = Path("demos")
+          archives = sorted(demos_dir.glob("demo-*.auditum"))
+          assert len(archives) == 5, f"Expected 5 showcase .auditum demos, found {len(archives)}"
+          for path in archives:
+              rep = a.verify(path, verify_signatures=True)
+              assert rep.ok, f"{path.name} failed verification: {rep.errors}"
+              if path.name == "demo-04-signed-policy-custody.auditum":
+                  assert rep.signatures_verified == 4, f"Expected 4 verified signatures, got {rep.signatures_verified}"
+                  assert rep.current_snapshot is True, "Expected verified current snapshot attestation"
+                  assert rep.policy_conformance and rep.policy_conformance["status"] == "conformant"
+              if path.name == "demo-05-playing-absence-refusal.auditum":
+                  assert rep.media_count == 0
+                  rep_pol = a.verify(path, verify_signatures=True, policies=[demos_dir / "quiet-hours.listening.md"])
+                  assert rep_pol.ok and rep_pol.policy_conformance["status"] == "conformant"
+
+          collections = sorted(demos_dir.glob("demo-*.collection.json"))
+          assert len(collections) == 2, f"Expected 2 showcase collections, found {len(collections)}"
+          for cpath in collections:
+              doc = json.loads(cpath.read_text(encoding="utf-8"))
+              a.validate_collection(doc)
+              if doc.get("collection_kind") == "listening_score":
+                  cs = a.evaluate_score_at_time(doc, 11500)
+                  assert cs["coded_silence_active"] is True and cs["audible_sound_cues"] == []
+                  ab = a.evaluate_score_at_time(doc, 28500)
+                  assert len(ab["absent_sound_cues"]) == 1 and ab["audible_sound_cues"] == []
+
+          print(f"Verified {len(archives)} showcase .auditum archives and {len(collections)} collections.")
+          PY

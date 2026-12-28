@@ -7,13 +7,20 @@
 
 import { validate } from "./schema.ts";
 import { AUDITUM_ERRORS, AuditumError } from "./errors.ts";
-import { canonicalizeJcsBytes, sha256Hex, toOwnedBuffer, verifyCanonicalJcsBytes } from "./jcs.ts";
+import {
+  canonicalizeJcsBytes,
+  sha256BytesSync,
+  sha256Hex,
+  toOwnedBuffer,
+  verifyCanonicalJcsBytes,
+} from "./jcs.ts";
 import type {
   AuditumLayer,
   AuditumSignature,
   ExtMap,
   Sha256Hex,
   SignaturePurpose,
+  SignatureTimestamp,
 } from "./types.ts";
 
 const BASE58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
@@ -191,6 +198,7 @@ export interface SignLayerOptions {
   signerLabel?: string;
   signerUri?: string;
   purpose?: SignaturePurpose;
+  timestamps?: SignatureTimestamp[];
   ext?: ExtMap;
 }
 
@@ -257,13 +265,49 @@ export async function signLayerEd25519(
   if (options?.signerLabel !== undefined) sigObj.signer_label = options.signerLabel;
   if (options?.signerUri !== undefined) sigObj.signer_uri = options.signerUri;
   if (options?.purpose !== undefined) sigObj.purpose = options.purpose;
+  if (options?.timestamps !== undefined) sigObj.timestamps = options.timestamps;
   if (options?.ext !== undefined) sigObj.ext = options.ext;
 
-  validate(sigObj, "signature", AUDITUM_ERRORS.INVALID_SIGNATURE);
+  validateSignatureStructure(sigObj);
   const bytes = canonicalizeJcsBytes(sigObj);
   const path = `signatures/${layerSha256}.${keyFingerprint}.sig.json`;
 
   return { path, layerSha256, signature: sigObj, bytes };
+}
+
+/**
+ * Alias matching cross-language codec naming.
+ */
+export const signLayerBytes = signLayerEd25519;
+
+/**
+ * Synchronously validate auditum.signature/1 schema, public_key decoding, key_fingerprint,
+ * and canonical 64-byte base64url signature encoding (no WebCrypto required).
+ */
+export function validateSignatureStructure(
+  sigObj: unknown,
+  path?: string,
+): { rawPublicKey: Uint8Array; rawSignature: Uint8Array } {
+  validate(sigObj, "signature", AUDITUM_ERRORS.INVALID_SIGNATURE, path);
+  const sig = sigObj as AuditumSignature;
+  const rawPublicKey = decodeEd25519PublicKey(sig.public_key);
+  const expectedFp = sha256BytesSync(rawPublicKey).slice(0, 16);
+  if (sig.key_fingerprint !== expectedFp) {
+    throw new AuditumError(
+      AUDITUM_ERRORS.INVALID_SIGNATURE,
+      "Public key fingerprint mismatch",
+      { path },
+    );
+  }
+  const rawSignature = decodeBase64Url(sig.signature);
+  if (rawSignature.byteLength !== 64) {
+    throw new AuditumError(
+      AUDITUM_ERRORS.INVALID_SIGNATURE,
+      `Decoded signature must be 64 bytes, got ${rawSignature.byteLength}`,
+      { path },
+    );
+  }
+  return { rawPublicKey, rawSignature };
 }
 
 /**

@@ -1,23 +1,33 @@
 {
   "name": "@auditum/player",
-  "version": "0.2.0",
-  "description": "Zero-install browser and PWA four-mode player and inspector for Auditum Record (.auditum) archives.",
+  "version": "0.3.0",
+  "description": "Zero-install browser and PWA four-mode player and inspector for Auditum Record (.auditum) archives and collections.",
+  "author": "Sonic Field Labs",
   "license": "Apache-2.0",
+  "homepage": "https://github.com/sonicfieldlabs/auditum-record",
+  "bugs": {
+    "url": "https://github.com/sonicfieldlabs/auditum-record/issues"
+  },
   "repository": {
     "type": "git",
     "url": "https://github.com/sonicfieldlabs/auditum-record.git",
     "directory": "packages/auditum-player"
+  },
+  "publishConfig": {
+    "access": "public"
   },
   "type": "module",
   "sideEffects": false,
   "engines": {
     "node": ">=22.0.0"
   },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
   "exports": {
     ".": {
-      "types": "./dist/auditum-player/src/index.d.ts",
-      "import": "./dist/auditum-player/src/index.js",
-      "default": "./src/index.ts"
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
     }
   },
   "files": [
@@ -31,7 +41,10 @@
   ],
   "scripts": {
     "build": "node scripts/build.mjs",
+    "typecheck": "node scripts/build.mjs --check",
+    "prepublishOnly": "npm run build",
     "serve": "node scripts/serve.mjs",
+    "pretest": "node scripts/link-core.mjs",
     "test": "node --test test/*.test.ts"
   },
   "keywords": [
@@ -42,7 +55,14 @@
     "pwa",
     "http-range",
     "merkle-dag",
-    "provenance"
+    "provenance",
+    "acoulogy",
+    "collections"
   ],
-  "dependencies": {}
+  "dependencies": {
+    "@auditum/core": "^0.3.0"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.0"
+  }
 }

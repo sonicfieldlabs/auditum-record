@@ -4,11 +4,14 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "auditum"
-version = "0.2.0"
+version = "0.3.0"
 description = "Zero-dependency reference codec, verifier, and CLI for Auditum Record (auditum/1)."
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
+authors = [
+    { name = "Sonic Field Labs" },
+]
 requires-python = ">=3.10"
 dependencies = []
 keywords = ["auditum", "listening", "audio", "provenance", "jcs", "merkle-dag", "archive"]
@@ -24,6 +27,12 @@ classifiers = [
     "Topic :: Multimedia :: Sound/Audio",
     "Topic :: System :: Archiving",
 ]
+
+[project.urls]
+Homepage = "https://github.com/sonicfieldlabs/auditum-record"
+Repository = "https://github.com/sonicfieldlabs/auditum-record"
+Documentation = "https://github.com/sonicfieldlabs/auditum-record/blob/main/spec/auditum-1.0-draft.md"
+Issues = "https://github.com/sonicfieldlabs/auditum-record/issues"
 
 [project.optional-dependencies]
 crypto = ["cryptography>=41.0"]

@@ -1,0 +1,386 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:auditum-record:schema:v1:policy",
+  "title": "Auditum Record Compiled Listening Policy (auditum.policy/1)",
+  "description": "Prose-free machine-checkable listening policy compiled deterministically from a listening orientation document or policy specification. Personal prose stays outside this object and is committed only by byte-range SHA-256 spans.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "policy_id",
+    "source_document_sha256",
+    "constraints"
+  ],
+  "properties": {
+    "schema": {
+      "const": "auditum.policy/1"
+    },
+    "policy_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "policy_version": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "source_grammar": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "description": "Canonical control block grammar identifier (e.g. auditum-policy-v1, listening-controls-v1)."
+    },
+    "source_document_sha256": {
+      "$ref": "#/$defs/sha256Hex",
+      "description": "SHA-256 hex digest of the complete raw UTF-8 orientation or policy source document."
+    },
+    "commitment_spans": {
+      "type": "array",
+      "description": "Non-executable prose byte spans outside the control fence, committed solely by byte range and SHA-256.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "start_byte",
+          "end_byte",
+          "sha256"
+        ],
+        "properties": {
+          "start_byte": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "end_byte": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "sha256": {
+            "$ref": "#/$defs/sha256Hex"
+          }
+        }
+      }
+    },
+    "constraints": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "listening_modes": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "allow": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              }
+            },
+            "deny": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              }
+            }
+          }
+        },
+        "claim_permissions": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "heard_allowed": {
+              "type": "boolean"
+            },
+            "measured_allowed": {
+              "type": "boolean"
+            },
+            "inferred_allowed": {
+              "type": "boolean"
+            },
+            "interpreted_allowed": {
+              "type": "boolean"
+            },
+            "speculative_allowed": {
+              "type": "boolean"
+            },
+            "must_include_undetermined": {
+              "type": "boolean"
+            }
+          }
+        },
+        "forbidden_extractions": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "enum": [
+              "speech_transcript",
+              "speaker_identity",
+              "speaker_biometrics",
+              "affect",
+              "song_identity",
+              "exact_location",
+              "raw_events",
+              "spectral_detail",
+              "untyped_prose",
+              "inline_audio"
+            ]
+          }
+        },
+        "denied_tier_names": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          }
+        },
+        "media_policy": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "allowed_statuses": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "enum": [
+                  "embedded",
+                  "external",
+                  "ephemeral_local",
+                  "withheld",
+                  "absent"
+                ]
+              }
+            },
+            "max_window_ms": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "quiet_hours_utc": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "start_hour",
+                  "end_hour"
+                ],
+                "properties": {
+                  "start_hour": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 23
+                  },
+                  "end_hour": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 24
+                  },
+                  "start_minute": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 59
+                  },
+                  "end_minute": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 59
+                  }
+                }
+              }
+            },
+            "require_speech_free": {
+              "type": "boolean"
+            },
+            "require_media_binding": {
+              "type": "boolean"
+            },
+            "forbid_audio_previews": {
+              "type": "boolean"
+            }
+          }
+        },
+        "feature_policy": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "max_reidentification_risk": {
+              "type": "string",
+              "enum": [
+                "low",
+                "medium",
+                "high",
+                "unknown"
+              ]
+            },
+            "denied_feature_kinds": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              }
+            },
+            "max_embedding_dimensions": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65536
+            },
+            "allowed_embedding_spaces_sha256": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "$ref": "#/$defs/sha256Hex"
+              }
+            },
+            "forbid_reconstructable_features": {
+              "type": "boolean"
+            },
+            "allow_low_res_spectral": {
+              "type": "boolean"
+            }
+          }
+        },
+        "redaction_policy": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "forbid_public_prose": {
+              "type": "boolean"
+            },
+            "isolate_categories": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "enum": [
+                  "location",
+                  "identity",
+                  "private_note",
+                  "policy_prose",
+                  "ungranted_summary",
+                  "biometric",
+                  "transcript",
+                  "policy_constraints",
+                  "other"
+                ]
+              }
+            },
+            "location_coarsening_km": {
+              "type": "number",
+              "minimum": 0
+            },
+            "allowed_projections": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "enum": [
+                  "full",
+                  "thin",
+                  "redacted",
+                  "absent"
+                ]
+              }
+            },
+            "allowed_audiences": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "$ref": "#/$defs/audience"
+              }
+            },
+            "denied_audiences": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "$ref": "#/$defs/audience"
+              }
+            }
+          }
+        },
+        "opacity_and_silence": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "forbid_policy_prose_in_public_layers": {
+              "type": "boolean"
+            },
+            "coded_silence_default_outcome": {
+              "type": "string",
+              "enum": [
+                "pause",
+                "defer",
+                "abstain",
+                "refuse",
+                "withhold",
+                "forget",
+                "do_not_act"
+              ]
+            },
+            "require_attributed_refusal": {
+              "type": "boolean"
+            },
+            "require_coded_silence_on_violation": {
+              "type": "boolean"
+            }
+          }
+        },
+        "custody_policy": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "require_signed_governance": {
+              "type": "boolean"
+            },
+            "require_signed_observations": {
+              "type": "boolean"
+            },
+            "require_snapshot_attestation": {
+              "type": "boolean"
+            },
+            "require_timestamps": {
+              "type": "boolean"
+            }
+          }
+        }
+      }
+    },
+    "ext": {
+      "type": "object",
+      "propertyNames": {
+        "$ref": "#/$defs/profileId"
+      },
+      "additionalProperties": {
+        "type": "object"
+      }
+    }
+  },
+  "$defs": {
+    "sha256Hex": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "audience": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^(?!\\*$)\\S(?:[\\s\\S]*\\S)?$"
+    },
+    "profileId": {
+      "type": "string",
+      "pattern": "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+/[0-9]+(?:\\.[0-9]+)?$",
+      "maxLength": 128
+    }
+  }
+}

@@ -51,17 +51,33 @@ from .errors import (
     VerificationIssue,
     VerificationReport,
 )
-from .graph import GOV, active, authorize, check_context, check_graph, tips
+from .graph import (
+    GOV,
+    _all_media_bindings,
+    _bound_media_info,
+    _feature_refs_by_path,
+    active,
+    authorize,
+    check_context,
+    check_graph,
+    tips,
+)
 from .graph import topological as _topological_order
 from .jcs import canonicalize_bytes, sha256_jcs_hex, verify_canonical_jcs
 from .manifest import SUPPORTED_PROFILES, require
 from .manifest import validate_manifest as _validate_manifest
 from .markdown import render_auditum_md
+from .policy import evaluate_policy_conformance
 from .schema import validate
 from .sign import (
     sign_layer_bytes,
     validate_signature_structure,
     verify_signature_object,
+)
+from .tensors import (
+    EXPLICIT_RECONSTRUCTABLE_STATES,
+    RECONSTRUCTABLE_STATES,
+    effective_reconstructability,
 )
 
 _LAYER_PATH_RE = re.compile(r"^layers/sha256/([0-9a-f]{64})\.json$")
@@ -102,6 +118,7 @@ def verify_container(
     registry=None,
     approved_pruning=(),
     trusted_media_keys=(),
+    policies=None,
     limits=DEFAULT_LIMITS,
 ):
     m = container.manifest
@@ -144,6 +161,7 @@ def verify_container(
             signatures.values(),
             registry=registry,
             approved_pruning=approved_pruning,
+            payloads=container.payloads,
         )
         verified = set()
         trusted = set()
@@ -175,6 +193,50 @@ def verify_container(
                 AUDITUM_E_MARKDOWN_INVALID,
                 "Summary differs from canonical rendering",
             )
+        has_policy_disclosure = any(
+            d.get("category") == "policy_constraints" for d in disclosures.values()
+        )
+        policy_report = None
+        if policies is not None or has_policy_disclosure:
+            policy_report = evaluate_policy_conformance(
+                m,
+                layers,
+                disclosures,
+                signatures.values(),
+                policies=list(policies or ()),
+                verified_targets=verified,
+                current_snapshot=current in verified,
+            )
+            if policy_report["violations"]:
+                issues = [
+                    VerificationIssue(
+                        E.AUDITUM_E_POLICY_VIOLATION,
+                        v["message"],
+                        v.get("layer_id"),
+                    )
+                    for v in policy_report["violations"]
+                ]
+                return VerificationReport(
+                    ok=False,
+                    errors=issues,
+                    warnings=warnings,
+                    manifest=m,
+                    layer_count=len(layers),
+                    media_count=len(m["media"]),
+                    disclosure_count=len(disclosures),
+                    signature_count=len(signatures),
+                    signatures_verified=len(signatures) if verify_signatures else 0,
+                    assurance="skipped" if signatures and not verify_signatures else "complete",
+                    pruning=state,
+                    registry_dependent=dependent,
+                    signed_media=sorted({mid for k in verified for mid in bound.get(k, [])}),
+                    authenticated_media=sorted(
+                        d["id"] for d in m["media"] if d["status"] == "embedded" and d["id"] in trusted
+                    ),
+                    verified_targets=sorted(verified),
+                    current_snapshot=current in verified,
+                    policy_conformance=policy_report,
+                )
         return VerificationReport(
             ok=True,
             manifest=m,
@@ -193,6 +255,7 @@ def verify_container(
             ),
             verified_targets=sorted(verified),
             current_snapshot=current in verified,
+            policy_conformance=policy_report,
         )
     except AuditumError as exc:
         return VerificationReport(
@@ -635,6 +698,7 @@ def append_layer(
     signing_private_key: bytes | None = None,
     signer_label: str | None = None,
     signature_purpose: str | None = None,
+    signature_timestamps: list[dict[str, Any]] | None = None,
     include_markdown: bool | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """Append a new immutable layer to an unpacked .auditum.d/ bundle.
@@ -716,6 +780,7 @@ def append_layer(
             signed_at=layer["created_at"],
             signer_label=signer_label,
             purpose=signature_purpose,
+            timestamps=signature_timestamps,
         )
         spath = root / sig_rel
         spath.parent.mkdir(parents=True, exist_ok=True)
@@ -864,6 +929,9 @@ def project(
             )
             (root / p).unlink(missing_ok=True)
 
+        feat_refs = _feature_refs_by_path(m, layers)
+        media_map = {d["id"]: d for d in m["media"]}
+        bindings = _all_media_bindings(layers)
         for p, e in m["entries"].items():
             role, h = e["role"], e["sha256"]
             if role not in ("disclosure", "feature", "preview", "extension"):
@@ -879,6 +947,26 @@ def project(
                     and "sha256:" + h not in (strip_disclosure_ids or [])
                     and ("redaction_hint" not in d or h in context.get("approved_hints", ()))
                 )
+            if role == "feature" and keep:
+                for _lid, layer, fref in feat_refs.get(p, ()):
+                    recon = effective_reconstructability(fref)
+                    bound_mids, bound_mshas = _bound_media_info(layer, fref, media_map, bindings)
+                    if recon in EXPLICIT_RECONSTRUCTABLE_STATES and (
+                        strip_media or target_projection == "absent"
+                    ):
+                        keep = False
+                        break
+                    if recon in RECONSTRUCTABLE_STATES and strip_unreleased_media:
+                        release_ok = any(
+                            active(layers, m["genesis_id"], target_sha, context)
+                            for target_sha in {h, *bound_mshas}
+                        )
+                        if not release_ok:
+                            keep = False
+                            break
+                    if recon == "low_res_spectral" and context.get("allow_low_res_spectral") is not True:
+                        keep = False
+                        break
             if target_projection == "absent" and (
                 role == "preview" or e["media_type"].lower().startswith("audio/")
             ):
@@ -990,13 +1078,15 @@ def forget_items(
     pruned_layer_ids: list[str] | None = None,
     pruned_media_sha256: list[str] | None = None,
     pruned_disclosure_ids: list[str] | None = None,
+    pruned_feature_sha256: list[str] | None = None,
+    cascade_reconstructable_features: bool = True,
     authority: str,
     reason: str,
     created_at: str | None = None,
     signing_private_key: bytes | None = None,
     include_markdown: bool | None = None,
 ) -> tuple[str, dict[str, Any]]:
-    """Prune specified layers/media/disclosures from .auditum.d/ and append a content-free forgetting tombstone."""
+    """Prune specified layers/media/disclosures/features from .auditum.d/ and append a content-free forgetting tombstone."""
     root = Path(bundle_dir)
     container = load_container(root)
     if container.is_packed:
@@ -1006,7 +1096,7 @@ def forget_items(
             path=str(root),
         )
 
-    for values in (pruned_layer_ids, pruned_media_sha256, pruned_disclosure_ids):
+    for values in (pruned_layer_ids, pruned_media_sha256, pruned_disclosure_ids, pruned_feature_sha256):
         require(
             values is None or isinstance(values, list) and all(isinstance(v, str) for v in values),
             AUDITUM_E_FORGETTING_INVALID,
@@ -1015,25 +1105,52 @@ def forget_items(
     pl = sorted(set(pruned_layer_ids or []))
     pm = sorted(set(pruned_media_sha256 or []))
     pd = sorted(set(pruned_disclosure_ids or []))
-    if not (pl or pm or pd):
+    pf = set(pruned_feature_sha256 or [])
+    if not (pl or pm or pd or pf):
         raise AuditumError(
             AUDITUM_E_FORGETTING_INVALID,
-            "Must specify at least one layer, media, or disclosure hash to prune",
+            "Must specify at least one layer, media, disclosure, or feature hash to prune",
         )
 
     manifest = dict(container.manifest)
     manifest["media"] = [dict(m) for m in manifest["media"]]
 
     layers, discs, _ = _load_layers_from_dir(root)
+    present_feature_shas = {
+        meta["sha256"]
+        for meta in manifest.get("entries", {}).values()
+        if meta.get("role") == "feature"
+    }
     require(
         set(pl) < layers.keys()
         and set(pd) <= discs
         and set(pm)
-        <= {d.get("sha256") for d in manifest["media"] if d["status"] in ("embedded", "external")},
+        <= {d.get("sha256") for d in manifest["media"] if d["status"] in ("embedded", "external")}
+        and pf <= present_feature_shas,
         AUDITUM_E_FORGETTING_INVALID,
         "Targets must belong to encounter and leave a parent",
     )
     require(authority and reason, AUDITUM_E_FORGETTING_INVALID, "Missing authority or reason")
+
+    # Auto-cascade reconstructable features bound to pruned media
+    if pm and cascade_reconstructable_features:
+        pm_set = set(pm)
+        media_map = {d["id"]: d for d in manifest["media"]}
+        bindings = _all_media_bindings(layers)
+        feat_refs = _feature_refs_by_path(manifest, layers)
+        for fp, ref_list in feat_refs.items():
+            f_sha = manifest["entries"][fp]["sha256"]
+            for _lid, layer, fref in ref_list:
+                if effective_reconstructability(fref) in RECONSTRUCTABLE_STATES:
+                    bound_mids, bound_mshas = _bound_media_info(layer, fref, media_map, bindings)
+                    if (bound_mshas & pm_set) or any(
+                        mid in media_map and media_map[mid].get("sha256") in pm_set
+                        for mid in bound_mids
+                    ):
+                        pf.add(f_sha)
+                        break
+
+    pf_sorted = sorted(pf)
     for lid in pl:
         for sig in (root / "signatures").glob(lid[7:] + ".*.sig.json"):
             sig.unlink()
@@ -1064,6 +1181,19 @@ def forget_items(
         disc_dir.rmdir()
         if (root / "disclosures").is_dir() and not any((root / "disclosures").iterdir()):
             (root / "disclosures").rmdir()
+
+    # Remove pruned feature files
+    if pf_sorted:
+        for p, meta in list(manifest.get("entries", {}).items()):
+            if meta.get("role") == "feature" and meta.get("sha256") in pf:
+                ffile = root / p
+                if ffile.exists():
+                    ffile.unlink()
+        feat_dir = root / "features" / "sha256"
+        if feat_dir.is_dir() and not any(feat_dir.iterdir()):
+            feat_dir.rmdir()
+            if (root / "features").is_dir() and not any((root / "features").iterdir()):
+                (root / "features").rmdir()
 
     # Remove pruned media files and mark status == absent, absence_kind == forgotten
     pm_set = set(pm)
@@ -1118,6 +1248,8 @@ def forget_items(
         "reason": reason,
         "content_included": False,
     }
+    if pf_sorted:
+        forgetting_layer["pruned_feature_sha256"] = pf_sorted
     return append_layer.__wrapped__(
         root,
         forgetting_layer,

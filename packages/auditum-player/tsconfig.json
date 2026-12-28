@@ -4,13 +4,20 @@
     "lib": ["ES2023", "DOM", "DOM.Iterable"],
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
-    "rootDir": "..",
+    "rootDir": "src",
     "outDir": "dist",
+    "paths": {
+      "@auditum/core": [
+        "./node_modules/@auditum/core/dist/index.d.ts",
+        "../auditum-ts/dist/index.d.ts"
+      ]
+    },
     "strict": true,
     "noUncheckedIndexedAccess": true,
     "noImplicitOverride": true,
     "noFallthroughCasesInSwitch": true,
     "declaration": true,
+    "declarationMap": true,
     "sourceMap": true,
     "rewriteRelativeImportExtensions": true,
     "erasableSyntaxOnly": true,
@@ -18,7 +25,6 @@
     "skipLibCheck": true
   },
   "include": [
-    "src/**/*.ts",
-    "../auditum-ts/src/**/*.ts"
+    "src/**/*.ts"
   ]
 }

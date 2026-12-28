@@ -1,0 +1,602 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:auditum-record:schema:v1:acoulogy",
+  "title": "Auditum Record Acoulogy Profile (auditum.acoulogy/1)",
+  "description": "Tier 2 acoulogical profile capturing multi-clock regimes, apertures, 6-axis mediations and epistemic risks, alternative readings, spectromorphology, figurative and ergo-auditory cues, plural/swarm ensembles, cross-scale relations, and human-projection disclaimers.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "auditum.acoulogy/1"
+    },
+    "clocks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "clock_id",
+          "domain"
+        ],
+        "properties": {
+          "clock_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "domain": {
+            "type": "string",
+            "enum": [
+              "utc_wall",
+              "media_sample",
+              "audio_buffer",
+              "musical_beat",
+              "ecological_cycle",
+              "session_relative",
+              "other"
+            ]
+          },
+          "rate_hz": {
+            "type": "number",
+            "exclusiveMinimum": 0
+          },
+          "resolution_ms": {
+            "type": "number",
+            "exclusiveMinimum": 0
+          },
+          "source": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "drift_note": {
+            "type": "string",
+            "maxLength": 1024
+          }
+        }
+      }
+    },
+    "apertures": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "kind"
+        ],
+        "properties": {
+          "aperture_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "frequency_band",
+              "temporal_window",
+              "spatial_sector",
+              "dynamic_range",
+              "symbolic_filter",
+              "other"
+            ]
+          },
+          "range_hz": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 2,
+            "items": {
+              "type": "number",
+              "minimum": 0
+            }
+          },
+          "window_ms": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 2,
+            "items": {
+              "type": "number",
+              "minimum": 0
+            }
+          },
+          "dynamic_range_db": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 2,
+            "items": {
+              "type": "number"
+            }
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 1024
+          },
+          "blind_spots": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        }
+      }
+    },
+    "mediations": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Six-axis mediation declaration accounting for transduction through governance.",
+      "properties": {
+        "transduction": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "encoding_compression": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "segmentation_windowing": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "representation_projection": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "interface_playback": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "institutional_governance": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        }
+      }
+    },
+    "risks": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Six-axis epistemic and acoulogical risk assessment.",
+      "properties": {
+        "causal_overreach": {
+          "$ref": "#/$defs/riskAssessment"
+        },
+        "vococentrism": {
+          "$ref": "#/$defs/riskAssessment"
+        },
+        "anthropocentrism": {
+          "$ref": "#/$defs/riskAssessment"
+        },
+        "false_consensus": {
+          "$ref": "#/$defs/riskAssessment"
+        },
+        "reidentification_privacy": {
+          "$ref": "#/$defs/riskAssessment"
+        },
+        "machinic_hallucination": {
+          "$ref": "#/$defs/riskAssessment"
+        }
+      }
+    },
+    "alternative_readings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "summary"
+        ],
+        "properties": {
+          "reading_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "summary": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048
+          },
+          "basis": {
+            "type": "string",
+            "enum": [
+              "observed",
+              "measured",
+              "inferred",
+              "interpreted",
+              "speculative",
+              "uncertain",
+              "undetermined"
+            ]
+          },
+          "mode_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "confidence": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "layer_id": {
+            "$ref": "#/$defs/sha256Ref"
+          }
+        }
+      }
+    },
+    "morphology": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Spectromorphological and typomorphological descriptors.",
+      "properties": {
+        "mass": {
+          "type": "string",
+          "enum": [
+            "tonic",
+            "complex",
+            "variable",
+            "nodal",
+            "noise",
+            "hybrid",
+            "undetermined"
+          ]
+        },
+        "dynamic_profile": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "harmonic_timbre": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "grain": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "allure": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "motion_growth": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "spectral_space": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "onset_continuant_termination": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "onset": {
+              "type": "string",
+              "maxLength": 256
+            },
+            "continuant": {
+              "type": "string",
+              "maxLength": 256
+            },
+            "termination": {
+              "type": "string",
+              "maxLength": 256
+            }
+          }
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 2048
+        }
+      }
+    },
+    "figurative": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "present": {
+          "type": "boolean"
+        },
+        "figure_ground": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "rhetorical_codes": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          }
+        },
+        "visual_association": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 2048
+        }
+      }
+    },
+    "ergo_auditory": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "feedback_loop": {
+          "type": "boolean"
+        },
+        "coupled_action": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "instrument_body_link": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "latency_ms": {
+          "type": "number",
+          "minimum": 0
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 2048
+        }
+      }
+    },
+    "ensemble": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "participant_layer_ids",
+        "permissions_preserved",
+        "disagreements_preserved"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "plural_listening",
+            "ear_swarm"
+          ]
+        },
+        "participant_layer_ids": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/sha256Ref"
+          }
+        },
+        "influence_edges": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "from_layer_id",
+              "to_layer_id",
+              "relation"
+            ],
+            "properties": {
+              "from_layer_id": {
+                "$ref": "#/$defs/sha256Ref"
+              },
+              "to_layer_id": {
+                "$ref": "#/$defs/sha256Ref"
+              },
+              "relation": {
+                "type": "string",
+                "enum": [
+                  "informed_by",
+                  "critiqued_by",
+                  "calibrated_by",
+                  "re_listened_by",
+                  "routed_to",
+                  "other"
+                ]
+              },
+              "note": {
+                "type": "string",
+                "maxLength": 1024
+              }
+            }
+          }
+        },
+        "permissions_preserved": {
+          "type": "boolean"
+        },
+        "disagreements_preserved": {
+          "type": "boolean"
+        },
+        "dissolution_rule": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "ear_swarm"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "properties": {
+              "influence_edges": {
+                "type": "array",
+                "minItems": 1
+              }
+            },
+            "required": [
+              "influence_edges"
+            ]
+          }
+        }
+      ]
+    },
+    "cross_scale_relations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "from_scale",
+          "to_scale",
+          "relation"
+        ],
+        "properties": {
+          "from_scale": {
+            "$ref": "#/$defs/auditoryScale"
+          },
+          "to_scale": {
+            "$ref": "#/$defs/auditoryScale"
+          },
+          "relation": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "from_tier": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "to_tier": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "time_range_ms": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 2,
+            "items": {
+              "type": "number",
+              "minimum": 0
+            }
+          },
+          "note": {
+            "type": "string",
+            "maxLength": 1024
+          }
+        }
+      }
+    },
+    "human_projections": {
+      "type": "array",
+      "description": "Explicit boundary marking audifications, sonifications, or visual plots so they are never mistaken for direct human hearing.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "kind",
+          "transform_description"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "audification",
+              "sonification",
+              "spectrogram_tile",
+              "waveform_plot",
+              "spatial_map",
+              "textual_gloss",
+              "other"
+            ]
+          },
+          "source_feature_sha256": {
+            "$ref": "#/$defs/sha256Hex"
+          },
+          "transform_description": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024
+          },
+          "losses": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            }
+          },
+          "not_direct_human_hearing": {
+            "const": true
+          },
+          "note": {
+            "type": "string",
+            "maxLength": 1024
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "sha256Hex": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "sha256Ref": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "auditoryScale": {
+      "type": "string",
+      "enum": [
+        "micro",
+        "event",
+        "phrase",
+        "soundscape",
+        "long_duration",
+        "multi_scale",
+        "other"
+      ]
+    },
+    "riskAssessment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "level"
+      ],
+      "properties": {
+        "level": {
+          "type": "string",
+          "enum": [
+            "none",
+            "low",
+            "medium",
+            "high",
+            "unknown"
+          ]
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 1024
+        }
+      }
+    }
+  }
+}

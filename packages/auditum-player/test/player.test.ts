@@ -16,7 +16,7 @@ import {
   sha256Hex,
   type AuditumCollection,
   type AuditumLayer,
-} from "../../auditum-ts/src/index.ts";
+} from "@auditum/core";
 import {
   createHttpRangeSource,
   EMPTY_MEDIA_NEUTRAL_FALLBACK,
@@ -29,12 +29,14 @@ import {
   openRemoteAuditumSession,
   parseContentRange,
 } from "../src/index.ts";
-import { mountAuditumPlayer } from "../src/ui.ts";
+import { buildApertureLanes, mountAuditumPlayer, SAMPLE_SPECIMENS } from "../src/ui.ts";
 import { createPlayerServer, parseHttpRangeHeader } from "../scripts/serve.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "../../..");
+const PKG_DIR = path.resolve(__dirname, "..");
 const VECTORS_DIR = path.join(REPO_ROOT, "conformance/vectors");
+const DEMOS_DIR = path.join(REPO_ROOT, "demos");
 const STANDARDS_DIR = path.join(REPO_ROOT, "standards");
 
 function readVector(relPath: string): Uint8Array {
@@ -1125,4 +1127,493 @@ test("draft2 player regressions: claim permissions, abstention, modelPasses, MIM
   assert.ok(Math.abs(extSess.features[0]!.numericPreview[1]! - 1e-6) < 1e-11);
   assert.equal(extSess.features[0]!.numericPreview[2], -1e9);
   assert.equal(extSess.features[0]!.numericPreview[3], 0.75);
+});
+
+test("v1.0-draft3 showcase demos (demo-01..demo-05) surface modeFrame, policyConformance, multimodal features, and coded silence", async () => {
+  const readDemo = (name: string) => new Uint8Array(fs.readFileSync(path.join(DEMOS_DIR, name)));
+
+  // demo-01: bioacoustics dawn chorus — model vs human dispute, input_rendition resampling, redacted GPS
+  const d1 = await openAuditumSession(readDemo("demo-01-bioacoustics-redacted.auditum"), {
+    sourceName: "demo-01-bioacoustics-redacted.auditum",
+  });
+  assert.equal(d1.valid, true, JSON.stringify(d1.errors));
+  assert.equal(d1.recommendedMode, "audio");
+  assert.equal(d1.projection, "redacted");
+  assert.equal(d1.tracks[0]?.playableLocal, true);
+  assert.equal(d1.tracks[0]?.aligned64, true);
+  assert.equal(d1.modelPasses.length, 2);
+  const avianPass = d1.modelPasses.find((p) => p.modelId === "open-bioacoustics/aviannet-2.4");
+  assert.ok(avianPass);
+  assert.equal(avianPass.modeFrame?.family, "signal_material_machine");
+  assert.equal(avianPass.modeFrame?.mode_id, "bioacoustic-classification");
+  assert.equal(avianPass.modeFrame?.role, "primary");
+  assert.equal(avianPass.modeFrame?.causal_situation, "acousmatic_contextual");
+  assert.equal(avianPass.sonicRegister, "electroacoustic_mediated");
+  assert.equal(avianPass.evidenceLevel, "model_inferred");
+  assert.equal(avianPass.claimPermissions?.heard_allowed, false);
+  assert.equal(avianPass.inputRendition?.sample_rate_hz, 16000);
+  assert.ok(d1.disputes.length === 1);
+  assert.ok(d1.absences.some((a) => a.category === "stripped_disclosure"));
+  const d1Lanes = buildApertureLanes(d1.apertures.filter((c) => c.tStartMs !== null), d1.durationMs);
+  assert.ok(d1Lanes.length >= 3, `Expected >=3 distinct lanes on demo-01, got ${d1Lanes.length}`);
+
+  // demo-02: multi-mode acoulogy — [120, 48] uint8 spectral_tensor + 8B/frame binary_code + ear_swarm
+  const d2 = await openAuditumSession(readDemo("demo-02-multi-mode-acoulogy.auditum"), {
+    sourceName: "demo-02-multi-mode-acoulogy.auditum",
+  });
+  assert.equal(d2.valid, true, JSON.stringify(d2.errors));
+  assert.equal(d2.recommendedMode, "audio");
+  assert.equal(d2.modelPasses.length, 3);
+  assert.equal(d2.features.length, 2);
+  const specFeat = d2.features.find((f) => f.representationClass === "spectral_tensor");
+  const binFeat = d2.features.find((f) => f.representationClass === "binary_code");
+  assert.ok(specFeat);
+  assert.equal(specFeat.reconstructability, "low_res_spectral");
+  assert.deepEqual(specFeat.tensor?.shape, [120, 48]);
+  assert.equal(specFeat.spectral?.transform, "mel");
+  assert.ok(specFeat.spectralHeatmap && specFeat.spectralHeatmap.timeCols > 0 && specFeat.spectralHeatmap.freqRows > 0);
+  assert.ok(binFeat);
+  assert.equal(binFeat.reconstructability, "non_invertible_summary");
+  assert.equal(binFeat.binaryCode?.grammar_id, "auditum.demo.frame-state/1");
+  assert.equal(binFeat.binaryCode?.record_stride_bytes, 8);
+  assert.ok(d2.extensions.some((e) => e.namespace === "auditum.acoulogy/1"));
+
+  // demo-03: CLAP 512d embedding — non_invertible_summary + canonical embedding_space
+  const d3 = await openAuditumSession(readDemo("demo-03-clap-embedding-kinship.auditum"), {
+    sourceName: "demo-03-clap-embedding-kinship.auditum",
+  });
+  assert.equal(d3.valid, true, JSON.stringify(d3.errors));
+  assert.equal(d3.features.length, 1);
+  const emb = d3.features[0]!;
+  assert.equal(emb.representationClass, "embedding");
+  assert.equal(emb.reconstructability, "non_invertible_summary");
+  assert.equal(emb.embeddingSpace?.model, "laion/clap-htsat-unfused");
+  assert.equal(emb.embeddingSpace?.dimensions, 512);
+  assert.equal(emb.embeddingSpace?.metric, "cosine");
+  assert.equal(emb.embeddingSpace?.pooling, "mean_l2");
+  assert.equal(emb.numericPreview.length, 64);
+
+  // demo-04: signed policy & custody chain — 4 Ed25519 sigs, Mode B conformant, media_sample cues
+  const d4 = await openAuditumSession(readDemo("demo-04-signed-policy-custody.auditum"), {
+    sourceName: "demo-04-signed-policy-custody.auditum",
+  });
+  assert.equal(d4.valid, true, JSON.stringify(d4.errors));
+  assert.equal(d4.signatures.filter((s) => s.valid).length, 4);
+  assert.equal(d4.currentSnapshot, true);
+  assert.equal(d4.policyConformance?.status, "conformant");
+  assert.equal(d4.policyConformance?.checked_policies[0]?.policy_id, "custody:calibration-showcase-v1");
+  assert.ok(d4.apertures.some((c) => c.label.includes("1000 Hz alignment pip") && c.tStartMs !== null));
+  assert.ok(d4.modelPasses[0]?.orientationSha256);
+
+  // demo-05: playing absence & coded silence — Mode A external policy unverified offline, conformant with quiet-hours.listening.md
+  const d5Bytes = readDemo("demo-05-playing-absence-refusal.auditum");
+  const d5 = await openAuditumSession(d5Bytes, {
+    sourceName: "demo-05-playing-absence-refusal.auditum",
+  });
+  assert.equal(d5.valid, true, JSON.stringify(d5.errors));
+  assert.equal(d5.recommendedMode, "absence");
+  assert.equal(d5.tracks.length, 0);
+  assert.equal(d5.routeDecisions.length, 1);
+  assert.equal(d5.routeDecisions[0]?.gate, "pre_capture_privacy_gate");
+  assert.equal(d5.routeDecisions[0]?.outcome, "refuse");
+  assert.equal(d5.routeDecisions[0]?.isCodedSilence, true);
+  assert.ok(d5.absences.some((a) => a.category === "coded_silence"));
+  assert.equal(d5.policyConformance?.status, "unverified");
+
+  const quietHoursMd = fs.readFileSync(path.join(DEMOS_DIR, "quiet-hours.listening.md"), "utf8");
+  const d5Verified = await openAuditumSession(d5Bytes, {
+    sourceName: "demo-05-playing-absence-refusal.auditum",
+    policies: [quietHoursMd],
+  });
+  assert.equal(d5Verified.valid, true, JSON.stringify(d5Verified.errors));
+  assert.equal(d5Verified.policyConformance?.status, "conformant");
+});
+
+test("UI renders draft3 modelPasses, policyConformance, multimodal features, multi-lane apertures, and Tier 2 collections", async () => {
+  class RichFakeEl {
+    tagName: string;
+    className = "";
+    dataset: Record<string, string> = {};
+    style: Record<string, string> = {};
+    attrs: Record<string, string> = {};
+    hidden = false;
+    value = "";
+    type = "";
+    min = "";
+    max = "";
+    step = "";
+    title = "";
+    controls = false;
+    preload = "";
+    src = "";
+    playbackRate = 1;
+    currentTime = 0;
+    duration = 10;
+    href = "";
+    download = "";
+    children: RichFakeEl[] = [];
+    listeners = new Map<string, Array<(ev?: unknown) => void>>();
+    private _text = "";
+    classList = {
+      toggle: (cls: string, force?: boolean) => {
+        const set = new Set(this.className.split(/\s+/).filter(Boolean));
+        const add = force === undefined ? !set.has(cls) : force;
+        if (add) set.add(cls);
+        else set.delete(cls);
+        this.className = [...set].join(" ");
+      },
+      add: (cls: string) => {
+        const set = new Set(this.className.split(/\s+/).filter(Boolean));
+        set.add(cls);
+        this.className = [...set].join(" ");
+      },
+      contains: (cls: string) => this.className.split(/\s+/).includes(cls),
+    };
+    constructor(tag: string) {
+      this.tagName = tag.toUpperCase();
+    }
+    get firstChild(): RichFakeEl | null {
+      return this.children[0] ?? null;
+    }
+    get textContent(): string {
+      return this._text + this.children.map((c) => c.textContent).join("\n");
+    }
+    set textContent(v: string | null) {
+      this._text = v ?? "";
+      this.children = [];
+    }
+    appendChild(child: RichFakeEl): RichFakeEl {
+      this.children.push(child);
+      return child;
+    }
+    removeChild(child: RichFakeEl): RichFakeEl {
+      const idx = this.children.indexOf(child);
+      if (idx >= 0) this.children.splice(idx, 1);
+      return child;
+    }
+    setAttribute(k: string, v: string): void {
+      this.attrs[k] = v;
+      if (k === "class") this.className = v;
+    }
+    removeAttribute(k: string): void {
+      delete this.attrs[k];
+    }
+    addEventListener(type: string, fn: (ev?: unknown) => void): void {
+      const list = this.listeners.get(type) ?? [];
+      list.push(fn);
+      this.listeners.set(type, list);
+    }
+    click(): void {
+      for (const fn of this.listeners.get("click") ?? []) fn({});
+    }
+    pause(): void {}
+    load(): void {}
+    play(): Promise<void> {
+      return Promise.resolve();
+    }
+    findAllByClass(cls: string): RichFakeEl[] {
+      const out: RichFakeEl[] = [];
+      if (this.className.split(/\s+/).includes(cls)) out.push(this);
+      for (const child of this.children) out.push(...child.findAllByClass(cls));
+      return out;
+    }
+  }
+
+  const ids = [
+    "player-root",
+    "status-pill",
+    "policy-pill",
+    "projection-pill",
+    "transport-pill",
+    "specimen-title",
+    "specimen-meta",
+    "banner-actions",
+    "mode-bar",
+    "stage",
+    "file-input",
+    "remote-form",
+    "remote-url",
+    "sample-tray",
+    "drop-overlay",
+  ];
+  const byId = new Map<string, RichFakeEl>(ids.map((id) => [id, new RichFakeEl("div")]));
+  const prevDoc = (globalThis as Record<string, unknown>).document;
+  const prevWin = (globalThis as Record<string, unknown>).window;
+  const prevNav = (globalThis as Record<string, unknown>).navigator;
+
+  (globalThis as Record<string, unknown>).document = {
+    readyState: "complete",
+    getElementById: (id: string) => byId.get(id) ?? null,
+    createElement: (tag: string) => new RichFakeEl(tag),
+    createElementNS: (_ns: string, tag: string) => new RichFakeEl(tag),
+    addEventListener: () => {},
+  };
+  const fakeWindow: Record<string, unknown> = {
+    location: {
+      protocol: "https:",
+      hostname: "sonicfieldlabs.github.io",
+      href: "https://sonicfieldlabs.github.io/auditum-record/",
+      search: "",
+    },
+    addEventListener: () => {},
+    setInterval: () => 1,
+    clearInterval: () => {},
+    setTimeout: () => 1,
+  };
+  (globalThis as Record<string, unknown>).window = fakeWindow;
+  Object.defineProperty(globalThis, "navigator", { value: {}, configurable: true });
+
+  try {
+    mountAuditumPlayer();
+    const api = fakeWindow.__auditumPlayer!;
+    assert.ok(api);
+    const stage = byId.get("stage")!;
+    const policyPill = byId.get("policy-pill")!;
+    const sampleTray = byId.get("sample-tray")!;
+    const bannerActions = byId.get("banner-actions")!;
+
+    // Showcase tray renders all 7 relative ./demos/... items (5 archives + 2 collections)
+    const chips = sampleTray.findAllByClass("sample-chip");
+    assert.equal(chips.length, 7);
+    assert.equal(SAMPLE_SPECIMENS.every((s) => s.path.startsWith("./demos/")), true);
+
+    // 1. demo-01: multi-lane apertures in Mode 01 + modelPasses / modeFrame / inputRendition / heard_allowed=false in Mode 02
+    const d1Bytes = new Uint8Array(fs.readFileSync(path.join(DEMOS_DIR, "demo-01-bioacoustics-redacted.auditum")));
+    await api.openBytes(d1Bytes, "demo-01-bioacoustics-redacted.auditum");
+    assert.ok(bannerActions.textContent.includes("Download AUDITUM.md"));
+    const lanes = stage.findAllByClass("aperture-lane");
+    assert.ok(lanes.length >= 3, `Mode 01 must render >=3 horizontal aperture lanes, got ${lanes.length}`);
+    api.setMode("trajectory");
+    assert.ok(stage.textContent.includes("Model & Listening Passes (2)"));
+    assert.ok(stage.textContent.includes("signal_material_machine"));
+    assert.ok(stage.textContent.includes("heard_allowed: false"));
+    assert.ok(stage.textContent.includes("16000 Hz"));
+    assert.ok(stage.textContent.includes("resample_22050_to_16000hz"));
+
+    // 2. demo-02 & demo-03: spectral_tensor + spectrogram + binary_code + embeddingSpace + reconstructability in Mode 03
+    const d2Bytes = new Uint8Array(fs.readFileSync(path.join(DEMOS_DIR, "demo-02-multi-mode-acoulogy.auditum")));
+    await api.openBytes(d2Bytes, "demo-02-multi-mode-acoulogy.auditum");
+    api.setMode("inscription");
+    assert.ok(stage.textContent.includes("spectral_tensor"));
+    assert.ok(stage.textContent.includes("low_res_spectral"));
+    assert.ok(stage.textContent.includes("[120, 48]"));
+    assert.ok(stage.textContent.includes("binary_code"));
+    assert.ok(stage.textContent.includes("auditum.demo.frame-state/1"));
+    assert.ok(stage.textContent.includes("8 bytes/frame (120 records)"));
+    assert.ok(stage.textContent.includes("onset_flag"));
+    assert.ok(stage.findAllByClass("spectrogram-svg").length === 1);
+
+    const d3Bytes = new Uint8Array(fs.readFileSync(path.join(DEMOS_DIR, "demo-03-clap-embedding-kinship.auditum")));
+    await api.openBytes(d3Bytes, "demo-03-clap-embedding-kinship.auditum");
+    api.setMode("inscription");
+    assert.ok(stage.textContent.includes("laion/clap-htsat-unfused"));
+    assert.ok(stage.textContent.includes("512d · metric cosine · pooling mean_l2"));
+    assert.ok(stage.textContent.includes("non_invertible_summary"));
+
+    // 3. demo-04: policyConformance pill + Mode 02 policy card + Ed25519 timestamps + orientationSha256
+    const d4Bytes = new Uint8Array(fs.readFileSync(path.join(DEMOS_DIR, "demo-04-signed-policy-custody.auditum")));
+    await api.openBytes(d4Bytes, "demo-04-signed-policy-custody.auditum");
+    assert.equal(policyPill.hidden, false);
+    assert.ok(policyPill.textContent.includes("POLICY: CONFORMANT (1)"));
+    api.setMode("trajectory");
+    assert.ok(stage.textContent.includes("custody:calibration-showcase-v1"));
+    assert.ok(stage.textContent.includes("rfc3161"));
+    assert.ok(stage.textContent.includes("orientation:"));
+
+    // 4. demo-05: coded silence route_decision in Mode 04 + external policy pill
+    const d5Bytes = new Uint8Array(fs.readFileSync(path.join(DEMOS_DIR, "demo-05-playing-absence-refusal.auditum")));
+    await api.openBytes(d5Bytes, "demo-05-playing-absence-refusal.auditum");
+    assert.equal(policyPill.hidden, false);
+    assert.ok(policyPill.textContent.includes("POLICY: EXTERNAL (1 UNVERIFIED)"));
+    assert.ok(stage.textContent.includes("pre_capture_privacy_gate"));
+    assert.ok(stage.textContent.includes("sovereign -> coded-silence"));
+
+    // 5. Model substitution alert renders when requested_model_id !== model_id
+    const encSub: AuditumLayer = {
+      schema: "auditum.layer/1",
+      kind: "encounter",
+      parent_ids: [],
+      created_at: "2026-12-28T16:00:00Z",
+      subject: "Model substitution test",
+      media_refs: [],
+    };
+    const gSub = (await computeLayerId(encSub)).id;
+    const subArc = await packAuditum({
+      projection: "absent",
+      layers: [
+        encSub,
+        {
+          schema: "auditum.layer/1",
+          kind: "observation",
+          parent_ids: [gSub],
+          created_at: "2026-12-28T16:00:01Z",
+          listener: { type: "model", id: "model:router" },
+          time_basis: "unanchored",
+          apparatus: {
+            requested_model_id: "whisper-large-v3",
+            model_id: "whisper-small-fallback",
+          },
+          claim_permissions: { heard_allowed: false },
+          telemetry: { status: "complete", latency_ms: 42, input_tokens: 120, output_tokens: 18 },
+          tiers: [],
+        },
+      ],
+      media: [],
+    });
+    await api.openBytes(subArc, "sub.auditum");
+    api.setMode("trajectory");
+    assert.ok(stage.textContent.includes("MODEL SUBSTITUTED"));
+    assert.ok(stage.textContent.includes("whisper-large-v3"));
+    assert.ok(stage.textContent.includes("whisper-small-fallback"));
+    assert.ok(stage.textContent.includes("tokens: 120 in / 18 out"));
+
+    // 6. Prose suppression hides Download AUDITUM.md button
+    await api.openBytes(readVector("pos-12-markdown-suppressed.auditum"), "pos-12.auditum");
+    assert.equal(bannerActions.textContent.includes("Download AUDITUM.md"), false);
+
+    // 7. demo-06 listening_score: interactive score scrubber + coded silence suppression + honest absence
+    const col06Doc = JSON.parse(
+      fs.readFileSync(path.join(DEMOS_DIR, "demo-06-listening-score.collection.json"), "utf8"),
+    ) as unknown;
+    const col06 = api.openCollection(col06Doc, "demo-06-listening-score.collection.json");
+    assert.equal(col06.collectionKind, "listening_score");
+    assert.equal(col06.durationMs, 34500);
+    assert.equal(col06.presentMemberCount, 4);
+    assert.equal(col06.absentMemberCount, 1);
+    assert.equal(col06.statusCounts.withheld, 1);
+    assert.equal(api.getState().isCollection, true);
+    assert.equal(api.getState().collectionKind, "listening_score");
+    api.setScoreTime(11500);
+    assert.ok(stage.textContent.includes("CODED SILENCE ACTIVE — OVERLAPPING SOUND CUES SUPPRESSED"));
+    assert.ok(stage.textContent.includes("cue-metallic-acoulogy"));
+    api.setScoreTime(28500);
+    assert.ok(stage.textContent.includes("HONEST ABSENCE ACTIVE (WITHHELD)"));
+    assert.ok(stage.textContent.includes("cue-withheld-interlude"));
+
+    // 8. demo-07 session_weave: moves timeline + cross-encounter ties + forgotten/withheld honest absence badges
+    const col07Doc = JSON.parse(
+      fs.readFileSync(path.join(DEMOS_DIR, "demo-07-session-weave.collection.json"), "utf8"),
+    ) as unknown;
+    const col07 = api.openCollection(col07Doc, "demo-07-session-weave.collection.json");
+    assert.equal(col07.collectionKind, "session_weave");
+    assert.equal(col07.members.length, 7);
+    assert.equal(col07.statusCounts.present, 5);
+    assert.equal(col07.statusCounts.forgotten, 1);
+    assert.equal(col07.statusCounts.withheld, 1);
+    assert.equal(col07.moves.length, 6);
+    assert.equal(col07.ties.length, 4);
+    assert.ok(stage.textContent.includes("Session Weave Moves (6)"));
+    assert.ok(stage.textContent.includes("Cross-Encounter Ties (4)"));
+    assert.ok(stage.textContent.includes("methodological_contrast"));
+    assert.ok(stage.textContent.includes("absence_lineage"));
+    assert.ok(stage.textContent.includes("forgotten: 1"));
+    assert.ok(stage.textContent.includes("withheld: 1"));
+    assert.ok(stage.textContent.includes("REFUSE"));
+
+    // 9. Remote URL specimen load highlights active sample-chip and reveals Copy ?src= link button
+    const liveServer = createPlayerServer({
+      staticDir: path.join(PKG_DIR, "dist/web"),
+      vectorsRoot: VECTORS_DIR,
+      demosRoot: DEMOS_DIR,
+    });
+    await new Promise<void>((r) => liveServer.listen(0, "127.0.0.1", () => r()));
+    const lAddr = liveServer.address();
+    assert.ok(lAddr && typeof lAddr === "object");
+    try {
+      const demo06Url = `http://127.0.0.1:${lAddr.port}/demos/demo-06-listening-score.collection.json`;
+      await api.openRemote(demo06Url, "demo-06-listening-score.collection.json");
+      const activeChip = chips.find((c) => c.dataset.specimenId === "demo-06");
+      assert.ok(activeChip?.classList.contains("is-active"));
+      assert.ok(bannerActions.textContent.includes("Copy ?src= link"));
+    } finally {
+      liveServer.close();
+    }
+  } finally {
+    if (prevDoc === undefined) delete (globalThis as Record<string, unknown>).document;
+    else (globalThis as Record<string, unknown>).document = prevDoc;
+    if (prevWin === undefined) delete (globalThis as Record<string, unknown>).window;
+    else (globalThis as Record<string, unknown>).window = prevWin;
+    Object.defineProperty(globalThis, "navigator", { value: prevNav, configurable: true });
+  }
+});
+
+test("dist/web static subpath bundle, importmap decoupling, sw.js v3, and live /demos/ HTTP 206 Range serving", async () => {
+  const webDir = path.join(PKG_DIR, "dist/web");
+  assert.ok(
+    fs.existsSync(path.join(webDir, "index.html")),
+    "Missing dist/web/index.html — run `npm run build` before `npm test`",
+  );
+
+  // 1. Package decoupling: built JS and source TS use "@auditum/core", zero "../../auditum-ts"
+  for (const rel of ["dist/engine.js", "dist/range-reader.js", "dist/index.js", "src/engine.ts", "src/range-reader.ts"]) {
+    const content = fs.readFileSync(path.join(PKG_DIR, rel), "utf8");
+    assert.equal(content.includes("auditum-ts"), false, `Unexpected monorepo relative import in ${rel}`);
+  }
+
+  // 2. index.html has browser importmap + relative ./dist/ui.js (zero leading /)
+  const indexHtml = fs.readFileSync(path.join(webDir, "index.html"), "utf8");
+  assert.ok(indexHtml.includes('"@auditum/core": "./vendor/auditum-core/index.js"'));
+  assert.ok(indexHtml.includes('src="./dist/ui.js"'));
+  assert.equal(indexHtml.includes('"/vectors/'), false);
+
+  // 3. ui.js uses ./demos/... relative paths and ZERO leading /vectors/
+  const uiJs = fs.readFileSync(path.join(webDir, "dist/ui.js"), "utf8");
+  assert.ok(uiJs.includes("./demos/demo-01-bioacoustics-redacted.auditum"));
+  assert.ok(uiJs.includes("./demos/demo-06-listening-score.collection.json"));
+  assert.ok(uiJs.includes("./demos/demo-07-session-weave.collection.json"));
+  assert.equal(uiJs.includes("/vectors/"), false, "Built dist/web/dist/ui.js must contain zero leading /vectors/ paths");
+
+  // 4. sw.js has CACHE_NAME auditum-player-v3 and every SHELL_ASSETS entry exists in dist/web/
+  const swJs = fs.readFileSync(path.join(webDir, "sw.js"), "utf8");
+  assert.ok(swJs.includes('const CACHE_NAME = "auditum-player-v3";'));
+  const m = /const SHELL_ASSETS = (\[[\s\S]*?\]);/.exec(swJs);
+  assert.ok(m, "SHELL_ASSETS array missing in dist/web/sw.js");
+  const assets = JSON.parse(m[1]!) as string[];
+  assert.ok(assets.includes("./dist/ui.js"));
+  assert.ok(assets.includes("./vendor/auditum-core/index.js"));
+  for (const rel of assets) {
+    if (rel === "./") continue;
+    const diskPath = path.join(webDir, rel.slice(2));
+    assert.ok(fs.existsSync(diskPath), `Missing offline shell asset on disk: ${rel}`);
+  }
+
+  // 5. All 5 showcase .auditum + 2 .collection.json + index + policy exist in dist/web/demos/
+  for (const name of [
+    "demo-01-bioacoustics-redacted.auditum",
+    "demo-02-multi-mode-acoulogy.auditum",
+    "demo-03-clap-embedding-kinship.auditum",
+    "demo-04-signed-policy-custody.auditum",
+    "demo-05-playing-absence-refusal.auditum",
+    "demo-06-listening-score.collection.json",
+    "demo-07-session-weave.collection.json",
+    "demos-index.json",
+    "quiet-hours.listening.md",
+  ]) {
+    assert.ok(fs.existsSync(path.join(webDir, "demos", name)), `Missing dist/web/demos/${name}`);
+  }
+
+  // 6. Serve dist/web/ over HTTP and verify subpath assets, vendor core, and Range-loaded demos
+  const server = createPlayerServer({ staticDir: webDir, vectorsRoot: VECTORS_DIR, demosRoot: DEMOS_DIR });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
+  const addr = server.address();
+  assert.ok(addr && typeof addr === "object");
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+  try {
+    const htmlRes = await fetch(`${baseUrl}/`);
+    assert.equal(htmlRes.status, 200);
+    const vendorRes = await fetch(`${baseUrl}/vendor/auditum-core/index.js`);
+    assert.equal(vendorRes.status, 200);
+    const colRes = await fetch(`${baseUrl}/demos/demo-06-listening-score.collection.json`);
+    assert.equal(colRes.status, 200);
+    const colSess = openAuditumCollection(await colRes.json());
+    assert.equal(colSess.collectionKind, "listening_score");
+
+    const remoteDemo04 = await openRemoteAuditumSession(`${baseUrl}/demos/demo-04-signed-policy-custody.auditum`);
+    assert.equal(remoteDemo04.valid, true);
+    assert.equal(remoteDemo04.transport.sourceKind, "http-range");
+    assert.equal(remoteDemo04.signatures.filter((s) => s.valid).length, 4);
+    assert.equal(remoteDemo04.policyConformance?.status, "conformant");
+  } finally {
+    server.close();
+  }
 });

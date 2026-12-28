@@ -15,7 +15,7 @@ import {
   type MediaSlice,
   type ParserLimits,
   type RandomAccessSource,
-} from "../../auditum-ts/src/index.ts";
+} from "@auditum/core";
 
 export interface HttpRangeOptions {
   fetchImpl?: typeof fetch;

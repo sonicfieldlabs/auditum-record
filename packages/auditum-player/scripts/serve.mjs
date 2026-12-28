@@ -2,7 +2,7 @@
 /**
  * Local zero-dependency HTTP server for @auditum/player with strict RFC 9110
  * HTTP 206 Range, strong ETag / If-Range, symlink-safe path confinement, and
- * CORS support for conformance `.auditum` vectors.
+ * CORS support for showcase `demos/` and conformance `vectors/`.
  */
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -15,6 +15,7 @@ const pkgDir = path.resolve(__dirname, "..");
 const repoRoot = path.resolve(pkgDir, "../..");
 const webDir = path.join(pkgDir, "dist/web");
 const vectorsDir = path.join(repoRoot, "conformance/vectors");
+const demosDir = path.join(repoRoot, "demos");
 
 const MIME_BY_EXT = {
   ".html": "text/html; charset=utf-8",
@@ -23,6 +24,7 @@ const MIME_BY_EXT = {
   ".mjs": "application/javascript; charset=utf-8",
   ".map": "application/json; charset=utf-8",
   ".json": "application/json; charset=utf-8",
+  ".md": "text/markdown; charset=utf-8",
   ".webmanifest": "application/manifest+json; charset=utf-8",
   ".svg": "image/svg+xml",
   ".auditum": "application/vnd.auditum+zip",
@@ -124,6 +126,7 @@ function safeResolve(baseDir, rawRelPath) {
 export function createPlayerServer({
   staticDir = webDir,
   vectorsRoot = vectorsDir,
+  demosRoot = demosDir,
   allowCorsOrigin = "*",
 } = {}) {
   return http.createServer((req, res) => {
@@ -153,9 +156,18 @@ export function createPlayerServer({
       return;
     }
 
-    const resolved = url.pathname.startsWith("/vectors/")
-      ? safeResolve(vectorsRoot, url.pathname.slice("/vectors/".length))
-      : safeResolve(staticDir, url.pathname === "/" ? "index.html" : url.pathname);
+    let resolved;
+    if (url.pathname.startsWith("/vectors/")) {
+      resolved = safeResolve(vectorsRoot, url.pathname.slice("/vectors/".length));
+    } else if (url.pathname.startsWith("/demos/")) {
+      const fromStatic = safeResolve(staticDir, url.pathname);
+      resolved =
+        "errorStatus" in fromStatic && fromStatic.errorStatus === 404
+          ? safeResolve(demosRoot, url.pathname.slice("/demos/".length))
+          : fromStatic;
+    } else {
+      resolved = safeResolve(staticDir, url.pathname === "/" ? "index.html" : url.pathname);
+    }
 
     if ("errorStatus" in resolved) {
       res.writeHead(resolved.errorStatus, { "Content-Type": "text/plain; charset=utf-8" });
@@ -240,6 +252,6 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const port = Number(process.env.PORT ?? "8741");
   const server = createPlayerServer();
   server.listen(port, host, () => {
-    console.log(`Auditum Player serving http://${host}:${port}/ (HTTP 206 Range + strong ETag enabled)`);
+    console.log(`Auditum Player serving http://${host}:${port}/ (HTTP 206 Range + strong ETag + /demos/ enabled)`);
   });
 }

@@ -2,8 +2,8 @@ cff-version: 1.2.0
 title: "Auditum Record: Open File Format Specification for Registered Listening"
 message: "If you cite or implement the Auditum Record (.auditum) specification, please cite it using this metadata."
 type: software
-version: "1.0.0-draft2"
-date-released: "2026-12-27"
+version: "0.3.0"
+date-released: "2026-12-28"
 license: Apache-2.0
 repository-code: "https://github.com/sonicfieldlabs/auditum-record"
 authors:
@@ -22,7 +22,11 @@ keywords:
   - rfc-8785
 abstract: >
   Auditum Record (.auditum) is a vendor-agnostic, open, self-contained file
-  format specification for registered listening encounters. The draft
-  defines a ZIP container with ZIP64 support, a lossless directory form,
-  RFC 8785 JCS content-addressed append-only layers, separately stored
-  disclosures, media release rules and four playback modes.
+  format specification (v1.0-draft3) for registered listening encounters. It
+  defines a ZIP/ZIP64 container with a lossless directory dual form, RFC 8785
+  JCS content-addressed append-only layers, Merkle-isolated disclosures,
+  enforceable compiled listening policies (auditum.policy/1), multimodal
+  non-text features with a 5-state reconstructability and forgetting-cascade
+  gate, acoulogical modes and causal ensembles (auditum.acoulogy/1),
+  lightweight sidecars, persistent citation URNs, composable collections
+  (auditum.collection/1), and four playback modes.

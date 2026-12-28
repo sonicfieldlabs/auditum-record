@@ -1,17 +1,20 @@
 /**
- * Pure DOM-free four-mode listening engine for Auditum Record (`.auditum`).
+ * Pure DOM-free four-mode listening engine for Auditum Record (`.auditum`)
+ * and Tier 2 collections (`auditum.collection/1`).
  *
  * Modes:
  *   1. `audio`       — Raw & Aperture-Cut Audio Playback (Blob.slice / HTTP Range)
  *   2. `trajectory`  — Choreographed Listening Trajectory & Merkle DAG Explorer
  *   3. `inscription` — Trans-Register & Non-Audio Inscription / Feature Inspector
- *   4. `absence`     — Playing Absence (refusals, withheld speech, pruned history)
+ *   4. `absence`     — Playing Absence (refusals, coded silence, withheld speech, pruned history)
  */
 
 import {
   AUDITUM_ERRORS,
   AuditumError,
   canonicalizeJcs,
+  effectiveReconstructability,
+  evaluatePolicyConformance,
   evaluateScoreAtTime,
   hasProseSuppressionRule,
   readZipArchive,
@@ -29,31 +32,55 @@ import {
   type AuditumDisclosure,
   type AuditumLayer,
   type AuditumManifest,
+  type BinaryCodeDescriptor,
   type CaptureApparatus,
+  type ChildCollectionRef,
   type ClaimBasis,
   type ClaimPermissions,
+  type CodecSpaceDescriptor,
+  type CollectionKind,
+  type CollectionMemberStatus,
+  type CollectionMove,
+  type CollectionTie,
   type DerivationLayer,
   type DisputeLayer,
   type EmbeddingSpace,
   type EncounterEnvironment,
   type EncounterLayer,
+  type EvidenceLevel,
   type FeatureDtype,
+  type FeatureReconstructability,
+  type FeatureRef,
   type ForgettingLayer,
   type GovernanceLayer,
   type InputRendition,
   type MediaEntry,
   type MediaSlice,
+  type ModeFrame,
   type ObservationLayer,
   type ParserLimits,
   type PassTelemetry,
+  type PolicyConformanceReport,
+  type PolicyInput,
   type Projection,
+  type ReidentificationRisk,
+  type RepresentationClass,
+  type RouteDecisionOutcome,
   type ScoreEvaluation,
+  type ScoreTrack,
   type Sha256Ref,
+  type SonicRegister,
+  type SpatialDescriptor,
+  type SpectralDescriptor,
+  type SymbolicDescriptor,
+  type TensorDescriptor,
+  type TierCategory,
   type VerificationDiagnostic,
   type VerificationResult,
   type VerifiedSignatureInfo,
+  type VisualDescriptor,
   type ZipEntryRecord,
-} from "../../auditum-ts/src/index.ts";
+} from "@auditum/core";
 import {
   createHttpRangeSource,
   fetchVerifiedMediaSlice,
@@ -88,6 +115,10 @@ export interface ApertureCue {
   readonly mediaId: string | null;
   readonly detail: string;
   readonly tier: string | null;
+  readonly tierCategory: TierCategory | null;
+  readonly sonicRegister: SonicRegister | null;
+  readonly evidenceLevel: EvidenceLevel | null;
+  readonly modeFrame: ModeFrame | null;
   readonly createdAt: string;
 }
 
@@ -153,22 +184,52 @@ export interface DisputeModel {
   readonly createdAt: string;
 }
 
+export interface RouteDecisionModel {
+  readonly layerId: Sha256Ref;
+  readonly authority: string;
+  readonly createdAt: string;
+  readonly gate: string;
+  readonly outcome: RouteDecisionOutcome | null;
+  readonly subject: string | null;
+  readonly reason: string | null;
+  readonly modeChain: readonly string[];
+  readonly controlIds: readonly string[];
+  readonly policyLayerId: Sha256Ref | null;
+  readonly policySha256: string | null;
+  readonly claimPermissions: ClaimPermissions | null;
+  readonly isCodedSilence: boolean;
+}
+
 export interface ModelPassSummary {
   readonly layerId: Sha256Ref;
   readonly actorName: string;
   readonly actorType: string;
   readonly listeningMode: string | null;
+  readonly modeFrame: ModeFrame | null;
+  readonly sonicRegister: SonicRegister | null;
+  readonly evidenceLevel: EvidenceLevel | null;
   readonly targetKind: "media" | "representation" | "layer";
   readonly contextPolicy: "independent" | "informed" | null;
   readonly contextLayerIds: readonly Sha256Ref[];
   readonly reportOfLayerIds: readonly Sha256Ref[];
+  readonly policyLayerIds: readonly Sha256Ref[];
   readonly orientationSha256: string | null;
   readonly modelId: string | null;
   readonly requestedModelId: string | null;
   readonly modelSubstituted: boolean;
+  readonly substrate: string | null;
+  readonly knownBlindSpots: readonly string[];
   readonly inputRendition: InputRendition | null;
   readonly claimPermissions: ClaimPermissions | null;
   readonly telemetry: PassTelemetry | null;
+  readonly limits: readonly string[];
+}
+
+export interface SpectralHeatmapPreview {
+  readonly timeCols: number;
+  readonly freqRows: number;
+  /** Row-major (top = high freq, bottom = low freq) normalized values in [0, 1]. */
+  readonly cells: readonly number[];
 }
 
 export interface FeatureArtifactModel {
@@ -177,17 +238,58 @@ export interface FeatureArtifactModel {
   readonly mime: string;
   readonly byteLength: number;
   readonly kind: string | null;
+  readonly dtype: FeatureDtype | null;
+  readonly representationClass: RepresentationClass | null;
+  readonly reconstructability: FeatureReconstructability;
+  readonly reidentificationRisk: ReidentificationRisk | null;
   readonly embeddingSpace: EmbeddingSpace | null;
+  readonly tensor: TensorDescriptor | null;
+  readonly spectral: SpectralDescriptor | null;
+  readonly binaryCode: BinaryCodeDescriptor | null;
+  readonly visual: VisualDescriptor | null;
+  readonly codecSpace: CodecSpaceDescriptor | null;
+  readonly symbolic: SymbolicDescriptor | null;
+  readonly spatial: SpatialDescriptor | null;
+  readonly windowMs: readonly [number, number] | null;
+  readonly spectralHeatmap: SpectralHeatmapPreview | null;
   readonly parsedJson: unknown;
   readonly numericPreview: readonly number[];
   readonly summary: string;
 }
 
+export interface CollectionMemberSummary {
+  readonly genesisId: Sha256Ref;
+  readonly shortGenesisId: string;
+  readonly status: CollectionMemberStatus;
+  readonly absenceReason: string | null;
+  readonly role: string | null;
+  readonly offsetMs: number | null;
+  readonly durationMs: number | null;
+  readonly relativePath: string | null;
+  readonly resolverUri: string | null;
+  readonly headCount: number;
+}
+
 export interface CollectionSession {
   readonly collection: AuditumCollection;
+  readonly collectionId: string;
+  readonly collectionKind: CollectionKind;
+  readonly title: string;
+  readonly description: string | null;
+  readonly createdAt: string;
+  readonly missingMemberPolicy: "surface_absence" | "fail_closed";
+  readonly profiles: readonly string[];
+  readonly orientationSha256: string | null;
   readonly durationMs: number;
   readonly presentMemberCount: number;
   readonly absentMemberCount: number;
+  readonly statusCounts: Readonly<Record<CollectionMemberStatus, number>>;
+  readonly members: readonly CollectionMemberSummary[];
+  readonly moves: readonly CollectionMove[];
+  readonly ties: readonly CollectionTie[];
+  readonly childCollections: readonly ChildCollectionRef[];
+  readonly scoreTracks: readonly ScoreTrack[];
+  readonly sourceName: string | null;
   evaluateAt(timeMs: number): ScoreEvaluation;
 }
 
@@ -195,6 +297,7 @@ export interface AbsenceItemModel {
   readonly category:
     | "verification_error"
     | "refusal"
+    | "coded_silence"
     | "withheld_media"
     | "ephemeral_media"
     | "absent_media"
@@ -229,6 +332,7 @@ export interface PlayerSession {
   readonly assurance: VerificationResult["assurance"];
   readonly pruningState: VerificationResult["pruning"] | null;
   readonly currentSnapshot: boolean;
+  readonly policyConformance: PolicyConformanceReport | null;
   readonly errors: readonly VerificationDiagnostic[];
   readonly warnings: readonly VerificationDiagnostic[];
   readonly genesisId: Sha256Ref | null;
@@ -248,6 +352,7 @@ export interface PlayerSession {
   readonly apertures: readonly ApertureCue[];
   readonly dagNodes: readonly DagNodeModel[];
   readonly disputes: readonly DisputeModel[];
+  readonly routeDecisions: readonly RouteDecisionModel[];
   readonly modelPasses: readonly ModelPassSummary[];
   readonly features: readonly FeatureArtifactModel[];
   readonly absences: readonly AbsenceItemModel[];
@@ -272,6 +377,7 @@ export interface OpenSessionOptions {
   limits?: Partial<ParserLimits>;
   supportedProfiles?: Iterable<string>;
   verifySignatures?: boolean;
+  policies?: readonly PolicyInput[];
 }
 
 const UTF8_DECODER = new TextDecoder("utf-8", { fatal: false });
@@ -367,6 +473,17 @@ function describeLayer(layer: AuditumLayer): string {
     }
     case "governance": {
       const gov = layer as GovernanceLayer;
+      if (gov.subtype === "route_decision") {
+        const outcome = gov.outcome ?? "unspecified";
+        const gate = gov.gate ?? "gate";
+        return `Route decision (${outcome} @ ${gate}): ${gov.reason ?? gov.subject ?? gov.authority}`;
+      }
+      if (gov.subtype === "policy_ref" && gov.policy_id) {
+        const rc = gov.rule_outcomes?.length
+          ? ` · ${gov.rule_outcomes.length} rule outcome${gov.rule_outcomes.length === 1 ? "" : "s"}`
+          : "";
+        return `Policy reference (${gov.policy_id}${rc})`;
+      }
       if (gov.media_releases?.length) {
         const rev = gov.media_releases.filter((r) => r.revoked).length;
         const grants = gov.media_releases.length - rev;
@@ -461,17 +578,76 @@ function extractNumericPreview(value: unknown, limit = 64): number[] {
   return out;
 }
 
+function buildUint8SpectralHeatmap(
+  bytes: Uint8Array,
+  tensor: TensorDescriptor | null,
+): SpectralHeatmapPreview | null {
+  if (!tensor || tensor.shape.length !== 2) {
+    return null;
+  }
+  const tFrames = tensor.shape[0] ?? 0;
+  const fBins = tensor.shape[1] ?? 0;
+  if (tFrames < 2 || fBins < 2 || bytes.byteLength < tFrames * fBins) {
+    return null;
+  }
+  const timeCols = Math.min(48, tFrames);
+  const freqRows = Math.min(16, fBins);
+  const cells: number[] = [];
+  for (let r = 0; r < freqRows; r++) {
+    // Flip vertically so top row is highest frequency bin
+    const binStart = Math.floor(((freqRows - 1 - r) * fBins) / freqRows);
+    const binEnd = Math.max(binStart + 1, Math.floor(((freqRows - r) * fBins) / freqRows));
+    for (let c = 0; c < timeCols; c++) {
+      const frameStart = Math.floor((c * tFrames) / timeCols);
+      const frameEnd = Math.max(frameStart + 1, Math.floor(((c + 1) * tFrames) / timeCols));
+      let sum = 0;
+      let count = 0;
+      for (let t = frameStart; t < frameEnd; t++) {
+        const base = t * fBins;
+        for (let b = binStart; b < binEnd; b++) {
+          sum += bytes[base + b] ?? 0;
+          count += 1;
+        }
+      }
+      cells.push(count > 0 ? Number((sum / (count * 255)).toFixed(3)) : 0);
+    }
+  }
+  return { timeCols, freqRows, cells };
+}
+
 function summarizeFeatureArtifact(
   path: string,
   bytes: Uint8Array,
   sha256: string,
   mime: string,
   kind: string | null,
-  dtype: FeatureDtype | null = null,
+  ref: FeatureRef | null = null,
   ambiguous: boolean = false,
 ): FeatureArtifactModel {
+  const dtype: FeatureDtype | null = ambiguous ? null : (ref?.dtype ?? null);
+  const representationClass: RepresentationClass | null = ambiguous
+    ? null
+    : (ref?.representation_class ?? null);
+  const reconstructability: FeatureReconstructability =
+    ambiguous || !ref
+      ? "unknown"
+      : effectiveReconstructability(ref as Partial<FeatureRef> & Record<string, unknown>);
+  const reidentificationRisk: ReidentificationRisk | null = ambiguous
+    ? null
+    : (ref?.reidentification_risk ?? null);
+  const embeddingSpace: EmbeddingSpace | null = ambiguous ? null : (ref?.embedding_space ?? null);
+  const tensor: TensorDescriptor | null = ambiguous ? null : (ref?.tensor ?? null);
+  const spectral: SpectralDescriptor | null = ambiguous ? null : (ref?.spectral ?? null);
+  const binaryCode: BinaryCodeDescriptor | null = ambiguous ? null : (ref?.binary_code ?? null);
+  const visual: VisualDescriptor | null = ambiguous ? null : (ref?.visual ?? null);
+  const codecSpace: CodecSpaceDescriptor | null = ambiguous ? null : (ref?.codec_space ?? null);
+  const symbolic: SymbolicDescriptor | null = ambiguous ? null : (ref?.symbolic ?? null);
+  const spatial: SpatialDescriptor | null = ambiguous ? null : (ref?.spatial ?? null);
+  const windowMs: readonly [number, number] | null = ambiguous ? null : (ref?.window_ms ?? null);
+
   let parsedJson: unknown = null;
   let numericPreview: number[] = [];
+  let spectralHeatmap: SpectralHeatmapPreview | null = null;
   let summary = ambiguous
     ? `${bytes.byteLength} bytes (${mime}, multiple conflicting feature declarations)`
     : `${bytes.byteLength} bytes (${mime})`;
@@ -483,14 +659,31 @@ function summarizeFeatureArtifact(
       mime,
       byteLength: bytes.byteLength,
       kind,
+      dtype: null,
+      representationClass: null,
+      reconstructability: "unknown",
+      reidentificationRisk: null,
       embeddingSpace: null,
+      tensor: null,
+      spectral: null,
+      binaryCode: null,
+      visual: null,
+      codecSpace: null,
+      symbolic: null,
+      spatial: null,
+      windowMs: null,
+      spectralHeatmap: null,
       parsedJson,
       numericPreview,
       summary,
     };
   }
 
-  if (dtype === "json" || (dtype === null && (mime.includes("json") || path.endsWith(".json")))) {
+  if (dtype === "binary" && binaryCode) {
+    const stride = binaryCode.record_stride_bytes;
+    const records = stride && stride > 0 ? Math.floor(bytes.byteLength / stride) : null;
+    summary = `Binary code (${binaryCode.grammar_id}, ${binaryCode.encoding}${records !== null ? `, ${records} × ${stride}B records` : ""}, non-executable)`;
+  } else if (dtype === "json" || (dtype === null && (mime.includes("json") || path.endsWith(".json")))) {
     try {
       parsedJson = JSON.parse(UTF8_DECODER.decode(bytes));
       numericPreview = extractNumericPreview(parsedJson);
@@ -512,11 +705,29 @@ function summarizeFeatureArtifact(
     }
     summary = `Binary feature vector (${bytes.byteLength} bytes, ${total} int16 slots)`;
   } else if (dtype === "uint8" && mime === "application/octet-stream" && bytes.byteLength >= 1) {
-    const count = Math.min(64, bytes.byteLength);
-    for (let i = 0; i < count; i++) {
-      numericPreview.push(bytes[i]!);
+    if (representationClass === "spectral_tensor" && tensor && tensor.shape.length === 2) {
+      spectralHeatmap = buildUint8SpectralHeatmap(bytes, tensor);
+      const tFrames = tensor.shape[0] ?? 0;
+      const fBins = tensor.shape[1] ?? 0;
+      if (tFrames > 0 && fBins > 0 && bytes.byteLength >= tFrames * fBins) {
+        const step = Math.max(1, Math.floor(tFrames / 64));
+        for (let t = 0; t < tFrames && numericPreview.length < 64; t += step) {
+          let sum = 0;
+          const base = t * fBins;
+          for (let b = 0; b < fBins; b++) {
+            sum += bytes[base + b] ?? 0;
+          }
+          numericPreview.push(Number((sum / fBins).toFixed(2)));
+        }
+      }
+      summary = `Spectral tensor [${tensor.shape.join("×")}] uint8 (${bytes.byteLength} bytes${spectral ? `, ${spectral.transform}` : ""})`;
+    } else {
+      const count = Math.min(64, bytes.byteLength);
+      for (let i = 0; i < count; i++) {
+        numericPreview.push(bytes[i]!);
+      }
+      summary = `Binary feature vector (${bytes.byteLength} bytes, ${bytes.byteLength} uint8 slots)`;
     }
-    summary = `Binary feature vector (${bytes.byteLength} bytes, ${bytes.byteLength} uint8 slots)`;
   } else if (dtype === "float16" && mime === "application/octet-stream" && bytes.byteLength >= 2 && bytes.byteLength % 2 === 0) {
     summary = `Binary feature vector (${bytes.byteLength} bytes, ${Math.floor(bytes.byteLength / 2)} float16 slots)`;
   } else if (
@@ -554,13 +765,30 @@ function summarizeFeatureArtifact(
     }
   }
 
+  if (embeddingSpace) {
+    summary = `${embeddingSpace.model} (${embeddingSpace.dimensions}d ${embeddingSpace.metric}) · ${summary}`;
+  }
+
   return {
     path,
     sha256,
     mime,
     byteLength: bytes.byteLength,
     kind,
-    embeddingSpace: null,
+    dtype,
+    representationClass,
+    reconstructability,
+    reidentificationRisk,
+    embeddingSpace,
+    tensor,
+    spectral,
+    binaryCode,
+    visual,
+    codecSpace,
+    symbolic,
+    spatial,
+    windowMs,
+    spectralHeatmap,
     parsedJson,
     numericPreview,
     summary,
@@ -714,6 +942,7 @@ function buildErrorSession(
     assurance: result.assurance,
     pruningState: result.pruning ?? null,
     currentSnapshot: false,
+    policyConformance: result.policyConformance ?? null,
     errors: result.errors,
     warnings: result.warnings,
     genesisId: null,
@@ -733,6 +962,7 @@ function buildErrorSession(
     apertures: [],
     dagNodes: [],
     disputes: [],
+    routeDecisions: [],
     modelPasses: [],
     features: [],
     absences,
@@ -819,6 +1049,7 @@ export async function openAuditumSession(
     limits: options.limits,
     supportedProfiles: options.supportedProfiles,
     verifySignatures: options.verifySignatures ?? true,
+    ...(options.policies !== undefined ? { policies: options.policies } : {}),
   });
 
   if (!verification.valid || !verification.manifest || !verification.layers) {
@@ -837,18 +1068,25 @@ export async function openAuditumSession(
     payload: disc.payload,
   }));
 
+  const sampleRateByMediaId = new Map<string, number>();
+  for (const m of manifest.media) {
+    if (typeof m.sample_rate_hz === "number" && m.sample_rate_hz > 0) {
+      sampleRateByMediaId.set(m.id, m.sample_rate_hz);
+    }
+  }
+
   const prunedIds = new Set<Sha256Ref>(verification.prunedLayerIds ?? []);
   const absences: AbsenceItemModel[] = [];
   const apertures: ApertureCue[] = [];
   const disputes: DisputeModel[] = [];
+  const routeDecisions: RouteDecisionModel[] = [];
   const modelPasses: ModelPassSummary[] = [];
   const extensions: Array<{ layerId: Sha256Ref; namespace: string; payload: unknown }> = [];
   const basisCounts: Record<string, number> = {};
   const releasesByMedia = new Map<string, MediaReleaseDeclaration[]>();
   const featureMetaByPath = new Map<string, string>();
-  const featureDtypeByPath = new Map<string, FeatureDtype>();
-  const featureSpaceByPath = new Map<string, EmbeddingSpace>();
-  const featureSpaceJcsByPath = new Map<string, string>();
+  const featureRefByPath = new Map<string, FeatureRef>();
+  const featureSignatureByPath = new Map<string, string>();
   const featureConflictByPath = new Set<string>();
   const featurePathsBySha = new Map<string, string[]>();
   for (const [p, meta] of Object.entries(manifest.entries)) {
@@ -885,6 +1123,8 @@ export async function openAuditumSession(
   const sortedLayerEntries = [...layers.entries()].sort(([a], [b]) =>
     a < b ? -1 : a > b ? 1 : 0,
   );
+
+  let hasPolicyRefLayer = false;
 
   for (const [layerId, layer] of sortedLayerEntries) {
     const actor = layerActor(layer);
@@ -927,6 +1167,10 @@ export async function openAuditumSession(
         mediaId: null,
         detail: describeLayer(layer),
         tier: null,
+        tierCategory: null,
+        sonicRegister: null,
+        evidenceLevel: null,
+        modeFrame: null,
         createdAt: enc.created_at,
       });
     } else if (layer.kind === "observation") {
@@ -938,6 +1182,7 @@ export async function openAuditumSession(
         obs.listener.type === "model" ||
         Boolean(
           obs.listening_mode ||
+            obs.mode_frame ||
             obs.context_policy ||
             obs.target_kind ||
             obs.input_rendition ||
@@ -955,19 +1200,26 @@ export async function openAuditumSession(
           actorName: actor.name,
           actorType: actor.type,
           listeningMode: obs.listening_mode ?? null,
+          modeFrame: obs.mode_frame ?? null,
+          sonicRegister: obs.sonic_register ?? null,
+          evidenceLevel: obs.evidence_level ?? null,
           targetKind: obs.target_kind ?? "media",
           contextPolicy: obs.context_policy ?? null,
           contextLayerIds: obs.context_layer_ids ?? [],
           reportOfLayerIds: obs.report_of_layer_ids ?? [],
+          policyLayerIds: obs.policy_layer_ids ?? [],
           orientationSha256: obs.orientation_sha256 ?? null,
           modelId,
           requestedModelId,
           modelSubstituted: Boolean(
             requestedModelId && app?.model_id && requestedModelId !== app.model_id,
           ),
+          substrate: app?.substrate ?? null,
+          knownBlindSpots: app?.known_blind_spots ?? [],
           inputRendition: obs.input_rendition ?? null,
           claimPermissions: obs.claim_permissions ?? null,
           telemetry: obs.telemetry ?? null,
+          limits: obs.limits ?? [],
         });
       }
       for (const f of obs.feature_refs ?? []) {
@@ -980,23 +1232,22 @@ export async function openAuditumSession(
           if (!featureMetaByPath.has(mp)) {
             featureMetaByPath.set(mp, f.kind);
           }
-          if (f.dtype) {
-            const prevDtype = featureDtypeByPath.get(mp);
-            if (prevDtype && prevDtype !== f.dtype) {
-              featureConflictByPath.add(mp);
-            } else {
-              featureDtypeByPath.set(mp, f.dtype);
-            }
-          }
-          if (f.embedding_space) {
-            const spaceJcs = canonicalizeJcs(f.embedding_space);
-            const prevJcs = featureSpaceJcsByPath.get(mp);
-            if (prevJcs && prevJcs !== spaceJcs) {
-              featureConflictByPath.add(mp);
-            } else {
-              featureSpaceJcsByPath.set(mp, spaceJcs);
-              featureSpaceByPath.set(mp, f.embedding_space);
-            }
+          const sigObj = {
+            dtype: f.dtype ?? null,
+            representation_class: f.representation_class ?? null,
+            reconstructability: f.reconstructability ?? null,
+            embedding_space: f.embedding_space ?? null,
+            tensor: f.tensor ?? null,
+            spectral: f.spectral ?? null,
+            binary_code: f.binary_code ?? null,
+          };
+          const sigJcs = canonicalizeJcs(sigObj);
+          const prevSig = featureSignatureByPath.get(mp);
+          if (prevSig && prevSig !== sigJcs) {
+            featureConflictByPath.add(mp);
+          } else {
+            featureSignatureByPath.set(mp, sigJcs);
+            featureRefByPath.set(mp, f);
           }
         }
       }
@@ -1005,6 +1256,10 @@ export async function openAuditumSession(
       const heardDisallowed = obs.claim_permissions?.heard_allowed === false;
       const defaultObsBasis: ClaimBasis =
         abstainedOrFailed || heardDisallowed ? "undetermined" : "observed";
+      const obsSampleRate =
+        (obs.media_ref ? sampleRateByMediaId.get(obs.media_ref) : undefined) ??
+        (manifest.media.length === 1 ? sampleRateByMediaId.get(manifest.media[0]!.id) : undefined) ??
+        null;
       let addedTierEvent = false;
       for (const tier of obs.tiers) {
         for (let idx = 0; idx < tier.events.length; idx++) {
@@ -1015,14 +1270,26 @@ export async function openAuditumSession(
           const basis: ClaimBasis =
             ev.basis ?? (absentValue ? "undetermined" : defaultObsBasis);
           countBasis(basis);
+          const tStartMs =
+            typeof ev.start_ms === "number"
+              ? ev.start_ms
+              : typeof ev.start_sample === "number" && obsSampleRate
+                ? Math.round((ev.start_sample / obsSampleRate) * 1000)
+                : null;
+          const tEndMs =
+            typeof ev.end_ms === "number"
+              ? ev.end_ms
+              : typeof ev.end_sample === "number" && obsSampleRate
+                ? Math.round((ev.end_sample / obsSampleRate) * 1000)
+                : null;
           apertures.push({
             id: `${layerId}:${tier.name}:${idx}`,
             layerId,
             layerKind: "observation",
             actorName: actor.name,
             actorType: actor.type,
-            tStartMs: typeof ev.start_ms === "number" ? ev.start_ms : null,
-            tEndMs: typeof ev.end_ms === "number" ? ev.end_ms : null,
+            tStartMs,
+            tEndMs,
             label: ev.label,
             basis,
             confidence: typeof ev.confidence === "number" ? ev.confidence : null,
@@ -1033,6 +1300,10 @@ export async function openAuditumSession(
               ev.uncertainty ??
               `${tier.name} · ${basis}`,
             tier: tier.name,
+            tierCategory: tier.category ?? null,
+            sonicRegister: obs.sonic_register ?? null,
+            evidenceLevel: obs.evidence_level ?? null,
+            modeFrame: obs.mode_frame ?? null,
             createdAt: obs.created_at,
           });
         }
@@ -1053,6 +1324,10 @@ export async function openAuditumSession(
           mediaId: obs.media_ref ?? null,
           detail: describeLayer(layer),
           tier: null,
+          tierCategory: null,
+          sonicRegister: obs.sonic_register ?? null,
+          evidenceLevel: obs.evidence_level ?? null,
+          modeFrame: obs.mode_frame ?? null,
           createdAt: obs.created_at,
         });
       }
@@ -1073,6 +1348,10 @@ export async function openAuditumSession(
         mediaId: null,
         detail: describeLayer(layer),
         tier: null,
+        tierCategory: null,
+        sonicRegister: null,
+        evidenceLevel: null,
+        modeFrame: null,
         createdAt: ann.created_at,
       });
     } else if (layer.kind === "derivation") {
@@ -1091,6 +1370,10 @@ export async function openAuditumSession(
         mediaId: drv.output_media_refs?.[0] ?? drv.input_media_refs?.[0] ?? null,
         detail: describeLayer(layer),
         tier: null,
+        tierCategory: null,
+        sonicRegister: null,
+        evidenceLevel: null,
+        modeFrame: null,
         createdAt: drv.created_at,
       });
     } else if (layer.kind === "dispute") {
@@ -1121,10 +1404,17 @@ export async function openAuditumSession(
         mediaId: null,
         detail: disp.note,
         tier: null,
+        tierCategory: null,
+        sonicRegister: null,
+        evidenceLevel: "contested",
+        modeFrame: null,
         createdAt: disp.created_at,
       });
     } else if (layer.kind === "governance") {
       const gov = layer as GovernanceLayer;
+      if (gov.subtype === "policy_ref") {
+        hasPolicyRefLayer = true;
+      }
       for (const rel of gov.media_releases ?? []) {
         const list = releasesByMedia.get(rel.media_sha256) ?? [];
         list.push({
@@ -1135,6 +1425,40 @@ export async function openAuditumSession(
           expiresAt: rel.expires_at ?? null,
         });
         releasesByMedia.set(rel.media_sha256, list);
+      }
+      if (gov.subtype === "route_decision") {
+        const isCodedSilence =
+          (gov.outcome !== undefined && gov.outcome !== "proceed") ||
+          Boolean(gov.mode_chain?.includes("coded-silence"));
+        routeDecisions.push({
+          layerId,
+          authority: gov.authority,
+          createdAt: gov.created_at,
+          gate: gov.gate ?? "unspecified",
+          outcome: gov.outcome ?? null,
+          subject: gov.subject ?? null,
+          reason: gov.reason ?? null,
+          modeChain: gov.mode_chain ?? [],
+          controlIds: gov.control_ids ?? [],
+          policyLayerId: gov.policy_layer_id ?? null,
+          policySha256: gov.policy_sha256 ?? null,
+          claimPermissions: gov.claim_permissions ?? null,
+          isCodedSilence,
+        });
+        if (isCodedSilence) {
+          countBasis("refused");
+          absences.push({
+            category: "coded_silence",
+            title: `Coded silence route decision (${gov.outcome ?? "halt"} @ ${gov.gate ?? "gate"})`,
+            detail:
+              gov.reason ??
+              `Governance gate "${gov.gate ?? "gate"}" routed ${gov.subject ?? "stream"} to ${gov.outcome ?? "coded silence"}.`,
+            authority: gov.authority,
+            timestamp: gov.created_at,
+            targetRef: layerId,
+            basis: gov.outcome ?? "refused",
+          });
+        }
       }
       if (gov.subtype === "refusal") {
         countBasis("refused");
@@ -1211,6 +1535,10 @@ export async function openAuditumSession(
         mediaId: null,
         detail: describeLayer(layer),
         tier: null,
+        tierCategory: "governance_absence",
+        sonicRegister: null,
+        evidenceLevel: null,
+        modeFrame: null,
         createdAt: gov.created_at,
       });
     } else if (layer.kind === "forgetting") {
@@ -1249,6 +1577,25 @@ export async function openAuditumSession(
           basis: "forgotten",
         });
       }
+    }
+  }
+
+  let policyConformance: PolicyConformanceReport | null = verification.policyConformance ?? null;
+  if (!policyConformance && hasPolicyRefLayer) {
+    try {
+      policyConformance = await evaluatePolicyConformance(
+        manifest,
+        layers,
+        disclosureMap,
+        (verification.signatures ?? []).map((s) => s.signature),
+        {
+          policies: [],
+          verifiedTargets: new Set(verification.verifiedTargets ?? []),
+          currentSnapshot: Boolean(verification.currentSnapshot),
+        },
+      );
+    } catch {
+      policyConformance = null;
     }
   }
 
@@ -1361,16 +1708,10 @@ export async function openAuditumSession(
     }
     const ambiguous = featureConflictByPath.has(path);
     const kind = featureMetaByPath.get(path) ?? null;
-    const dtype = ambiguous ? null : (featureDtypeByPath.get(path) ?? null);
-    const embeddingSpace = ambiguous ? null : (featureSpaceByPath.get(path) ?? null);
-    const baseFeat = summarizeFeatureArtifact(path, raw, meta.sha256, meta.media_type, kind, dtype, ambiguous);
-    features.push({
-      ...baseFeat,
-      embeddingSpace,
-      summary: embeddingSpace
-        ? `${embeddingSpace.model} (${embeddingSpace.dimensions}d ${embeddingSpace.metric}) · ${baseFeat.summary}`
-        : baseFeat.summary,
-    });
+    const ref = ambiguous ? null : (featureRefByPath.get(path) ?? null);
+    features.push(
+      summarizeFeatureArtifact(path, raw, meta.sha256, meta.media_type, kind, ref, ambiguous),
+    );
   }
 
   const dagNodes = buildDagLayout(manifest, layers, verification.signatures ?? [], prunedIds);
@@ -1403,6 +1744,7 @@ export async function openAuditumSession(
           absences.some(
             (a) =>
               a.category === "refusal" ||
+              a.category === "coded_silence" ||
               a.category === "withheld_media" ||
               a.category === "ephemeral_media" ||
               a.category === "pruned_ancestor",
@@ -1415,6 +1757,7 @@ export async function openAuditumSession(
     assurance: verification.assurance,
     pruningState: verification.pruning ?? "intact",
     currentSnapshot: Boolean(verification.currentSnapshot),
+    policyConformance,
     errors: verification.errors,
     warnings: verification.warnings,
     genesisId: manifest.genesis_id,
@@ -1434,6 +1777,7 @@ export async function openAuditumSession(
     apertures,
     dagNodes,
     disputes,
+    routeDecisions,
     modelPasses,
     features,
     absences,
@@ -1466,22 +1810,63 @@ export async function openRemoteAuditumSession(
 }
 
 /**
- * Validate a Tier 2 `auditum.collection/1` document and wrap its score evaluator.
+ * Validate a Tier 2 `auditum.collection/1` document and wrap its score evaluator,
+ * member absence counts, moves timeline, and cross-encounter ties.
  *
  * Assurance boundary: validates collection schema, member declarations, and score
  * structure offline. Does not fetch, open, or cryptographically verify referenced
  * member `.auditum` archives.
  */
-export function openAuditumCollection(doc: unknown): CollectionSession {
+export function openAuditumCollection(
+  doc: unknown,
+  options: { sourceName?: string } = {},
+): CollectionSession {
   const collection = validateCollection(doc);
-  const absentMemberCount = collection.members.filter(
-    (m) => m.status && m.status !== "present",
-  ).length;
+  const statusCounts: Record<CollectionMemberStatus, number> = {
+    present: 0,
+    forgotten: 0,
+    withheld: 0,
+    unavailable: 0,
+  };
+  const members: CollectionMemberSummary[] = collection.members.map((m) => {
+    const status: CollectionMemberStatus = m.status ?? "present";
+    statusCounts[status] += 1;
+    return {
+      genesisId: m.genesis_id,
+      shortGenesisId: shortRef(m.genesis_id),
+      status,
+      absenceReason: m.absence_reason ?? null,
+      role: m.role ?? null,
+      offsetMs: typeof m.offset_ms === "number" ? m.offset_ms : null,
+      durationMs: typeof m.duration_ms === "number" ? m.duration_ms : null,
+      relativePath: m.relative_path ?? null,
+      resolverUri: m.resolver_uri ?? null,
+      headCount: m.head_ids?.length ?? 0,
+    };
+  });
+  const absentMemberCount =
+    statusCounts.forgotten + statusCounts.withheld + statusCounts.unavailable;
+
   return {
     collection,
+    collectionId: collection.collection_id,
+    collectionKind: collection.collection_kind ?? "corpus",
+    title: collection.title,
+    description: collection.description ?? null,
+    createdAt: collection.created_at,
+    missingMemberPolicy: collection.missing_member_policy ?? "surface_absence",
+    profiles: collection.profiles ?? [],
+    orientationSha256: collection.orientation_sha256 ?? null,
     durationMs: scoreDurationMs(collection),
-    presentMemberCount: collection.members.length - absentMemberCount,
+    presentMemberCount: statusCounts.present,
     absentMemberCount,
+    statusCounts,
+    members,
+    moves: collection.moves ?? [],
+    ties: collection.ties ?? [],
+    childCollections: collection.child_collections ?? [],
+    scoreTracks: collection.score_tracks ?? [],
+    sourceName: options.sourceName ?? null,
     evaluateAt(timeMs: number): ScoreEvaluation {
       return evaluateScoreAtTime(collection, timeMs);
     },

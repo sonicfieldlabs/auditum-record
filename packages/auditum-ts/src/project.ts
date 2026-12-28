@@ -1,6 +1,6 @@
 /**
  * High-level Auditum Record (auditum/1) in-memory pack/unpack codecs,
- * Merkle-isolated disclosure projector, and Ed25519 signing re-exports.
+ * Merkle-isolated disclosure projector, forgetting cascade, and Ed25519 signing re-exports.
  *
  * 100% browser-safe and Node-safe — operates purely on Uint8Array & Map<string, Uint8Array>.
  */
@@ -8,9 +8,23 @@
 import { signLayerEd25519 } from "./crypto.ts";
 import type { SignLayerOptions } from "./crypto.ts";
 import { AUDITUM_ERRORS, AuditumError } from "./errors.ts";
+import {
+  active,
+  allMediaBindings,
+  boundMediaInfo,
+  featureRefsByPath,
+  heads,
+  requireContext,
+  type ExportContext,
+} from "./graph.ts";
 import { canonicalizeJcsBytes, sha256Hex, sha256Jcs } from "./jcs.ts";
 import { renderAuditumMarkdown } from "./markdown.ts";
 import type { RenderMarkdownOptions } from "./markdown.ts";
+import {
+  EXPLICIT_RECONSTRUCTABLE_STATES,
+  RECONSTRUCTABLE_STATES,
+  effectiveReconstructability,
+} from "./tensors.ts";
 import type {
   AbsenceKind,
   ArchiveEntryMeta,
@@ -20,24 +34,25 @@ import type {
   AuditumSignature,
   DisclosureCategory,
   EntryRole,
+  ForgettingLayer,
   GovernanceLayer,
   MediaEntry,
   MediaRelease,
   ProfileId,
   Projection,
+  Rfc3339Timestamp,
   Sha256Hex,
   Sha256Ref,
   VerifiedSignatureInfo,
   ZipEntryRecord,
 } from "./types.ts";
-import { heads, active, requireContext, type ExportContext } from "./graph.ts";
 import { authorizeExport, verifyAuditumBytes, verifyAuditumEntries } from "./verify.ts";
 import type { VerifyOptions } from "./verify.ts";
 import {
   AUDITUM_MIMETYPE,
   checkLogicalLimits,
-  resolveLimits,
   readZipArchive,
+  resolveLimits,
   writeZipArchive,
 } from "./zip.ts";
 
@@ -319,7 +334,7 @@ export async function buildAuditumEntries(bundle: AuditumBundleInput): Promise<{
 
 /**
  * Pack either a structured AuditumBundleInput or an unpacked `.auditum.d/` entry map
- * into a deterministic OCF-ZIP64 `.auditum` byte buffer.
+ * into a deterministic OCF-ZIP64 `.auditum` byte array.
  * Fails closed on any Tier 0 / Tier 1 invariant violation including supplied maps.
  */
 export async function packAuditum(
@@ -451,9 +466,11 @@ export interface ProjectOptions {
   stripDisclosureIds?: Sha256Ref[];
   /** Strip all disclosures present in the archive. */
   stripAllDisclosures?: boolean;
+  /** Strip all embedded/external media (and explicit reconstructable features). */
+  stripMedia?: boolean;
   /** Strip specific embedded media SHA-256 digests. */
   stripMediaSha256?: Sha256Hex[];
-  /** Automatically strip embedded media lacking an active non-revoked media_release. */
+  /** Automatically strip embedded media and reconstructable features lacking an active media_release. */
   stripUnreleasedMedia?: boolean;
   /** For targetProjection === "thin", map media sha256 -> external resolver URIs[]. */
   externalResolvers?: Record<Sha256Hex, string[]>;
@@ -478,15 +495,16 @@ export interface ProjectResult {
   receiptLayerId: Sha256Ref;
   strippedDisclosureIds: Sha256Ref[];
   strippedMediaSha256: Sha256Hex[];
+  strippedFeatureSha256: Sha256Hex[];
   markdown?: string;
 }
 
 /**
  * Project an Auditum Record to a target export posture (`redacted`, `thin`, `absent`, `full`),
- * stripping targeted Merkle-isolated `disclosures/` and/or media bytes while keeping EVERY
- * prior public layer SHA-256 and signature 100% byte-for-byte intact, appending a
- * `governance` (`subtype: "projection_receipt"`) layer, and deterministically regenerating
- * projection-safe `AUDITUM.md`.
+ * stripping targeted Merkle-isolated `disclosures/`, media bytes, and/or reconstructable features
+ * while keeping EVERY prior public layer SHA-256 and signature 100% byte-for-byte intact,
+ * appending a `governance` (`subtype: "projection_receipt"`) layer, and deterministically
+ * regenerating projection-safe `AUDITUM.md`.
  */
 export async function projectAuditum(
   input: Uint8Array | ArrayBuffer | Map<string, Uint8Array>,
@@ -527,60 +545,7 @@ export async function projectAuditum(
   const nextManifestEntries: Record<string, ArchiveEntryMeta> = Object.create(null);
   const nextLayers = new Map<Sha256Ref, AuditumLayer>(sourceLayers);
 
-  const ctx = options.context,
-    target = options.targetProjection;
-  const strippedDisclosureIds: Sha256Ref[] = [],
-    features = new Set<string>(),
-    removed = new Set<string>();
-  function drop() {
-    if (target === "full")
-      throw new AuditumError(
-        AUDITUM_ERRORS.MISSING_MEDIA_RELEASE,
-        "Full export would require removal",
-      );
-  }
-  for (const [path, meta] of Object.entries(sourceManifest.entries)) {
-    const { role, sha256: h } = meta;
-    if (role === "summary" || role === "media") continue;
-    let keep = true;
-    if (role === "disclosure") {
-      const id = ("sha256:" + h) as Sha256Ref,
-        d = sourceDisclosures.get(id)!;
-      keep =
-        target !== "absent" &&
-        !!ctx.approved_disclosure?.includes(h) &&
-        d.audience === ctx.destination_audience &&
-        (!d.redaction_hint || !!ctx.approved_hints?.includes(h)) &&
-        !options.stripAllDisclosures &&
-        !options.stripAudiences?.includes(d.audience) &&
-        !options.stripCategories?.includes(d.category) &&
-        !options.stripDisclosureIds?.includes(id);
-      if (!keep) strippedDisclosureIds.push(id);
-    }
-    if (role === "feature" || role === "preview" || role === "extension") {
-      keep =
-        !!ctx[("approved_" + role) as "approved_feature"]?.includes(h) &&
-        !(
-          target === "absent" &&
-          (role === "preview" || meta.media_type.toLowerCase().startsWith("audio/"))
-        );
-      if (!keep && role === "feature") features.add(h);
-      if (
-        !keep &&
-        role === "extension" &&
-        sourceManifest.required_profiles.includes(path.split("/").slice(1, 3).join("/"))
-      )
-        throw new AuditumError(AUDITUM_ERRORS.MISSING_MEDIA_RELEASE, "Required artifact");
-    }
-    if (!keep) {
-      drop();
-      continue;
-    }
-    nextManifestEntries[path] = { ...meta };
-    nextEntries.set(path, Uint8Array.from(sourceEntries.get(path)!));
-  }
-
-  // Optional: append media_release governance layer before projection receipt
+  // Optional: append media_release governance layer BEFORE filtering features/media
   let currentHeads: Sha256Ref[] = [...sourceManifest.head_ids];
   const createdAt = options.createdAt ?? new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
 
@@ -614,6 +579,7 @@ export async function projectAuditum(
           signerLabel: options.signingKey.signerLabel,
           signerUri: options.signingKey.signerUri,
           purpose: options.signingKey.purpose ?? "governance",
+          timestamps: options.signingKey.timestamps,
           ext: options.signingKey.ext,
         },
       );
@@ -628,6 +594,90 @@ export async function projectAuditum(
       };
     }
     currentHeads = [relComputed.id];
+  }
+
+  const ctx = options.context,
+    target = options.targetProjection;
+  const strippedDisclosureIds: Sha256Ref[] = [],
+    features = new Set<string>(),
+    removed = new Set<string>();
+  const mediaMap = new Map(sourceManifest.media.map((d) => [d.id, d]));
+  const bindings = allMediaBindings(nextLayers);
+  const featRefs = featureRefsByPath(sourceManifest, nextLayers);
+
+  function drop() {
+    if (target === "full")
+      throw new AuditumError(
+        AUDITUM_ERRORS.MISSING_MEDIA_RELEASE,
+        "Full export would require removal",
+      );
+  }
+  for (const [path, meta] of Object.entries(sourceManifest.entries)) {
+    const { role, sha256: h } = meta;
+    if (role === "summary" || role === "media") continue;
+    let keep = true;
+    if (role === "disclosure") {
+      const id = ("sha256:" + h) as Sha256Ref,
+        d = sourceDisclosures.get(id)!;
+      keep =
+        target !== "absent" &&
+        !!ctx.approved_disclosure?.includes(h) &&
+        d.audience === ctx.destination_audience &&
+        (!d.redaction_hint || !!ctx.approved_hints?.includes(h)) &&
+        !options.stripAllDisclosures &&
+        !options.stripAudiences?.includes(d.audience) &&
+        !options.stripCategories?.includes(d.category) &&
+        !options.stripDisclosureIds?.includes(id);
+      if (!keep) strippedDisclosureIds.push(id);
+    }
+    if (role === "feature" || role === "preview" || role === "extension") {
+      keep =
+        !!ctx[("approved_" + role) as "approved_feature"]?.includes(h) &&
+        !(
+          target === "absent" &&
+          (role === "preview" || meta.media_type.toLowerCase().startsWith("audio/"))
+        );
+      if (role === "feature" && keep) {
+        for (const [, layer, fref] of featRefs.get(path) ?? []) {
+          const recon = effectiveReconstructability(fref as unknown as Record<string, unknown>);
+          const [, boundMshas] = boundMediaInfo(layer, fref, mediaMap, bindings);
+          if (
+            EXPLICIT_RECONSTRUCTABLE_STATES.has(recon) &&
+            (options.stripMedia || target === "absent")
+          ) {
+            keep = false;
+            break;
+          }
+          if (RECONSTRUCTABLE_STATES.has(recon) && options.stripUnreleasedMedia) {
+            const candidates = new Set<string>([h, ...boundMshas]);
+            const releaseOk = [...candidates].some((sha) =>
+              active(nextLayers, sourceManifest.genesis_id, sha, ctx),
+            );
+            if (!releaseOk) {
+              keep = false;
+              break;
+            }
+          }
+          if (recon === "low_res_spectral" && ctx.allow_low_res_spectral !== true) {
+            keep = false;
+            break;
+          }
+        }
+      }
+      if (!keep && role === "feature") features.add(h);
+      if (
+        !keep &&
+        role === "extension" &&
+        sourceManifest.required_profiles.includes(path.split("/").slice(1, 3).join("/"))
+      )
+        throw new AuditumError(AUDITUM_ERRORS.MISSING_MEDIA_RELEASE, "Required artifact");
+    }
+    if (!keep) {
+      drop();
+      continue;
+    }
+    nextManifestEntries[path] = { ...meta };
+    nextEntries.set(path, Uint8Array.from(sourceEntries.get(path)!));
   }
 
   const nextMedia: MediaEntry[] = [];
@@ -650,10 +700,11 @@ export async function projectAuditum(
           : d;
       const remove =
         target === "absent" ||
-        options.stripMediaSha256?.includes(h) ||
+        !!options.stripMedia ||
+        !!options.stripMediaSha256?.includes(h) ||
         (external
           ? !ctx.approved_external?.includes((await sha256Jcs(descriptor)).sha256)
-          : options.stripUnreleasedMedia && !active(nextLayers, sourceManifest.genesis_id, h, ctx));
+          : !!options.stripUnreleasedMedia && !active(nextLayers, sourceManifest.genesis_id, h, ctx));
       if (d.status === "embedded" && (external || remove)) {
         drop();
         removed.add(h);
@@ -729,6 +780,7 @@ export async function projectAuditum(
         signerLabel: options.signingKey.signerLabel,
         signerUri: options.signingKey.signerUri,
         purpose: options.signingKey.purpose ?? "governance",
+        timestamps: options.signingKey.timestamps,
         ext: options.signingKey.ext,
       },
     );
@@ -797,6 +849,306 @@ export async function projectAuditum(
     receiptLayerId: receiptComputed.id,
     strippedDisclosureIds,
     strippedMediaSha256,
+    strippedFeatureSha256: featureHashes,
+    ...(markdown !== undefined ? { markdown } : {}),
+  };
+}
+
+export interface ForgetOptions {
+  prunedLayerIds?: Sha256Ref[];
+  prunedMediaSha256?: Sha256Hex[];
+  prunedDisclosureIds?: Sha256Ref[];
+  prunedFeatureSha256?: Sha256Hex[];
+  /** Auto-cascade bound reconstructable features when pruning media (defaults to true). */
+  cascadeReconstructableFeatures?: boolean;
+  authority: string;
+  reason: string;
+  scope?: "encounter" | "store";
+  createdAt?: Rfc3339Timestamp;
+  signingKey?: ProjectSigningConfig;
+  includeMarkdown?: boolean;
+  markdownOptions?: RenderMarkdownOptions;
+  verifyOptions?: VerifyOptions;
+}
+
+export interface ForgetResult {
+  bytes: Uint8Array;
+  entries: Map<string, Uint8Array>;
+  manifest: AuditumManifest;
+  forgettingLayerId: Sha256Ref;
+  prunedLayerIds: Sha256Ref[];
+  prunedMediaSha256: Sha256Hex[];
+  prunedDisclosureIds: Sha256Ref[];
+  prunedFeatureSha256: Sha256Hex[];
+  markdown?: string;
+}
+
+/**
+ * Prune targeted layers, media, disclosures, and/or features from an Auditum Record
+ * and append a content-free `forgetting` tombstone layer. Automatically cascades
+ * reconstructable features bound to pruned media into `pruned_feature_sha256`.
+ */
+export async function forgetAuditum(
+  input: Uint8Array | ArrayBuffer | Map<string, Uint8Array>,
+  options: ForgetOptions,
+): Promise<ForgetResult> {
+  let sourceEntries: Map<string, Uint8Array>;
+  let sourceRecords: Map<string, ZipEntryRecord> | undefined;
+  let sourceManifest: AuditumManifest;
+  let sourceLayers: Map<Sha256Ref, AuditumLayer>;
+  let sourceDisclosures: Map<Sha256Ref, AuditumDisclosure>;
+
+  if (input instanceof Map) {
+    const check = await verifyAuditumEntries(input, options.verifyOptions);
+    if (!check.valid || check.manifest === undefined) {
+      const first = check.errors[0];
+      throw new AuditumError(
+        first?.code ?? AUDITUM_ERRORS.INVALID_MANIFEST,
+        first?.message ?? "Source archive failed verification",
+      );
+    }
+    sourceEntries = new Map(input);
+    sourceManifest = check.manifest;
+    sourceLayers = check.layers ?? new Map();
+    sourceDisclosures = check.disclosures ?? new Map();
+  } else {
+    const unpacked = await unpackAuditum(input, { verifyOptions: options.verifyOptions });
+    sourceRecords = unpacked.records;
+    sourceEntries = new Map(unpacked.entries);
+    sourceManifest = unpacked.manifest;
+    sourceLayers = unpacked.layers;
+    sourceDisclosures = unpacked.disclosures;
+  }
+
+  const pl = [...new Set(options.prunedLayerIds ?? [])].sort();
+  const pm = [...new Set(options.prunedMediaSha256 ?? [])].sort();
+  const pd = [...new Set(options.prunedDisclosureIds ?? [])].sort();
+  const pfSet = new Set<Sha256Hex>(options.prunedFeatureSha256 ?? []);
+
+  if (pl.length === 0 && pm.length === 0 && pd.length === 0 && pfSet.size === 0) {
+    throw new AuditumError(
+      AUDITUM_ERRORS.FORGETTING_INVALID,
+      "Must specify at least one layer, media, disclosure, or feature hash to prune",
+    );
+  }
+  if (!options.authority || !options.reason) {
+    throw new AuditumError(AUDITUM_ERRORS.FORGETTING_INVALID, "Missing authority or reason");
+  }
+
+  const presentMediaShas = new Set<string>(
+    sourceManifest.media
+      .filter((d) => d.status === "embedded" || d.status === "external")
+      .map((d) => d.sha256),
+  );
+  const presentFeatureShas = new Set<string>(
+    Object.values(sourceManifest.entries)
+      .filter((e) => e.role === "feature")
+      .map((e) => e.sha256),
+  );
+  if (
+    pl.length >= sourceLayers.size ||
+    !pl.every((id) => sourceLayers.has(id)) ||
+    !pd.every((id) => sourceDisclosures.has(id)) ||
+    !pm.every((h) => presentMediaShas.has(h)) ||
+    ![...pfSet].every((h) => presentFeatureShas.has(h))
+  ) {
+    throw new AuditumError(
+      AUDITUM_ERRORS.FORGETTING_INVALID,
+      "Targets must belong to encounter and leave a parent",
+    );
+  }
+
+  const plSet = new Set<Sha256Ref>(pl);
+  const pmSet = new Set<Sha256Hex>(pm);
+  const pdSet = new Set<Sha256Ref>(pd);
+
+  // Auto-cascade reconstructable features bound to pruned media
+  if (pm.length > 0 && options.cascadeReconstructableFeatures !== false) {
+    const mediaMap = new Map(sourceManifest.media.map((d) => [d.id, d]));
+    const bindings = allMediaBindings(sourceLayers);
+    const featRefs = featureRefsByPath(sourceManifest, sourceLayers);
+    for (const [fp, refList] of featRefs) {
+      const fSha = sourceManifest.entries[fp]!.sha256;
+      for (const [, layer, fref] of refList) {
+        if (RECONSTRUCTABLE_STATES.has(effectiveReconstructability(fref as unknown as Record<string, unknown>))) {
+          const [boundMids, boundMshas] = boundMediaInfo(layer, fref, mediaMap, bindings);
+          const hitsPruned =
+            [...boundMshas].some((s) => pmSet.has(s)) ||
+            [...boundMids].some((mid) => {
+              const desc = mediaMap.get(mid);
+              return desc?.sha256 !== undefined && pmSet.has(desc.sha256);
+            });
+          if (hitsPruned) {
+            pfSet.add(fSha);
+            break;
+          }
+        }
+      }
+    }
+  }
+  const pf = [...pfSet].sort();
+
+  const nextEntries = new Map<string, Uint8Array>();
+  nextEntries.set("mimetype", MIMETYPE_BYTES.slice());
+  const nextManifestEntries: Record<string, ArchiveEntryMeta> = Object.create(null);
+
+  const prunedLayerHexes = new Set(pl.map((id) => id.slice(7)));
+  for (const [path, meta] of Object.entries(sourceManifest.entries)) {
+    if (meta.role === "summary") continue;
+    if (meta.role === "layer" && plSet.has(`sha256:${meta.sha256}`)) continue;
+    if (meta.role === "signature") {
+      const targetHex = path.slice("signatures/".length, "signatures/".length + 64);
+      if (prunedLayerHexes.has(targetHex)) continue;
+    }
+    if (meta.role === "disclosure" && pdSet.has(`sha256:${meta.sha256}`)) continue;
+    if (meta.role === "feature" && pfSet.has(meta.sha256)) continue;
+    if (meta.role === "media" && pmSet.has(meta.sha256)) continue;
+    nextManifestEntries[path] = { ...meta };
+    nextEntries.set(path, Uint8Array.from(sourceEntries.get(path)!));
+  }
+
+  const nextLayers = new Map<Sha256Ref, AuditumLayer>();
+  for (const [lid, layer] of sourceLayers) {
+    if (!plSet.has(lid)) nextLayers.set(lid, layer);
+  }
+
+  const nextMedia: MediaEntry[] = sourceManifest.media.map((m) => {
+    if ((m.status === "embedded" || m.status === "external") && pmSet.has(m.sha256)) {
+      return {
+        id: m.id,
+        status: "absent",
+        absence_kind: "forgotten",
+        attributed_to: options.authority,
+      };
+    }
+    return m;
+  });
+
+  let nextProjection = sourceManifest.projection;
+  const hasAnyActiveMedia = sourceManifest.media.some(
+    (d) => (d.status === "embedded" || d.status === "external") && !pmSet.has(d.sha256),
+  );
+  const hasProjectionReceipt = [...sourceLayers.values()].some(
+    (l) => l.kind === "governance" && l.subtype === "projection_receipt",
+  );
+  if (pm.length > 0 && !hasAnyActiveMedia && !hasProjectionReceipt) {
+    nextProjection = "redacted";
+  }
+
+  let remainingHeads = sourceManifest.head_ids.filter((h) => !plSet.has(h));
+  if (remainingHeads.length === 0) {
+    remainingHeads = heads(nextLayers);
+  }
+  if (remainingHeads.length === 0) {
+    throw new AuditumError(
+      AUDITUM_ERRORS.FORGETTING_INVALID,
+      "Cannot prune every layer without a surviving parent",
+    );
+  }
+
+  const createdAt = options.createdAt ?? new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
+  const forgettingLayer: ForgettingLayer = {
+    schema: "auditum.layer/1",
+    kind: "forgetting",
+    parent_ids: [...remainingHeads].sort(),
+    created_at: createdAt,
+    pruned_layer_ids: pl,
+    pruned_media_sha256: pm,
+    pruned_disclosure_ids: pd,
+    ...(pf.length > 0 ? { pruned_feature_sha256: pf } : {}),
+    ...(options.scope !== undefined ? { scope: options.scope } : {}),
+    authority: options.authority,
+    reason: options.reason,
+    content_included: false,
+  };
+  const fgtComputed = await computeLayerId(forgettingLayer);
+  nextLayers.set(fgtComputed.id, forgettingLayer);
+  nextEntries.set(fgtComputed.path, fgtComputed.bytes);
+  nextManifestEntries[fgtComputed.path] = {
+    bytes: fgtComputed.bytes.byteLength,
+    sha256: fgtComputed.sha256,
+    role: "layer",
+    media_type: "application/vnd.auditum.layer+json",
+    compression: "deflate",
+  };
+
+  if (options.signingKey !== undefined) {
+    const signed = await signLayerEd25519(
+      fgtComputed.bytes,
+      options.signingKey.privateKey,
+      options.signingKey.publicKey,
+      {
+        signedAt: options.signingKey.signedAt ?? createdAt,
+        signerLabel: options.signingKey.signerLabel,
+        signerUri: options.signingKey.signerUri,
+        purpose: options.signingKey.purpose ?? "governance",
+        timestamps: options.signingKey.timestamps,
+        ext: options.signingKey.ext,
+      },
+    );
+    const sigSha = await sha256Hex(signed.bytes);
+    nextEntries.set(signed.path, signed.bytes);
+    nextManifestEntries[signed.path] = {
+      bytes: signed.bytes.byteLength,
+      sha256: sigSha,
+      role: "signature",
+      media_type: "application/json",
+      compression: "deflate",
+    };
+  }
+
+  const nextProfiles = [...sourceManifest.profiles];
+  if (!nextProfiles.includes("auditum.governance/1")) {
+    nextProfiles.push("auditum.governance/1");
+  }
+
+  const nextManifest: AuditumManifest = {
+    format: "auditum/1",
+    ...(sourceManifest.spec_revision !== undefined
+      ? { spec_revision: sourceManifest.spec_revision }
+      : {}),
+    profiles: nextProfiles.sort(),
+    required_profiles: [...sourceManifest.required_profiles],
+    genesis_id: sourceManifest.genesis_id,
+    head_ids: heads(nextLayers),
+    logical_ids: [...sourceManifest.logical_ids],
+    projection: nextProjection,
+    media: nextMedia,
+    entries: nextManifestEntries,
+  };
+
+  const includeMd = options.includeMarkdown ?? sourceEntries.has("AUDITUM.md");
+  let markdown: string | undefined;
+  if (includeMd) {
+    markdown = renderAuditumMarkdown(nextManifest, nextLayers, options.markdownOptions);
+    const mdBytes = utf8Encoder.encode(markdown);
+    const mdSha = await sha256Hex(mdBytes);
+    nextEntries.set("AUDITUM.md", mdBytes);
+    nextManifestEntries["AUDITUM.md"] = {
+      bytes: mdBytes.byteLength,
+      sha256: mdSha,
+      role: "summary",
+      media_type: "text/markdown",
+      compression: "deflate",
+    };
+  }
+
+  nextEntries.set("manifest.json", canonicalizeJcsBytes(nextManifest));
+
+  const bytes = await packAuditum(nextEntries, {
+    sourceRecords,
+    verifyOptions: options.verifyOptions,
+  });
+
+  return {
+    bytes,
+    entries: nextEntries,
+    manifest: nextManifest,
+    forgettingLayerId: fgtComputed.id,
+    prunedLayerIds: pl,
+    prunedMediaSha256: pm,
+    prunedDisclosureIds: pd,
+    prunedFeatureSha256: pf,
     ...(markdown !== undefined ? { markdown } : {}),
   };
 }

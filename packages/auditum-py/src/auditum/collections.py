@@ -6,8 +6,9 @@ from typing import Any, Mapping
 
 from . import errors as E
 from .errors import AuditumError
-from .manifest import require
+from .manifest import require, safe_resolver
 from .schema import validate
+from .sign import validate_signature_structure
 
 ABSENT_MEMBER_STATUSES = frozenset({"forgotten", "withheld", "unavailable"})
 
@@ -20,6 +21,19 @@ def validate_collection(doc: Mapping[str, Any]) -> dict[str, Any]:
     validate(obj, "collection", E.AUDITUM_E_INVALID_MANIFEST)
 
     policy = obj.get("missing_member_policy", "surface_absence")
+    seen_children: set[str] = set()
+    for child in obj.get("child_collections", []):
+        cid = child["collection_id"]
+        require(cid not in seen_children, E.AUDITUM_E_INVALID_MANIFEST, "Duplicate child collection_id")
+        seen_children.add(cid)
+        if "resolver_uri" in child:
+            require(
+                safe_resolver(child["resolver_uri"], child.get("sha256")),
+                E.AUDITUM_E_INVALID_MANIFEST,
+                "Unsafe child collection resolver_uri",
+            )
+    if "signature" in obj:
+        validate_signature_structure(obj["signature"])
     member_ids: set[str] = set()
     member_meta: dict[str, tuple[str, str | None]] = {}
     for member in obj["members"]:

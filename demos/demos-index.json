@@ -1,0 +1,157 @@
+{
+  "schema": "auditum.demos-index/1",
+  "spec_revision": "1.0.0-draft3",
+  "auditum_py_version": "0.3.0",
+  "test_ed25519_public_key_b64url": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo",
+  "test_ed25519_key_fingerprint": "21fe31dfa154a261",
+  "test_ed25519_note": "RFC 8032 Section 7.1 TEST 1 public test keypair; showcase only, never use in production.",
+  "archives": [
+    {
+      "id": "demo-01-bioacoustics-redacted",
+      "title": "01 · Bioacoustics Dawn Chorus (Model vs. Human Dispute & Redacted GPS)",
+      "file": "demo-01-bioacoustics-redacted.auditum",
+      "kind": "archive",
+      "bytes": 448927,
+      "sha256": "b1a334bbdbb55a8bfa75e67df8b102de12ca3e348c87b3c16537185f191e7f06",
+      "genesis_id": "sha256:e538bdaa1d0432b59c2984efba4999badd9c7ffa19d5bb7c74cccac2a940a895",
+      "head_ids": [
+        "sha256:bddb16143db4d7608c30ddfa256356bcb38e4d2ce1511da9711caa38bee0572e"
+      ],
+      "projection": "redacted",
+      "duration_ms": 10000,
+      "layers": 6,
+      "signatures_verified": 0,
+      "features": 0,
+      "profiles": [
+        "auditum.governance/1"
+      ],
+      "recommended_mode": "audio",
+      "summary": "10s synthesized Andean dawn chorus with an independent 16 kHz model pass (heard_allowed: false), a human ornithologist observation, an open dispute at 6.4-8.6s, and a projection receipt proving GPS nesting coordinates were stripped."
+    },
+    {
+      "id": "demo-02-multi-mode-acoulogy",
+      "title": "02 · Multi-Mode Acoulogy (Spectral Tensor, Binary State & Ear Swarm)",
+      "file": "demo-02-multi-mode-acoulogy.auditum",
+      "kind": "archive",
+      "bytes": 454795,
+      "sha256": "e2494f49e9f0e8d32a45cf7aa4ffc5be5a709520c7e6da116697b21af7b4ad4a",
+      "genesis_id": "sha256:fb05e4961f8cb9f439f4be29be3636d89374553514a335d09bff8a6d492ebc82",
+      "head_ids": [
+        "sha256:600dbcc6669440afaf58e43d112537a35c729bc9cfb8a396c2d9c5c89386f8e0"
+      ],
+      "projection": "full",
+      "duration_ms": 10000,
+      "layers": 4,
+      "signatures_verified": 0,
+      "features": 2,
+      "profiles": [
+        "auditum.acoulogy/1",
+        "auditum.governance/1"
+      ],
+      "recommended_mode": "audio",
+      "summary": "10s resonant metallic strike and harmonic wash with a 3-pass DAG: [120, 48] uint8 quantized spectrogram + 8B/frame binary listening-state stream, reduced-listening auditum.acoulogy/1 morphology, and causal ear_swarm synthesis."
+    },
+    {
+      "id": "demo-03-clap-embedding-kinship",
+      "title": "03 · CLAP 512d Embedding & Acoustic Kinship (Non-Invertible Summary)",
+      "file": "demo-03-clap-embedding-kinship.auditum",
+      "kind": "archive",
+      "bytes": 359996,
+      "sha256": "7dbc8316264272caaeb78755f5a6206bd9ab88484024de0e46605754e2b7bd1c",
+      "genesis_id": "sha256:5476297368edab3cd6c919f33050422b26900489250e33ef76d9bd9d71ca9f24",
+      "head_ids": [
+        "sha256:997d2ed816892e2bb24e412943b7aca0e91777d1e8263b149a1202434e8b2983"
+      ],
+      "projection": "full",
+      "duration_ms": 8000,
+      "layers": 3,
+      "signatures_verified": 0,
+      "features": 1,
+      "profiles": [
+        "auditum.governance/1"
+      ],
+      "recommended_mode": "inscription",
+      "embedding_space_id": "0ae1c2a9613f83539b1b5bb169558b7bc18b0dbe611fde544063c12ef427c420",
+      "summary": "8s warm pentatonic bell sequence carrying an L2-normalized 512-dimensional headerless float32 embedding with canonical JCS embedding_space identity, reconstructability: non_invertible_summary, mode_frame, and verified input_rendition."
+    },
+    {
+      "id": "demo-04-signed-policy-custody",
+      "title": "04 · Signed Policy & Custody Chain (Ed25519, auditum.policy/1 & Timestamps)",
+      "file": "demo-04-signed-policy-custody.auditum",
+      "kind": "archive",
+      "bytes": 362420,
+      "sha256": "5283a585832b271af96468fefdf91e43c8402e58a98c58fc4c2ed1d2889edaad",
+      "genesis_id": "sha256:ce73ef0ac002b80803e06eda236b8ebe75014e277e0a392019878c587d84fd9c",
+      "head_ids": [
+        "sha256:b3df367ed44e296aa1251d5aa470705293501a9cb55b34f0eceab882a8bf7027"
+      ],
+      "projection": "full",
+      "duration_ms": 8000,
+      "layers": 4,
+      "signatures_verified": 4,
+      "features": 0,
+      "profiles": [
+        "auditum.governance/1"
+      ],
+      "recommended_mode": "trajectory",
+      "policy_id": "custody:calibration-showcase-v1",
+      "policy_conformance": "conformant",
+      "current_snapshot": true,
+      "summary": "8s acoustic calibration tone and speech-free cadence sequence with 4 verified Ed25519 signatures + RFC 3161 timestamp metadata, Mode B compiled auditum.policy/1 disclosure, policy_layer_ids ancestor proof, and signed sole-head snapshot attestation."
+    },
+    {
+      "id": "demo-05-playing-absence-refusal",
+      "title": "05 · Playing Absence (Zero-Audio Pre-Capture Refusal & Coded Silence)",
+      "file": "demo-05-playing-absence-refusal.auditum",
+      "kind": "archive",
+      "bytes": 4046,
+      "sha256": "351ca18d8f3118870f7e6b1f6106c1656166caed6b11ca5d3d7b11267cd1771a",
+      "genesis_id": "sha256:434270b72ec99875601adab09e540e236910e0e776af0e6fcc10e9b331af2d69",
+      "head_ids": [
+        "sha256:51476f9aa66f996c99b55715bb4ca10c547e83928ed82e552aaef3ccaab39602"
+      ],
+      "projection": "absent",
+      "duration_ms": 0,
+      "layers": 4,
+      "signatures_verified": 0,
+      "features": 0,
+      "profiles": [
+        "auditum.governance/1"
+      ],
+      "recommended_mode": "absence",
+      "policy_id": "covenant:quiet-hours-speech-privacy-v1",
+      "external_policy_file": "quiet-hours.listening.md",
+      "policy_conformance": "conformant",
+      "summary": "Zero-audio-byte encounter demonstrating pre-capture governance refusal and coded-silence route_decision under an external quiet-hours and speech-privacy LISTENING.md policy (Mode A high-opacity verification)."
+    }
+  ],
+  "collections": [
+    {
+      "id": "demo-06-listening-score",
+      "title": "06 · Listening Score Collection (Coded Silence & Surface Absence)",
+      "file": "demo-06-listening-score.collection.json",
+      "kind": "collection",
+      "collection_kind": "listening_score",
+      "collection_id": "showcase:dawn-to-silence-score-2026",
+      "bytes": 7228,
+      "sha256": "8f3efc42e10cbde1e60ce103f06c3d23ea3c3710b34fd81fbb631197e0311376",
+      "duration_ms": 34500,
+      "members": 5,
+      "summary": "Tier 2 auditum.collection/1 listening score combining sound, listening, text, and coded_silence tracks with honest surface_absence handling for a withheld member."
+    },
+    {
+      "id": "demo-07-session-weave",
+      "title": "07 · Session Weave Collection (Moves, Ties & Forgotten/Withheld Members)",
+      "file": "demo-07-session-weave.collection.json",
+      "kind": "collection",
+      "collection_kind": "session_weave",
+      "collection_id": "showcase:multi-role-session-weave-2026",
+      "bytes": 7880,
+      "sha256": "5dd42a50e2263ea9d2f31826ee890d35d16ab1059449e06aef2f9b435c969448",
+      "members": 7,
+      "moves": 6,
+      "ties": 4,
+      "summary": "Tier 2 auditum.collection/1 session weave tracking multi-role moves, cross-encounter ties, and explicit forgotten/withheld members."
+    }
+  ]
+}

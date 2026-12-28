@@ -49,6 +49,7 @@ AUDITUM_E_DISCLOSURE_INVALID = "AUDITUM_E_DISCLOSURE_INVALID"
 AUDITUM_E_SIGNATURE_INVALID_FORMAT = "AUDITUM_E_SIGNATURE_INVALID_FORMAT"
 AUDITUM_E_CRYPTO_UNAVAILABLE = "AUDITUM_E_CRYPTO_UNAVAILABLE"
 AUDITUM_E_MARKDOWN_INVALID = "AUDITUM_E_MARKDOWN_INVALID"
+AUDITUM_E_POLICY_VIOLATION = "AUDITUM_E_POLICY_VIOLATION"
 
 
 class AuditumError(Exception):
@@ -110,6 +111,7 @@ class VerificationReport:
     authenticated_media: list[str] = field(default_factory=list)
     verified_targets: list[str] = field(default_factory=list)
     current_snapshot: bool = False
+    policy_conformance: dict[str, Any] | None = None
 
     @property
     def error_codes(self) -> list[str]:
@@ -121,7 +123,7 @@ class VerificationReport:
             raise AuditumError(first.code, first.message, path=first.path)
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "ok": self.ok,
             "assurance": self.assurance,
             "pruning": self.pruning,
@@ -142,3 +144,6 @@ class VerificationReport:
             "projection": self.manifest.get("projection") if self.manifest else None,
             "profiles": self.manifest.get("profiles") if self.manifest else None,
         }
+        if self.policy_conformance is not None:
+            out["policy_conformance"] = self.policy_conformance
+        return out
