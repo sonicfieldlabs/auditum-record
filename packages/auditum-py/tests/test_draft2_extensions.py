@@ -581,3 +581,28 @@ def test_draft2_conformance_regressions(tmp_path: Path) -> None:
     }
     with pytest.raises(a.AuditumError):
         a.validate_collection(dup_reason_col)
+
+    # Structured-suffix JSON MIME without media type separator ("bogus+json") rejected
+    bj_dir, _, bj_gid = a.init_bundle(tmp_path / "bogus-json-mime.auditum.d", subject="BogusJsonMime", projection="absent")
+    bj_raw = b"{}"
+    with pytest.raises(a.AuditumError) as exc_bj:
+        a.append_layer(
+            bj_dir,
+            {
+                "kind": "observation",
+                "listener": {"type": "model", "id": "m"},
+                "time_basis": "unanchored",
+                "feature_refs": [
+                    {
+                        "sha256": hashlib.sha256(bj_raw).hexdigest(),
+                        "mime": "bogus+json",
+                        "kind": "metadata",
+                        "dtype": "json",
+                    }
+                ],
+                "tiers": [],
+            },
+            parent_ids=[bj_gid],
+            features=[(bj_raw, "json", "bogus+json")],
+        )
+    assert exc_bj.value.code == a.AUDITUM_E_INVALID_LAYER

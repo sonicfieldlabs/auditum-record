@@ -11,6 +11,7 @@
 import {
   AUDITUM_ERRORS,
   AuditumError,
+  canonicalizeJcs,
   evaluateScoreAtTime,
   hasProseSuppressionRule,
   readZipArchive,
@@ -467,10 +468,27 @@ function summarizeFeatureArtifact(
   mime: string,
   kind: string | null,
   dtype: FeatureDtype | null = null,
+  ambiguous: boolean = false,
 ): FeatureArtifactModel {
   let parsedJson: unknown = null;
   let numericPreview: number[] = [];
-  let summary = `${bytes.byteLength} bytes (${mime})`;
+  let summary = ambiguous
+    ? `${bytes.byteLength} bytes (${mime}, multiple conflicting feature declarations)`
+    : `${bytes.byteLength} bytes (${mime})`;
+
+  if (ambiguous) {
+    return {
+      path,
+      sha256,
+      mime,
+      byteLength: bytes.byteLength,
+      kind,
+      embeddingSpace: null,
+      parsedJson,
+      numericPreview,
+      summary,
+    };
+  }
 
   if (dtype === "json" || (dtype === null && (mime.includes("json") || path.endsWith(".json")))) {
     try {
@@ -511,13 +529,26 @@ function summarizeFeatureArtifact(
     const preview: number[] = [];
     const total = Math.floor(bytes.byteLength / 4);
     const count = Math.min(64, total);
+    const explicitFloat32 = dtype === "float32" || path.endsWith(".f32");
+    let allFinite = true;
     for (let i = 0; i < count; i++) {
       const v = view.getFloat32(i * 4, true);
-      if (Number.isFinite(v) && Math.abs(v) < 1e9) {
+      if (explicitFloat32) {
+        if (!Number.isFinite(v)) {
+          allFinite = false;
+          break;
+        }
+        preview.push(Number(v.toPrecision(7)));
+      } else if (Number.isFinite(v) && Math.abs(v) < 1e9) {
         preview.push(Number(v.toFixed(4)));
       }
     }
-    if (dtype === "float32" || path.endsWith(".f32") || preview.length >= 4) {
+    if (explicitFloat32) {
+      if (allFinite) {
+        numericPreview = preview;
+      }
+      summary = `Binary feature vector (${bytes.byteLength} bytes, ${total} float32 slots)`;
+    } else if (preview.length >= 4) {
       numericPreview = preview;
       summary = `Binary feature vector (${bytes.byteLength} bytes, ${total} float32 slots)`;
     }
@@ -817,6 +848,8 @@ export async function openAuditumSession(
   const featureMetaByPath = new Map<string, string>();
   const featureDtypeByPath = new Map<string, FeatureDtype>();
   const featureSpaceByPath = new Map<string, EmbeddingSpace>();
+  const featureSpaceJcsByPath = new Map<string, string>();
+  const featureConflictByPath = new Set<string>();
   const featurePathsBySha = new Map<string, string[]>();
   for (const [p, meta] of Object.entries(manifest.entries)) {
     if (meta.role === "feature") {
@@ -944,12 +977,26 @@ export async function openAuditumSession(
         );
         if (matched.length === 1) {
           const mp = matched[0]!;
-          featureMetaByPath.set(mp, f.kind);
+          if (!featureMetaByPath.has(mp)) {
+            featureMetaByPath.set(mp, f.kind);
+          }
           if (f.dtype) {
-            featureDtypeByPath.set(mp, f.dtype);
+            const prevDtype = featureDtypeByPath.get(mp);
+            if (prevDtype && prevDtype !== f.dtype) {
+              featureConflictByPath.add(mp);
+            } else {
+              featureDtypeByPath.set(mp, f.dtype);
+            }
           }
           if (f.embedding_space) {
-            featureSpaceByPath.set(mp, f.embedding_space);
+            const spaceJcs = canonicalizeJcs(f.embedding_space);
+            const prevJcs = featureSpaceJcsByPath.get(mp);
+            if (prevJcs && prevJcs !== spaceJcs) {
+              featureConflictByPath.add(mp);
+            } else {
+              featureSpaceJcsByPath.set(mp, spaceJcs);
+              featureSpaceByPath.set(mp, f.embedding_space);
+            }
           }
         }
       }
@@ -1312,10 +1359,11 @@ export async function openAuditumSession(
     if (!raw) {
       continue;
     }
+    const ambiguous = featureConflictByPath.has(path);
     const kind = featureMetaByPath.get(path) ?? null;
-    const dtype = featureDtypeByPath.get(path) ?? null;
-    const embeddingSpace = featureSpaceByPath.get(path) ?? null;
-    const baseFeat = summarizeFeatureArtifact(path, raw, meta.sha256, meta.media_type, kind, dtype);
+    const dtype = ambiguous ? null : (featureDtypeByPath.get(path) ?? null);
+    const embeddingSpace = ambiguous ? null : (featureSpaceByPath.get(path) ?? null);
+    const baseFeat = summarizeFeatureArtifact(path, raw, meta.sha256, meta.media_type, kind, dtype, ambiguous);
     features.push({
       ...baseFeat,
       embeddingSpace,

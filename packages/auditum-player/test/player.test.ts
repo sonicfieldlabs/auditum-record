@@ -1056,4 +1056,73 @@ test("draft2 player regressions: claim permissions, abstention, modelPasses, MIM
   assert.ok(i16Sess.features[0]!.summary.includes("8 int16 slots"));
   assert.equal(i16Sess.features[0]!.summary.includes("float32"), false);
   assert.deepEqual(i16Sess.features[0]!.numericPreview, [100, 200, 300, 400, 500, 600, 700, 800]);
+
+  // Conflicting refs (int16 vs float32) to same 16-byte artifact suppress ambiguous preview order-independently
+  const conflictArc = await packAuditum({
+    projection: "absent",
+    layers: [
+      enc,
+      {
+        schema: "auditum.layer/1",
+        kind: "observation",
+        parent_ids: [gid],
+        created_at: "2026-12-28T15:00:06Z",
+        listener: { type: "model", id: "model:conflict" },
+        time_basis: "unanchored",
+        feature_refs: [
+          {
+            sha256: i16Sha,
+            mime: "application/octet-stream",
+            kind: "embedding",
+            path: i16Path,
+            dtype: "int16",
+            embedding_space: { ...space, dimensions: 8 },
+          },
+          {
+            sha256: i16Sha,
+            mime: "application/octet-stream",
+            kind: "raw_f32",
+            path: i16Path,
+            dtype: "float32",
+          },
+        ],
+        tiers: [],
+      },
+    ],
+    media: [],
+    artifacts: [{ path: i16Path, bytes: i16Bytes, mediaType: "application/octet-stream", role: "feature" }],
+  });
+  const conflictSess = await openAuditumSession(conflictArc);
+  assert.equal(conflictSess.valid, true);
+  assert.equal(conflictSess.features[0]!.embeddingSpace, null);
+  assert.deepEqual(conflictSess.features[0]!.numericPreview, []);
+  assert.ok(conflictSess.features[0]!.summary.includes("multiple conflicting feature declarations"));
+
+  // Explicit float32 preserves extreme finite values and exact slot positions ([1e9, 1e-6, -1e9, 0.75])
+  const extF32 = await buildEmbeddingFeature([1e9, 1e-6, -1e9, 0.75], space);
+  const extArc = await packAuditum({
+    projection: "absent",
+    layers: [
+      enc,
+      {
+        schema: "auditum.layer/1",
+        kind: "observation",
+        parent_ids: [gid],
+        created_at: "2026-12-28T15:00:07Z",
+        listener: { type: "model", id: "model:extreme-f32" },
+        time_basis: "unanchored",
+        feature_refs: [extF32.featureRef],
+        tiers: [],
+      },
+    ],
+    media: [],
+    artifacts: [{ path: extF32.path, bytes: extF32.bytes, mediaType: "application/octet-stream", role: "feature" }],
+  });
+  const extSess = await openAuditumSession(extArc);
+  assert.equal(extSess.valid, true);
+  assert.equal(extSess.features[0]!.numericPreview.length, 4);
+  assert.equal(extSess.features[0]!.numericPreview[0], 1e9);
+  assert.ok(Math.abs(extSess.features[0]!.numericPreview[1]! - 1e-6) < 1e-11);
+  assert.equal(extSess.features[0]!.numericPreview[2], -1e9);
+  assert.equal(extSess.features[0]!.numericPreview[3], 0.75);
 });

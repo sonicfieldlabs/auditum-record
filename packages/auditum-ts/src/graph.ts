@@ -380,11 +380,11 @@ export async function checkGraph(
             check(!isF32Path, bad, `Feature dtype ${f.dtype} contradicts .f32 path`);
           }
         } else if (f.dtype === "json") {
-          check(
-            f.mime === "application/json" || f.mime.endsWith("+json"),
-            bad,
-            "Feature dtype json requires JSON MIME",
-          );
+          const mimeL = f.mime.toLowerCase();
+          const validJsonMime =
+            mimeL === "application/json" ||
+            /^[a-z0-9][a-z0-9!#$&^_.-]{0,63}\/[a-z0-9][a-z0-9!#$&^_.+-]{0,63}\+json$/.test(mimeL);
+          check(validJsonMime, bad, "Feature dtype json requires valid JSON MIME");
           check(!isF32Path, bad, "Feature dtype json contradicts .f32 path");
         }
         if (matches.length === 1) {

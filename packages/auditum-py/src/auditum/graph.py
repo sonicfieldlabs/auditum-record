@@ -1,6 +1,7 @@
 """Iterative DAG validation, evidence and host-scoped policy decisions."""
 
 from collections import defaultdict, deque
+import re
 
 from . import errors as E
 from .jcs import sha256_jcs_hex
@@ -276,11 +277,14 @@ def check_graph(m, layers, disclosures, signatures, *, registry=None, approved_p
                 if dtype != "float32":
                     require(not is_f32_path, BAD, f"Feature dtype {dtype} contradicts .f32 path")
             elif dtype == "json":
-                require(
-                    f["mime"] == "application/json" or f["mime"].endswith("+json"),
-                    BAD,
-                    "Feature dtype json requires JSON MIME",
+                mime_l = f["mime"].lower()
+                valid_json_mime = mime_l == "application/json" or bool(
+                    re.fullmatch(
+                        r"[a-z0-9][a-z0-9!#$&^_.-]{0,63}/[a-z0-9][a-z0-9!#$&^_.+-]{0,63}\+json",
+                        mime_l,
+                    )
                 )
+                require(valid_json_mime, BAD, "Feature dtype json requires valid JSON MIME")
                 require(not is_f32_path, BAD, "Feature dtype json contradicts .f32 path")
             if matches:
                 mp = matches[0]

@@ -272,14 +272,16 @@ function sha256Utf8HexSync(text: string): string {
 }
 
 export function compareEmbeddings(a: ExtractedEmbedding, b: ExtractedEmbedding): number | null {
+  let idA: string;
+  let idB: string;
   try {
     validateEmbeddingSpace(a.space);
     validateEmbeddingSpace(b.space);
+    idA = sha256Utf8HexSync(canonicalizeJcs(a.space));
+    idB = sha256Utf8HexSync(canonicalizeJcs(b.space));
   } catch {
     return null;
   }
-  const idA = sha256Utf8HexSync(canonicalizeJcs(a.space));
-  const idB = sha256Utf8HexSync(canonicalizeJcs(b.space));
   if (a.spaceId !== idA || b.spaceId !== idB || idA !== idB || a.space.metric !== "cosine") {
     return null;
   }

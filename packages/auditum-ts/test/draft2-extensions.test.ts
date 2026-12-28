@@ -528,11 +528,42 @@ test("draft2 conformance regressions: absent cues, dtype consistency, immutable 
     );
   }
 
-  // compareEmbeddings rejects matching stale spaceIds AND vectors mismatching declared dimensions
+  // compareEmbeddings rejects matching stale spaceIds, dimension mismatches, AND lone surrogates without throwing
   const staleA: ExtractedEmbedding = { ...ext[0]!, spaceId: "0".repeat(64) };
   assert.equal(compareEmbeddings(staleA, staleA), null);
   const shortA: ExtractedEmbedding = { ...ext[0]!, vector: [1, 0] };
   assert.equal(compareEmbeddings(shortA, shortA), null);
+  const loneSurrogate: ExtractedEmbedding = {
+    ...ext[0]!,
+    space: { ...CLAP_SPACE, model: "bad\uD800model" },
+  };
+  assert.equal(compareEmbeddings(loneSurrogate, loneSurrogate), null);
+
+  // Structured-suffix JSON MIME without separator ("bogus+json") rejected
+  const bjBytes = new TextEncoder().encode("{}");
+  const bjSha = await sha256Hex(bjBytes);
+  await assert.rejects(
+    () =>
+      packAuditum({
+        projection: "absent",
+        layers: [
+          enc,
+          {
+            schema: "auditum.layer/1",
+            kind: "observation",
+            parent_ids: [gid],
+            created_at: "2026-12-28T14:00:05Z",
+            listener: { type: "model", id: "m" },
+            time_basis: "unanchored",
+            feature_refs: [{ sha256: bjSha, mime: "bogus+json", kind: "meta", dtype: "json" }],
+            tiers: [],
+          },
+        ],
+        media: [],
+        artifacts: [{ path: `features/sha256/${bjSha}.json`, bytes: bjBytes, mediaType: "bogus+json", role: "feature" }],
+      }),
+    (err: unknown) => err instanceof AuditumError && err.code === AUDITUM_ERRORS.INVALID_LAYER,
+  );
 
   // Conflicting absence_reason on duplicate member rejected
   assert.throws(
