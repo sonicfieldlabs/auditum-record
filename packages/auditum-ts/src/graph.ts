@@ -1181,6 +1181,33 @@ export function requireContext(ctx: ExportContext) {
     "ExportContext.policies must be a list of policies",
   );
   check(
+    ctx?.local_only === undefined || typeof ctx.local_only === "boolean",
+    deny,
+    "ExportContext.local_only must be a boolean",
+  );
+  check(
+    ctx?.allowUnverifiedExternalPolicy === undefined ||
+      typeof ctx.allowUnverifiedExternalPolicy === "boolean",
+    deny,
+    "ExportContext.allowUnverifiedExternalPolicy must be a boolean",
+  );
+  const rawCtx = ctx as unknown as Record<string, unknown> | undefined;
+  check(
+    rawCtx?.allow_unverified_external_policy === undefined ||
+      typeof rawCtx.allow_unverified_external_policy === "boolean",
+    deny,
+    "ExportContext.allow_unverified_external_policy must be a boolean",
+  );
+  if (ctx?.local_only === true) {
+    check(
+      ctx.destination_audience === "local" ||
+        ctx.destination_audience === "local_only" ||
+        ctx.destination_audience === "local-only",
+      deny,
+      "local_only requires a local destination_audience",
+    );
+  }
+  check(
     !ctx?.approved_receipts?.some((k) => ctx.rejected_receipts?.includes(k)),
     deny,
     "Contradictory decisions",
@@ -1274,10 +1301,10 @@ export async function authorize(result: VerificationResult, ctx: ExportContext):
     (l) => l.kind === "governance" && l.subtype === "policy_ref",
   );
   const isLocalDest =
-    ctx.local_only === true ||
-    ctx.destination_audience === "local" ||
-    ctx.destination_audience === "local_only" ||
-    ctx.destination_audience === "local-only";
+    (ctx.destination_audience === "local" ||
+      ctx.destination_audience === "local_only" ||
+      ctx.destination_audience === "local-only") &&
+    ctx.local_only !== false;
   const governingPolicies = await collectGoverningPolicies(
     layers,
     result.disclosures ?? new Map(),

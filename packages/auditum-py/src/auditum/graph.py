@@ -850,6 +850,19 @@ def check_context(ctx):
             DENY,
             "ExportContext.policies must be a list of policies",
         )
+    for bk in ("local_only", "allow_unverified_external_policy"):
+        if bk in ctx:
+            require(
+                isinstance(ctx[bk], bool),
+                DENY,
+                f"ExportContext.{bk} must be a boolean",
+            )
+    if ctx.get("local_only") is True:
+        require(
+            ctx.get("destination_audience") in ("local", "local_only", "local-only"),
+            DENY,
+            "local_only requires a local destination_audience",
+        )
     require(
         not set(ctx.get("approved_receipts", [])).intersection(ctx.get("rejected_receipts", [])),
         DENY,
@@ -934,10 +947,9 @@ def authorize(
         for l in layers.values()
     )
     dest_aud = ctx["destination_audience"]
-    is_local_dest = ctx.get("local_only") is True or dest_aud in (
-        "local",
-        "local_only",
-        "local-only",
+    is_local_dest = (
+        dest_aud in ("local", "local_only", "local-only")
+        and ctx.get("local_only") is not False
     )
     if ctx_policies or has_mode_b or has_policy_ref:
         pol_report = evaluate_policy_conformance(

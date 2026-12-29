@@ -308,8 +308,21 @@ def authorize_export(path, context, *, limits=DEFAULT_LIMITS, **kwargs):
         kwargs["policies"] = combined_policies
         if isinstance(effective_context, dict):
             effective_context["policies"] = combined_policies
-    if kw_allow_unv is not None and isinstance(effective_context, dict):
-        effective_context["allow_unverified_external_policy"] = bool(kw_allow_unv)
+    if kw_allow_unv is not None:
+        require(
+            isinstance(kw_allow_unv, bool),
+            AUDITUM_E_MISSING_MEDIA_RELEASE,
+            "allow_unverified_external_policy must be a boolean",
+        )
+        if isinstance(effective_context, dict):
+            if "allow_unverified_external_policy" in effective_context:
+                ctx_allow_unv = effective_context["allow_unverified_external_policy"]
+                require(
+                    isinstance(ctx_allow_unv, bool) and ctx_allow_unv is kw_allow_unv,
+                    AUDITUM_E_MISSING_MEDIA_RELEASE,
+                    "Conflicting or invalid allow_unverified_external_policy",
+                )
+            effective_context["allow_unverified_external_policy"] = kw_allow_unv
     container = load_container(path, limits=limits)
     report = verify_container(container, limits=limits, **kwargs)
     report.raise_if_invalid()

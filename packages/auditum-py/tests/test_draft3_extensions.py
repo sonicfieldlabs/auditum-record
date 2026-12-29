@@ -2528,7 +2528,32 @@ constraints:
         assert "Unverified policy_ref" in exc_unv.value.message
         # Local-only export succeeds without resolving external policy_ref
         assert a.authorize_export(bdir, {**base_ctx, "destination_audience": "local"}) is True
-        assert a.authorize_export(bdir, {**base_ctx, "destination_audience": "partner", "local_only": True}) is True
+        assert a.authorize_export(bdir, {**base_ctx, "destination_audience": "local", "local_only": True}) is True
+        # Contradictory local_only=True with non-local audience MUST fail closed
+        for bad_aud in ("public", "partner"):
+            with pytest.raises(a.AuditumError) as exc_loc:
+                a.authorize_export(bdir, {**base_ctx, "destination_audience": bad_aud, "local_only": True})
+            assert exc_loc.value.code == a.AUDITUM_E_MISSING_MEDIA_RELEASE
+        # Explicit local_only=False on local destination still enforces unverified policy_ref
+        with pytest.raises(a.AuditumError) as exc_loc_false:
+            a.authorize_export(bdir, {**base_ctx, "destination_audience": "local", "local_only": False})
+        assert exc_loc_false.value.code == a.AUDITUM_E_POLICY_VIOLATION
+        # Non-boolean allow_unverified_external_policy MUST fail closed (never bool("false") -> True)
+        for bad_flag in ("false", "true", 1, 0):
+            with pytest.raises(a.AuditumError) as exc_bad_kw:
+                a.authorize_export(bdir, base_ctx, allow_unverified_external_policy=bad_flag)
+            assert exc_bad_kw.value.code == a.AUDITUM_E_MISSING_MEDIA_RELEASE
+            with pytest.raises(a.AuditumError) as exc_bad_ctx:
+                a.authorize_export(bdir, {**base_ctx, "allow_unverified_external_policy": bad_flag})
+            assert exc_bad_ctx.value.code == a.AUDITUM_E_MISSING_MEDIA_RELEASE
+        # Conflicting context vs kwarg allow_unverified_external_policy MUST fail closed
+        with pytest.raises(a.AuditumError) as exc_conf:
+            a.authorize_export(
+                bdir,
+                {**base_ctx, "allow_unverified_external_policy": True},
+                allow_unverified_external_policy=False,
+            )
+        assert exc_conf.value.code == a.AUDITUM_E_MISSING_MEDIA_RELEASE
         # Explicit opt-in flag succeeds for non-local export
         assert a.authorize_export(bdir, {**base_ctx, "allow_unverified_external_policy": True}) is True
         assert a.authorize_export(bdir, base_ctx, allow_unverified_external_policy=True) is True
@@ -2827,3 +2852,30 @@ constraints:
         )
     assert exc_seal.value.code == a.AUDITUM_E_POLICY_VIOLATION
     assert not out_ref.exists()
+
+
+def test_nested_shorthand_alias_conflicts_rejected() -> None:
+    nested_conflict_blocks = [
+        # speech_free alongside require_speech_free (contradictory and redundant)
+        '```listening-controls-v1\n{"policy_id":"pol:nested-1","media_policy":{"require_speech_free":true,"speech_free":false}}\n```\n',
+        '```listening-controls-v1\n{"policy_id":"pol:nested-2","media":{"require_speech_free":false,"speech_free":true}}\n```\n',
+        '```listening-controls-v1\n{"policy_id":"pol:nested-3","media_policy":{"require_speech_free":true,"speech_free":true}}\n```\n',
+        # retain_audio alongside allowed_statuses
+        '```listening-controls-v1\n{"policy_id":"pol:nested-4","media_policy":{"allowed_statuses":["embedded"],"retain_audio":false}}\n```\n',
+        '```listening-controls-v1\n{"policy_id":"pol:nested-5","media":{"allowed_statuses":["absent"],"retain_audio":true}}\n```\n',
+        # no_untyped_prose alongside forbid_public_prose
+        '```listening-controls-v1\n{"policy_id":"pol:nested-6","redaction_policy":{"forbid_public_prose":false,"no_untyped_prose":true}}\n```\n',
+        '```listening-controls-v1\n{"policy_id":"pol:nested-7","redaction":{"forbid_public_prose":true,"no_untyped_prose":false}}\n```\n',
+        '```listening-controls-v1\n{"policy_id":"pol:nested-8","redaction_policy":{"forbid_public_prose":true,"no_untyped_prose":true}}\n```\n',
+    ]
+    for md in nested_conflict_blocks:
+        with pytest.raises(ValueError, match="Conflicting alias keys"):
+            a.compile_listening_markdown(md)
+
+    # Standalone shorthand aliases still compile accurately
+    c_sf = a.compile_listening_markdown(
+        '```listening-controls-v1\n{"policy_id":"pol:ok-sf","media":{"speech_free":true,"retain_audio":false},"redaction":{"no_untyped_prose":false}}\n```\n'
+    )
+    assert c_sf["policy"]["constraints"]["media_policy"]["require_speech_free"] is True
+    assert c_sf["policy"]["constraints"]["media_policy"]["allowed_statuses"] == ["ephemeral_local", "withheld", "absent"]
+    assert c_sf["policy"]["constraints"]["redaction_policy"]["forbid_public_prose"] is False

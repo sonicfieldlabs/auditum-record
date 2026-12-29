@@ -637,13 +637,20 @@ def _normalize_constraints(raw_cfg: Mapping[str, Any], grammar: str) -> tuple[st
         if is_controls and "retain_audio" in mp_obj:
             if not isinstance(mp_obj["retain_audio"], bool):
                 raise ValueError("media_policy.retain_audio must be boolean")
-            if mp_obj["retain_audio"] is False and "allowed_statuses" not in mp:
+            if "allowed_statuses" in mp_obj:
+                raise ValueError(
+                    "Conflicting alias keys in media_policy: allowed_statuses, retain_audio"
+                )
+            if mp_obj["retain_audio"] is False:
                 mp["allowed_statuses"] = ["ephemeral_local", "withheld", "absent"]
         if is_controls and "speech_free" in mp_obj:
             if not isinstance(mp_obj["speech_free"], bool):
                 raise ValueError("media_policy.speech_free must be boolean")
-            if "require_speech_free" not in mp:
-                mp["require_speech_free"] = mp_obj["speech_free"]
+            if "require_speech_free" in mp_obj:
+                raise ValueError(
+                    "Conflicting alias keys in media_policy: require_speech_free, speech_free"
+                )
+            mp["require_speech_free"] = mp_obj["speech_free"]
         if mp:
             constraints["media_policy"] = mp
 
@@ -695,8 +702,11 @@ def _normalize_constraints(raw_cfg: Mapping[str, Any], grammar: str) -> tuple[st
         if is_controls and "no_untyped_prose" in rp_obj:
             if not isinstance(rp_obj["no_untyped_prose"], bool):
                 raise ValueError("redaction_policy.no_untyped_prose must be boolean")
-            if rp_obj["no_untyped_prose"] is True and "forbid_public_prose" not in rp:
-                rp["forbid_public_prose"] = True
+            if "forbid_public_prose" in rp_obj:
+                raise ValueError(
+                    "Conflicting alias keys in redaction_policy: forbid_public_prose, no_untyped_prose"
+                )
+            rp["forbid_public_prose"] = rp_obj["no_untyped_prose"]
         for lk in ("isolate_categories", "allowed_projections", "allowed_audiences", "denied_audiences"):
             if lk in rp_obj:
                 rp[lk] = _require_list(rp_obj[lk], f"redaction_policy.{lk}")

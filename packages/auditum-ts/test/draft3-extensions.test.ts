@@ -3201,7 +3201,33 @@ test("re-audit regressions (#2/#10, #5, #7, #15): unverified policy_ref fail-clo
       err.message.includes("Unverified policy_ref"),
   );
   assert.equal(await authorizeExport(strippedRes.bytes, { ...baseCtx, destination_audience: "local" }), true);
-  assert.equal(await authorizeExport(strippedRes.bytes, { ...baseCtx, local_only: true }), true);
+  assert.equal(
+    await authorizeExport(strippedRes.bytes, { ...baseCtx, destination_audience: "local", local_only: true }),
+    true,
+  );
+  // Contradictory local_only: true with non-local audience MUST fail closed
+  for (const badAud of ["public", "partner"]) {
+    await assert.rejects(
+      () => authorizeExport(strippedRes.bytes, { ...baseCtx, destination_audience: badAud, local_only: true }),
+      (err: unknown) => err instanceof AuditumError && err.code === AUDITUM_ERRORS.MISSING_MEDIA_RELEASE,
+    );
+  }
+  // Explicit local_only: false on local destination still refuses unverified policy_ref
+  await assert.rejects(
+    () => authorizeExport(strippedRes.bytes, { ...baseCtx, destination_audience: "local", local_only: false }),
+    (err: unknown) => err instanceof AuditumError && err.code === AUDITUM_ERRORS.POLICY_VIOLATION,
+  );
+  // Non-boolean allowUnverifiedExternalPolicy MUST fail closed
+  for (const badFlag of ["false", "true", 1, 0]) {
+    await assert.rejects(
+      () =>
+        authorizeExport(strippedRes.bytes, {
+          ...baseCtx,
+          allowUnverifiedExternalPolicy: badFlag as unknown as boolean,
+        }),
+      (err: unknown) => err instanceof AuditumError && err.code === AUDITUM_ERRORS.MISSING_MEDIA_RELEASE,
+    );
+  }
   assert.equal(
     await authorizeExport(strippedRes.bytes, { ...baseCtx, allowUnverifiedExternalPolicy: true }),
     true,
@@ -3450,4 +3476,28 @@ test("re-audit regressions (#2/#10, #5, #7, #15): unverified policy_ref fail-clo
     (err: unknown) => err instanceof AuditumError && err.code === AUDITUM_ERRORS.INVALID_SIGNATURE,
   );
   assert.equal((await verifyCollection(tamperedCol, { verifySignatures: false })).collection_id, "col:verify-sig-test");
+
+  // Nested shorthand alias conflicts MUST fail closed
+  const nestedConflicts = [
+    '```listening-controls-v1\n{"policy_id":"pol:nc-1","media_policy":{"require_speech_free":true,"speech_free":false}}\n```\n',
+    '```listening-controls-v1\n{"policy_id":"pol:nc-2","media":{"require_speech_free":false,"speech_free":true}}\n```\n',
+    '```listening-controls-v1\n{"policy_id":"pol:nc-3","media_policy":{"require_speech_free":true,"speech_free":true}}\n```\n',
+    '```listening-controls-v1\n{"policy_id":"pol:nc-4","media_policy":{"allowed_statuses":["embedded"],"retain_audio":false}}\n```\n',
+    '```listening-controls-v1\n{"policy_id":"pol:nc-5","media":{"allowed_statuses":["absent"],"retain_audio":true}}\n```\n',
+    '```listening-controls-v1\n{"policy_id":"pol:nc-6","redaction_policy":{"forbid_public_prose":false,"no_untyped_prose":true}}\n```\n',
+    '```listening-controls-v1\n{"policy_id":"pol:nc-7","redaction":{"forbid_public_prose":true,"no_untyped_prose":false}}\n```\n',
+    '```listening-controls-v1\n{"policy_id":"pol:nc-8","redaction_policy":{"forbid_public_prose":true,"no_untyped_prose":true}}\n```\n',
+  ];
+  for (const md of nestedConflicts) {
+    await assert.rejects(
+      () => compileListeningMarkdown(md),
+      (err: unknown) => err instanceof AuditumError && err.code === AUDITUM_ERRORS.POLICY_VIOLATION,
+    );
+  }
+  const okNested = await compileListeningMarkdown(
+    '```listening-controls-v1\n{"policy_id":"pol:nc-ok","media":{"speech_free":true,"retain_audio":false},"redaction":{"no_untyped_prose":false}}\n```\n',
+  );
+  assert.equal(okNested.policy.constraints.media_policy?.require_speech_free, true);
+  assert.deepEqual(okNested.policy.constraints.media_policy?.allowed_statuses, ["ephemeral_local", "withheld", "absent"]);
+  assert.equal(okNested.policy.constraints.redaction_policy?.forbid_public_prose, false);
 });

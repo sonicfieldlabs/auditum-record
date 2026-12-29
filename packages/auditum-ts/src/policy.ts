@@ -899,7 +899,13 @@ function normalizeConstraints(
       if (typeof rawMp.retain_audio !== "boolean") {
         throw new AuditumError(E.POLICY_VIOLATION, "media_policy.retain_audio must be boolean");
       }
-      if (rawMp.retain_audio === false && !Object.hasOwn(mp, "allowed_statuses")) {
+      if (Object.hasOwn(rawMp, "allowed_statuses")) {
+        throw new AuditumError(
+          E.POLICY_VIOLATION,
+          "Conflicting alias keys in media_policy: allowed_statuses, retain_audio",
+        );
+      }
+      if (rawMp.retain_audio === false) {
         mp.allowed_statuses = ["ephemeral_local", "withheld", "absent"];
       }
     }
@@ -907,9 +913,13 @@ function normalizeConstraints(
       if (typeof rawMp.speech_free !== "boolean") {
         throw new AuditumError(E.POLICY_VIOLATION, "media_policy.speech_free must be boolean");
       }
-      if (!Object.hasOwn(mp, "require_speech_free")) {
-        mp.require_speech_free = rawMp.speech_free;
+      if (Object.hasOwn(rawMp, "require_speech_free")) {
+        throw new AuditumError(
+          E.POLICY_VIOLATION,
+          "Conflicting alias keys in media_policy: require_speech_free, speech_free",
+        );
       }
+      mp.require_speech_free = rawMp.speech_free;
     }
     if (Object.keys(mp).length > 0) constraints.media_policy = mp;
   }
@@ -997,9 +1007,13 @@ function normalizeConstraints(
           "redaction_policy.no_untyped_prose must be boolean",
         );
       }
-      if (rawRp.no_untyped_prose === true && !Object.hasOwn(rp, "forbid_public_prose")) {
-        rp.forbid_public_prose = true;
+      if (Object.hasOwn(rawRp, "forbid_public_prose")) {
+        throw new AuditumError(
+          E.POLICY_VIOLATION,
+          "Conflicting alias keys in redaction_policy: forbid_public_prose, no_untyped_prose",
+        );
       }
+      rp.forbid_public_prose = rawRp.no_untyped_prose;
     }
     if (Object.keys(rp).length > 0) constraints.redaction_policy = rp;
   }
