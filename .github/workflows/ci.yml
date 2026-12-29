@@ -37,6 +37,9 @@ jobs:
         with:
           node-version: "22"
 
+      - name: Install xmllint for OS standards XML validation
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends libxml2-utils
+
       - name: Verify embedded schemas are synchronized
         run: python3 conformance/embed_schemas.py --check
 
