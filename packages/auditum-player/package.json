@@ -63,6 +63,6 @@
     "@auditum/core": "^0.3.0"
   },
   "devDependencies": {
-    "typescript": "^5.8.0"
+    "typescript": "^7.1.2"
   }
 }
