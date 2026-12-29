@@ -4,7 +4,8 @@
  * using tsc with zero external bundlers.
  *
  * Copies `@auditum/core/dist/*.js` into `dist/web/vendor/auditum-core/` (resolved via
- * browser `<script type="importmap">` in `index.html`), copies showcase `demos/` into
+ * browser `<script type="importmap">` in `index.html`), bundles local fonts and licenses,
+ * copies showcase `demos/` into
  * `dist/web/demos/`, and populates `dist/web/sw.js` with the exact generated `SHELL_ASSETS`.
  */
 import { execFileSync } from "node:child_process";
@@ -138,6 +139,15 @@ for (const name of fs.readdirSync(publicDir)) {
   }
 }
 
+const fontDir = path.join(publicDir, "fonts");
+const fontFiles = fs.readdirSync(fontDir)
+  .filter((name) => name.endsWith(".woff2") || name.endsWith("-LICENSE.txt"))
+  .sort();
+fs.mkdirSync(path.join(webDir, "fonts"));
+for (const name of fontFiles) {
+  fs.copyFileSync(path.join(fontDir, name), path.join(webDir, "fonts", name));
+}
+
 const playerJsCount = copyRuntimeFiles(distDir, path.join(webDir, "dist"));
 const vendorDir = path.join(webDir, "vendor/auditum-core");
 const vendorJsCount = copyRuntimeFiles(coreDistDir, vendorDir);
@@ -149,13 +159,14 @@ if (!indexHtml.includes('"@auditum/core": "./vendor/auditum-core/index.js"')) {
   throw new Error("dist/web/index.html is missing the @auditum/core browser importmap.");
 }
 
-// Populate dist/web/sw.js with all compiled executable JS modules for full offline PWA boot.
+// Precache the static interface, including the typefaces and their licenses.
 const shellAssets = [
   "./",
   "./index.html",
   "./styles.css",
   "./manifest.webmanifest",
   "./icon.svg",
+  ...fontFiles.map((name) => `./fonts/${name}`),
   ...collectJsAssets(path.join(webDir, "dist"), "./dist"),
   ...collectJsAssets(vendorDir, "./vendor/auditum-core"),
 ];

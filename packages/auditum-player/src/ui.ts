@@ -104,7 +104,7 @@ export const SAMPLE_SPECIMENS: ReadonlyArray<SampleSpecimenDef> = [
     id: "demo-04",
     label: "04 · Signed Custody",
     path: "./demos/demo-04-signed-policy-custody.auditum",
-    hint: "8s WAV · 4× Ed25519 · Policy",
+    hint: "8s WAV · 5× Ed25519 · Policy",
     kind: "archive",
   },
   {
@@ -162,6 +162,18 @@ function clear(node: Element): void {
   }
 }
 
+function makeInteractive(node: HTMLElement | SVGElement, activate: () => void): void {
+  node.setAttribute("role", "button");
+  node.setAttribute("tabindex", "0");
+  node.addEventListener("click", activate);
+  node.addEventListener("keydown", (event) => {
+    if (event instanceof KeyboardEvent && (event.key === "Enter" || event.key === " ")) {
+      event.preventDefault();
+      activate();
+    }
+  });
+}
+
 function formatMs(ms: number): string {
   const safe = Math.max(0, Math.round(ms));
   const totalSec = Math.floor(safe / 1000);
@@ -182,6 +194,11 @@ function formatBytes(n: number | null): string {
     return `${(n / 1024).toFixed(1)} KiB`;
   }
   return `${(n / (1024 * 1024)).toFixed(2)} MiB`;
+}
+
+// Only typeset the heading. The session and canonical content retain the source title.
+function displayTitle(title: string): string {
+  return title.replaceAll(" \u2014 ", " · ");
 }
 
 function isCollectionPath(nameOrUrl: string): boolean {
@@ -259,6 +276,36 @@ export function mountAuditumPlayer(): void {
     return;
   }
 
+  const themeToggle = document.getElementById("theme-toggle");
+  if (themeToggle) {
+    const key = "auditum-player-theme";
+    const html = document.documentElement;
+    const themeColor = document.querySelector('meta[name="theme-color"]');
+    const applyTheme = (theme: "light" | "dark") => {
+      const light = theme === "light";
+      html.dataset.theme = theme;
+      themeColor?.setAttribute("content", light ? "#ffffff" : "#000000");
+      themeToggle.title = light ? "Switch to dark theme" : "Switch to light theme";
+      themeToggle.setAttribute("aria-label", themeToggle.title);
+    };
+    let initial: "light" | "dark" = "dark";
+    try {
+      if (window.localStorage.getItem(key) === "light") initial = "light";
+    } catch {
+      // Storage can be unavailable in private or sandboxed contexts.
+    }
+    applyTheme(initial);
+    themeToggle.addEventListener("click", () => {
+      const theme = html.dataset.theme === "light" ? "dark" : "light";
+      applyTheme(theme);
+      try {
+        window.localStorage.setItem(key, theme);
+      } catch {
+        // Keep the active theme for this page even when persistence is blocked.
+      }
+    });
+  }
+
   let session: PlayerSession | null = null;
   let collectionSession: CollectionSession | null = null;
   let activeMode: PlayerMode = "audio";
@@ -332,6 +379,9 @@ export function mountAuditumPlayer(): void {
       btn.classList.toggle("is-active", active);
       if (active) {
         btn.setAttribute("aria-current", "true");
+        if (sampleTray.scrollWidth > sampleTray.clientWidth) {
+          btn.scrollIntoView({ block: "nearest", inline: "center" });
+        }
       } else {
         btn.removeAttribute("aria-current");
       }
@@ -352,7 +402,7 @@ export function mountAuditumPlayer(): void {
   }
 
   function switchMode(nextMode: PlayerMode): void {
-    if (collectionSession) {
+    if (!session || collectionSession) {
       return;
     }
     if (activeMode !== nextMode) {
@@ -364,7 +414,11 @@ export function mountAuditumPlayer(): void {
       }
       activeMode = nextMode;
     }
+    const restoreFocus = document.activeElement && modeBar.contains(document.activeElement);
     renderModeBar();
+    if (restoreFocus) {
+      modeBar.querySelector<HTMLButtonElement>('[aria-pressed="true"]')?.focus({ preventScroll: true });
+    }
     void renderStage();
   }
 
@@ -412,8 +466,8 @@ export function mountAuditumPlayer(): void {
     loopAperture = false;
     currentTimeMs = 0;
 
-    syncSpecimenHighlight();
     renderHeader();
+    syncSpecimenHighlight();
     renderModeBar();
     await renderStage();
   }
@@ -434,8 +488,8 @@ export function mountAuditumPlayer(): void {
         : detectSpecimenId(meta.sourceUrl ?? next.sourceName);
     scoreTimeMs = 0;
 
-    syncSpecimenHighlight();
     renderHeader();
+    syncSpecimenHighlight();
     renderModeBar();
     renderCollectionStage(next);
   }
@@ -502,6 +556,8 @@ export function mountAuditumPlayer(): void {
   }
 
   function renderHeader(): void {
+    root!.dataset.loaded = "true";
+    specimenMeta.className = "specimen-meta mono";
     if (collectionSession) {
       const c = collectionSession;
       const kindLabel = c.collectionKind.replace(/_/g, " ").toUpperCase();
@@ -516,7 +572,7 @@ export function mountAuditumPlayer(): void {
       }
       projectionPill.textContent = `MISSING POLICY: ${c.missingMemberPolicy.toUpperCase()}`;
       transportPill.textContent = `${c.members.length} MEMBERS · ${c.presentMemberCount} PRESENT / ${c.absentMemberCount} ABSENT`;
-      specimenTitle.textContent = c.title;
+      specimenTitle.textContent = displayTitle(c.title);
       const metaParts: string[] = [
         `collection ${c.collectionId}`,
         c.createdAt,
@@ -542,14 +598,6 @@ export function mountAuditumPlayer(): void {
     }
 
     if (!session) {
-      setStatus("AWAITING ARCHIVE", "idle");
-      setPolicyBadge(null);
-      projectionPill.textContent = "—";
-      transportPill.textContent = "OFFLINE READY";
-      specimenTitle.textContent = "Auditum Record Instrument";
-      specimenMeta.textContent =
-        "Drop a .auditum archive or .collection.json, pick a local file, or inspect a remote Range URL.";
-      renderBannerActions();
       return;
     }
 
@@ -596,7 +644,7 @@ export function mountAuditumPlayer(): void {
       transportPill.textContent = `${t.sourceKind.toUpperCase()} · ${formatBytes(t.totalBytes)}`;
     }
 
-    specimenTitle.textContent = session.title;
+    specimenTitle.textContent = displayTitle(session.title);
     const parts: string[] = [];
     if (session.genesisId) {
       parts.push(`genesis ${session.genesisId.slice(0, 19)}…`);
@@ -700,62 +748,6 @@ export function mountAuditumPlayer(): void {
       });
       modeBar.appendChild(btn);
     }
-  }
-
-  function renderEmptyLanding(): void {
-    clear(stage);
-    const panel = el("section", "landing-panel");
-    const hero = el("div", "landing-hero");
-    hero.appendChild(el("p", "eyebrow", "AUDITUM/1 · V1.0-DRAFT3 STANDALONE INSTRUMENT"));
-    hero.appendChild(
-      el(
-        "h2",
-        "landing-heading",
-        "Play, read, inspect, and witness absence inside any .auditum archive or collection.",
-      ),
-    );
-    hero.appendChild(
-      el(
-        "p",
-        "landing-copy",
-        "Runs entirely in your browser with zero dependencies and zero WASM. Local archives stream zero-copy via File.slice(); remote archives verify and seek over HTTP 206 Range requests; Tier 2 listening scores and session weaves inspect offline.",
-      ),
-    );
-
-    const grid = el("div", "mode-preview-grid");
-    const cards: ReadonlyArray<[string, string, string]> = [
-      [
-        "01 · Audio & Apertures",
-        "Multi-lane time-aligned listening",
-        "Seek and loop concurrent human and model apertures on separate swimlanes with 64-byte aligned zero-copy slices.",
-      ],
-      [
-        "02 · Listening Trajectory",
-        "Merkle DAG, passes & policy custody",
-        "Inspect model passes, mode_frame, input_rendition disclosures, Ed25519 custody signatures, and auditum.policy/1 conformance.",
-      ],
-      [
-        "03 · Trans-Register",
-        "Embeddings, spectral tensors & codes",
-        "Inspect 512d CLAP embeddings, quantized spectral tensors, non-executable binary_code grammars, and reconstructability bounds.",
-      ],
-      [
-        "04 · Playing Absence",
-        "Coded silence, refusals & weaves",
-        "Witness pre-capture refusals, route_decision coded silence, withheld speech, forgetting tombstones, and Tier 2 listening scores.",
-      ],
-    ];
-    for (const [title, sub, desc] of cards) {
-      const c = el("article", "preview-card");
-      c.appendChild(el("h3", "preview-title", title));
-      c.appendChild(el("p", "preview-sub", sub));
-      c.appendChild(el("p", "preview-desc", desc));
-      grid.appendChild(c);
-    }
-
-    panel.appendChild(hero);
-    panel.appendChild(grid);
-    stage.appendChild(panel);
   }
 
   async function renderAudioMode(s: PlayerSession): Promise<void> {
@@ -882,9 +874,11 @@ export function mountAuditumPlayer(): void {
       `Loop active aperture: ${loopAperture ? "ON" : "OFF"}`,
     );
     loopBtn.type = "button";
+    loopBtn.setAttribute("aria-pressed", String(loopAperture));
     loopBtn.addEventListener("click", () => {
       loopAperture = !loopAperture;
       loopBtn.classList.toggle("is-active", loopAperture);
+      loopBtn.setAttribute("aria-pressed", String(loopAperture));
       loopBtn.textContent = `Loop active aperture: ${loopAperture ? "ON" : "OFF"}`;
     });
 
@@ -1008,27 +1002,27 @@ export function mountAuditumPlayer(): void {
     const metaPairs: ReadonlyArray<[string, string]> = [
       ["Media ID", currentTrack.id],
       ["MIME", currentTrack.mime],
-      ["Path", currentTrack.path ?? "—"],
+      ["Path", currentTrack.path ?? "n/a"],
       [
         "Byte Slice",
         currentTrack.slice
           ? `${currentTrack.slice.dataStart}..${currentTrack.slice.dataEnd} (${formatBytes(currentTrack.byteLength)})`
-          : "—",
+          : "n/a",
       ],
       [
         "64-Byte Aligned",
         currentTrack.aligned64 === null
-          ? "—"
+          ? "n/a"
           : currentTrack.aligned64
             ? "YES (zero-copy SIMD/slice ready)"
             : "NO",
       ],
       [
         "Sample Rate / Ch",
-        `${currentTrack.sampleRateHz ? `${currentTrack.sampleRateHz} Hz` : "—"} / ${currentTrack.channels ?? "—"}`,
+        `${currentTrack.sampleRateHz ? `${currentTrack.sampleRateHz} Hz` : "n/a"} / ${currentTrack.channels ?? "n/a"}`,
       ],
       ["Release Declarations", currentTrack.releaseDeclarationSummary],
-      ["SHA-256", currentTrack.sha256 ? `${currentTrack.sha256.slice(0, 24)}…` : "—"],
+      ["SHA-256", currentTrack.sha256 ? `${currentTrack.sha256.slice(0, 24)}…` : "n/a"],
     ];
     for (const [k, v] of metaPairs) {
       prov.appendChild(el("dt", undefined, k));
@@ -1069,7 +1063,7 @@ export function mountAuditumPlayer(): void {
       li.appendChild(el("p", "cue-detail", `${cue.actorName} (${cue.actorType}) · ${cue.detail}`));
       if (cue.tStartMs !== null) {
         li.classList.add("is-seekable");
-        li.addEventListener("click", () => {
+        makeInteractive(li, () => {
           activeAperture = cue;
           if (audioEl) {
             audioEl.currentTime = (cue.tStartMs ?? 0) / 1000;
@@ -1111,32 +1105,32 @@ export function mountAuditumPlayer(): void {
         pass.modeFrame.mode_id,
         pass.modeFrame.role,
       ].filter(Boolean);
-      badges.appendChild(el("span", "micro-pill mono pill-amber", `mode_frame: ${mfParts.join(" · ")}`));
+      badges.appendChild(el("span", "micro-pill mono pill-warn", `mode_frame: ${mfParts.join(" · ")}`));
       if (pass.modeFrame.causal_situation) {
         badges.appendChild(el("span", "micro-pill mono", pass.modeFrame.causal_situation));
       }
     } else if (pass.listeningMode) {
-      badges.appendChild(el("span", "micro-pill mono pill-amber", `mode: ${pass.listeningMode}`));
+      badges.appendChild(el("span", "micro-pill mono pill-warn", `mode: ${pass.listeningMode}`));
     }
     if (pass.sonicRegister) {
       badges.appendChild(el("span", "micro-pill mono", pass.sonicRegister));
     }
     if (pass.evidenceLevel) {
-      badges.appendChild(el("span", "micro-pill mono pill-verdigris", pass.evidenceLevel));
+      badges.appendChild(el("span", "micro-pill mono pill-ok", pass.evidenceLevel));
     }
     if (pass.claimPermissions?.heard_allowed === false) {
-      badges.appendChild(el("span", "micro-pill mono pill-vermilion", "heard_allowed: false"));
+      badges.appendChild(el("span", "micro-pill mono pill-danger", "heard_allowed: false"));
     }
     if (pass.orientationSha256) {
       badges.appendChild(
-        el("span", "micro-pill mono pill-slate", `orientation: ${pass.orientationSha256.slice(0, 12)}…`),
+        el("span", "micro-pill mono", `orientation: ${pass.orientationSha256.slice(0, 12)}…`),
       );
     }
     if (pass.policyLayerIds.length > 0) {
       badges.appendChild(
         el(
           "span",
-          "micro-pill mono pill-verdigris",
+          "micro-pill mono pill-ok",
           `policy_layer_ids: ${pass.policyLayerIds.length}`,
         ),
       );
@@ -1212,19 +1206,23 @@ export function mountAuditumPlayer(): void {
     nodes: readonly DagNodeModel[],
     onSelect: (node: DagNodeModel) => void,
   ): SVGSVGElement {
-    const colW = 196;
-    const rowH = 86;
-    const padX = 24;
-    const padY = 24;
+    const boxW = 192;
+    const boxH = 70;
+    const colW = boxW + 36;
+    const rowH = boxH + 24;
+    const padX = 16;
+    const padY = 16;
     const maxDepth = nodes.reduce((m, n) => Math.max(m, n.depth), 0);
     const maxLane = nodes.reduce((m, n) => Math.max(m, n.lane), 0);
-    const width = Math.max(380, (maxDepth + 1) * colW + padX * 2);
-    const height = Math.max(150, (maxLane + 1) * rowH + padY * 2);
+    const width = maxDepth * colW + boxW + padX * 2;
+    const height = maxLane * rowH + boxH + padY * 2;
 
     const svg = svgEl("svg", {
       class: "dag-svg",
+      width,
+      height,
       viewBox: `0 0 ${width} ${height}`,
-      role: "img",
+      role: "group",
       "aria-label": "Merkle DAG layer graph",
     });
 
@@ -1243,10 +1241,10 @@ export function mountAuditumPlayer(): void {
         if (!from) {
           continue;
         }
-        const x1 = from.x + 152;
-        const y1 = from.y + 28;
+        const x1 = from.x + boxW;
+        const y1 = from.y + boxH / 2;
         const x2 = to.x;
-        const y2 = to.y + 28;
+        const y2 = to.y + boxH / 2;
         const midX = (x1 + x2) / 2;
         const path = svgEl("path", {
           d: `M ${x1} ${y1} C ${midX} ${y1}, ${midX} ${y2}, ${x2} ${y2}`,
@@ -1256,34 +1254,44 @@ export function mountAuditumPlayer(): void {
       }
     }
 
+    let selected: SVGGElement | undefined;
     for (const n of nodes) {
       const p = pos.get(n.id)!;
       const g = svgEl("g", {
         class: `dag-node kind-${n.kind}${n.isHead ? " is-head" : ""}${n.isGenesis ? " is-genesis" : ""}${n.isPruned ? " is-pruned" : ""}${n.id === selectedDagNodeId ? " is-selected" : ""}`,
         transform: `translate(${p.x}, ${p.y})`,
+        "aria-pressed": String(n.id === selectedDagNodeId),
       });
+      if (n.id === selectedDagNodeId) selected = g;
       g.appendChild(
         svgEl("rect", {
-          width: 152,
-          height: 56,
+          width: boxW,
+          height: boxH,
           rx: 6,
           class: "dag-box",
         }),
       );
-      const tKind = svgEl("text", { x: 10, y: 19, class: "dag-kind" });
+      const tKind = svgEl("text", { x: 10, y: 20, class: "dag-kind" });
       const kindDisplay = n.subtype ? `${n.kind}:${n.subtype}` : n.kind;
       tKind.textContent = `${kindDisplay.toUpperCase().slice(0, 18)}${n.isHead ? " ★" : ""}${n.signatureStatus === "verified" ? " ✓" : ""}`;
       g.appendChild(tKind);
 
-      const tId = svgEl("text", { x: 10, y: 36, class: "dag-id" });
+      const tId = svgEl("text", { x: 10, y: 40, class: "dag-id" });
       tId.textContent = n.shortId;
       g.appendChild(tId);
 
-      const tSub = svgEl("text", { x: 10, y: 49, class: "dag-sub" });
+      const tSub = svgEl("text", { x: 10, y: 59, class: "dag-sub" });
       tSub.textContent = n.actorName.slice(0, 20);
       g.appendChild(tSub);
 
-      g.addEventListener("click", () => onSelect(n));
+      makeInteractive(g, () => {
+        selected?.classList.toggle("is-selected", false);
+        selected?.setAttribute("aria-pressed", "false");
+        g.classList.add("is-selected");
+        g.setAttribute("aria-pressed", "true");
+        selected = g;
+        onSelect(n);
+      });
       svg.appendChild(g);
     }
 
@@ -1338,7 +1346,7 @@ export function mountAuditumPlayer(): void {
 
     const svg = renderDagSvg(s.dagNodes, (clicked) => {
       selectedDagNodeId = clicked.id;
-      renderTrajectoryMode(s);
+      updateInspector(clicked);
     });
     dagWrap.appendChild(svg);
     left.appendChild(dagWrap);
@@ -1511,18 +1519,13 @@ export function mountAuditumPlayer(): void {
       for (let c = 0; c < hm.timeCols; c++) {
         const v = hm.cells[r * hm.timeCols + c] ?? 0;
         if (v <= 0.02) continue;
-        // Blend obsidian -> verdigris -> warm amber at peaks
-        const fill =
-          v > 0.65
-            ? `rgba(226, 160, 63, ${Math.min(1, v).toFixed(2)})`
-            : `rgba(92, 169, 141, ${Math.max(0.14, v * 1.15).toFixed(2)})`;
         svg.appendChild(
           svgEl("rect", {
             x: c * cellW,
             y: r * cellH,
             width: cellW - 0.4,
             height: cellH - 0.4,
-            fill,
+            "fill-opacity": Math.min(1, Math.max(0.14, v)).toFixed(2),
           }),
         );
       }
@@ -1536,7 +1539,7 @@ export function mountAuditumPlayer(): void {
 
     const badges = el("div", "badge-row");
     if (feat.representationClass) {
-      badges.appendChild(el("span", "micro-pill mono pill-amber", feat.representationClass));
+      badges.appendChild(el("span", "micro-pill mono pill-warn", feat.representationClass));
     }
     badges.appendChild(
       el(
@@ -1654,7 +1657,7 @@ export function mountAuditumPlayer(): void {
             el("strong", undefined, `${bf.name} [bits ${bf.bit_offset}..${bf.bit_offset + bf.bit_width - 1}]`),
           );
           if (bf.interpretation) {
-            item.appendChild(el("span", "mono-muted", ` — ${bf.interpretation}`));
+            item.appendChild(el("span", "mono-muted", ` · ${bf.interpretation}`));
           }
           bfList.appendChild(item);
         }
@@ -2156,8 +2159,8 @@ export function mountAuditumPlayer(): void {
               : "state-quiet";
         const stateText = ev.coded_silence_active
           ? ev.sound_overridden_by_coded_silence
-            ? "CODED SILENCE ACTIVE — OVERLAPPING SOUND CUES SUPPRESSED"
-            : "CODED SILENCE ACTIVE — ZERO AUDIO"
+            ? "CODED SILENCE ACTIVE · OVERLAPPING SOUND CUES SUPPRESSED"
+            : "CODED SILENCE ACTIVE · ZERO AUDIO"
           : ev.absent_sound_cues.length > 0
             ? `HONEST ABSENCE ACTIVE (${ev.absent_sound_cues.map((a) => a.member_status.toUpperCase()).join(", ")})`
             : ev.audible_sound_cues.length > 0
@@ -2200,7 +2203,7 @@ export function mountAuditumPlayer(): void {
           `Absent / Withheld Sound (${ev.absent_sound_cues.length})`,
           ev.absent_sound_cues.map(
             (cue) =>
-              `${cue.cue_id} [${cue.member_status}]${cue.absence_reason ? ` — ${cue.absence_reason}` : ""}`,
+              `${cue.cue_id} [${cue.member_status}]${cue.absence_reason ? ` · ${cue.absence_reason}` : ""}`,
           ),
           "No absent member cues at playhead.",
         );
@@ -2266,7 +2269,7 @@ export function mountAuditumPlayer(): void {
           titleCluster.appendChild(
             el(
               "span",
-              `micro-pill mono ${mv.decision_outcome === "proceed" ? "pill-verdigris" : "pill-vermilion"}`,
+              `micro-pill mono ${mv.decision_outcome === "proceed" ? "pill-ok" : "pill-danger"}`,
               mv.decision_outcome.toUpperCase(),
             ),
           );
@@ -2395,7 +2398,6 @@ export function mountAuditumPlayer(): void {
       return;
     }
     if (!session) {
-      renderEmptyLanding();
       return;
     }
     if (activeMode === "audio") {
@@ -2604,7 +2606,10 @@ export function mountAuditumPlayer(): void {
       );
       btn.type = "button";
       btn.dataset.specimenId = s.id;
-      btn.appendChild(el("span", "sample-label", s.label));
+      btn.title = s.hint;
+      const [number, label] = s.label.split(" · ");
+      btn.appendChild(el("span", "sample-num mono", number));
+      btn.appendChild(el("span", "sample-label", label));
       btn.appendChild(el("span", "sample-hint", s.hint));
       btn.addEventListener("click", () => {
         const url = new URL(s.path, window.location.href).toString();
@@ -2668,10 +2673,6 @@ export function mountAuditumPlayer(): void {
       };
     },
   };
-
-  renderHeader();
-  renderModeBar();
-  renderEmptyLanding();
 
   // Support deep-link query param ?src=<url> (supports both .auditum and .collection.json)
   const querySrc = new URLSearchParams(window.location.search).get("src");

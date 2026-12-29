@@ -2,13 +2,18 @@
 // Caches ONLY static shell assets — never caches user .auditum archives, collections, or Range responses,
 // and cleans up ONLY caches owned by the player's cache prefixes.
 const CACHE_PREFIX = "auditum-player-shell-";
-const CACHE_NAME = "auditum-player-v3";
+const CACHE_NAME = "auditum-player-v4";
 const SHELL_ASSETS = [
   "./",
   "./index.html",
   "./styles.css",
   "./manifest.webmanifest",
   "./icon.svg",
+  "./fonts/bricolage-grotesque-LICENSE.txt",
+  "./fonts/bricolage-grotesque-latin-ext.woff2",
+  "./fonts/bricolage-grotesque.woff2",
+  "./fonts/geist-mono-LICENSE.txt",
+  "./fonts/geist-mono.woff2",
   "./dist/engine.js",
   "./dist/index.js",
   "./dist/range-reader.js",

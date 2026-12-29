@@ -1,69 +1,147 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#0d100f">
-  <title>Auditum Record — Four-Mode Listening Instrument</title>
+  <meta name="theme-color" content="#000000">
+  <title>Auditum Record · Four-Mode Listening Instrument</title>
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="icon" type="image/svg+xml" href="./icon.svg">
+  <link rel="preload" as="font" type="font/woff2" href="./fonts/bricolage-grotesque.woff2" crossorigin>
+  <link rel="preload" as="font" type="font/woff2" href="./fonts/geist-mono.woff2" crossorigin>
   <link rel="stylesheet" href="./styles.css">
 </head>
 <body>
   <div id="player-root" class="shell">
     <header class="topbar">
       <div class="brand-cluster">
-        <span class="brand-mark" aria-hidden="true">◎</span>
-        <div>
-          <p class="wordmark">AUDITUM // 1</p>
-          <p class="wordmark-sub">Four-Mode Listening Instrument · v1.0-draft3</p>
-        </div>
+        <img src="./icon.svg" width="40" height="40" class="brand-mark" alt="">
+        <span class="wordmark">Auditum Record</span>
+        <span class="version mono">v1.0-draft3</span>
       </div>
       <div class="telemetry-pills">
-        <span id="status-pill" class="pill" data-tone="idle">AWAITING ARCHIVE</span>
-        <span id="policy-pill" class="pill mono" data-tone="idle" hidden></span>
-        <span id="projection-pill" class="pill mono">—</span>
-        <span id="transport-pill" class="pill mono">OFFLINE READY</span>
+        <span id="status-pill" class="pill" data-tone="idle" role="status">AWAITING ARCHIVE</span>
+        <span id="policy-pill" class="pill" data-tone="idle" hidden></span>
+        <span id="projection-pill" class="pill"></span>
+        <span id="transport-pill" class="pill">OFFLINE READY</span>
       </div>
+      <button type="button" id="theme-toggle" class="btn" aria-label="Switch to light theme">
+        <svg width="19" height="19" viewBox="0 0 24 24" aria-hidden="true">
+          <g class="sun">
+            <circle cx="12" cy="12" r="4"/>
+            <path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/>
+          </g>
+          <path class="moon" d="M20.5 14A9 9 0 0 1 10 3.5 9 9 0 1 0 20.5 14Z"/>
+        </svg>
+      </button>
     </header>
 
     <section class="ingress-bar" aria-label="Archive and collection loader">
       <label class="btn btn-accent file-trigger">
-        Open .auditum / Collection
-        <input id="file-input" type="file" accept=".auditum,.json,application/vnd.auditum+zip,application/json" hidden>
+        <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M3 18V6a2 2 0 0 1 2-2h5l3 3h6a2 2 0 0 1 2 2v2M3 19l2.5-8H22l-2.5 8H3Z"/>
+        </svg>
+        Open file
+        <input id="file-input" type="file" accept=".auditum,.json,application/vnd.auditum+zip,application/json" aria-label="Open file (local archive or collection)">
       </label>
       <form id="remote-form" class="remote-form">
         <input
           id="remote-url"
           class="remote-input mono"
           type="url"
-          placeholder="https://…/record.auditum or .collection.json (HTTP 206 Range)"
+          placeholder="Paste a URL"
           aria-label="Remote .auditum or collection URL"
         >
-        <button class="btn" type="submit">Load URL</button>
+        <button class="btn" type="submit">
+          Load URL
+          <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M4 12h16m-6-6 6 6-6 6"/>
+          </svg>
+        </button>
       </form>
     </section>
 
-    <nav id="sample-tray" class="sample-tray" aria-label="Showcase archives and collections"></nav>
+    <section class="showcase">
+      <div class="section-heading">
+        <h2>Showcase</h2>
+        <span class="mono">5 archives · 2 collections</span>
+      </div>
+      <nav id="sample-tray" class="sample-tray" aria-label="Showcase archives and collections"></nav>
+    </section>
 
     <section class="specimen-banner">
-      <div class="banner-row">
-        <div class="specimen-copy">
-          <h1 id="specimen-title" class="specimen-title">Auditum Record Instrument</h1>
-          <p id="specimen-meta" class="specimen-meta mono">Drop a .auditum archive or .collection.json, pick a local file, or inspect a remote Range URL.</p>
-        </div>
-        <div id="banner-actions" class="banner-actions"></div>
+      <div class="specimen-copy">
+        <h1 id="specimen-title" class="specimen-title">Four-mode listening instrument</h1>
+        <p id="specimen-meta" class="specimen-meta">Drop a local .auditum or .collection.json file here, paste a URL, or choose a sample below.</p>
       </div>
+      <div id="banner-actions" class="banner-actions"></div>
     </section>
 
     <nav id="mode-bar" class="mode-bar" aria-label="Playback modes"></nav>
 
-    <main id="stage" class="stage"></main>
+    <main id="stage" class="stage">
+      <section class="landing-panel">
+        <div class="section-heading">
+          <h2>Listening modes</h2>
+          <span class="mono">Keys 1–4 with an archive open</span>
+        </div>
+        <div class="mode-preview-grid">
+          <article class="preview-card">
+            <div class="preview-header">
+              <span class="mono">01</span>
+              <svg viewBox="0 0 132 40" aria-hidden="true">
+                <path d="M2 18v4m4-7v10m4-13v16m4-19v22m4-16v10m4-8v6m4-13v20m4-26v32m4-32v32m4-23v14m4-11v8m4-6v4m4-9v14m4-17v20m4-17v14m4-9v4m4-7v10m4-13v16m4-18v20m4-29v38m4-34v30m4-20v10m4-13v16m4-19v22m4-19v16m4-12v8m4-6v4m4-9v14m4-16v18m4-15v12m4-10v8m4-6v4m4-3v2"/>
+              </svg>
+            </div>
+            <h3>Audio &amp; Apertures</h3>
+            <p>Seek and loop a passage to compare human observations with model annotations.</p>
+          </article>
+          <article class="preview-card">
+            <div class="preview-header">
+              <span class="mono">02</span>
+              <svg viewBox="0 0 132 40" aria-hidden="true">
+                <path d="M8 20H20C33 20 27 6 41 6H86C100 6 94 20 109 20H124M20 20C33 20 27 34 41 34H86C100 34 94 20 109 20"/>
+                <g>
+                  <circle cx="6" cy="20" r="4"/><circle cx="44" cy="6" r="4"/><circle cx="63" cy="34" r="4"/>
+                  <circle cx="83" cy="6" r="4"/><circle cx="126" cy="20" r="4"/>
+                </g>
+              </svg>
+            </div>
+            <h3>Listening Trajectory</h3>
+            <p>Trace each layer back to its source. Inspect model passes, signatures, disputes and policies.</p>
+          </article>
+          <article class="preview-card">
+            <div class="preview-header">
+              <span class="mono">03</span>
+              <svg viewBox="0 0 132 40" aria-hidden="true">
+                <g stroke-width="3" stroke-dasharray="3 3">
+                  <path opacity=".35" d="M1 5h131M1 11h131M1 17h131M1 23h131M1 29h131M1 35h131"/>
+                  <path d="M25 5h9m18 0h3m30 0h15M19 11h9m6 0h3m42 0h15M13 17h9m18 0h15m18 0h9m12 0h9M7 23h9m18 0h27m6 0h9m24 0h15M1 29h9m18 0h9m24 0h9m36 0h21M19 35h9m18 0h21m48 0h15"/>
+                </g>
+              </svg>
+            </div>
+            <h3>Trans-Register</h3>
+            <p>Explore embeddings, spectral tensors and binary codes. Check what can be reconstructed.</p>
+          </article>
+          <article class="preview-card">
+            <div class="preview-header">
+              <span class="mono">04</span>
+              <svg viewBox="0 0 132 40" aria-hidden="true">
+                <path d="M2 16v8m4-12v16m4-22v28m4-24v20m4-15v10m4-12v14m4-10v6m4-8v10m4-7v4M46 4h-4v32h4M86 4h4v32h-4M98 18v4m4-7v10m4-14v18m4-24v30m4-22v14m4-12v10m4-13v16m4-12v8m4-7v6"/>
+                <path stroke-dasharray="2 4" d="M47 20h38"/>
+              </svg>
+            </div>
+            <h3>Playing Absence</h3>
+            <p>Follow a silent score and read why sound was refused, withheld or deliberately forgotten.</p>
+          </article>
+        </div>
+      </section>
+    </main>
 
     <div id="drop-overlay" class="drop-overlay" hidden>
       <div class="drop-box">
-        <p class="eyebrow">ZERO-COPY LOCAL INGESTION</p>
-        <p class="drop-heading">Release to verify &amp; open .auditum archive or collection</p>
+        <p class="eyebrow">Local file</p>
+        <p class="drop-heading">Drop to verify and open this archive or collection</p>
       </div>
     </div>
   </div>

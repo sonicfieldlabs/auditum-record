@@ -305,10 +305,10 @@ test("HTTP range reader handles 200 OK fallback and rejects invalid URLs, bad Co
 });
 
 test("vendor-neutrality, license parity, and OS standards validation", () => {
-  const forbidden = ["akm_", "earworm", "oida", "khipu", "akouo", "masa", "akousmata"];
-  for (const rel of ["packages/auditum-player/src", "packages/auditum-player/public"]) {
-    const dir = path.join(REPO_ROOT, rel);
-    for (const entry of fs.readdirSync(dir)) {
+  const forbidden = ["sonicfield", "sf3", "akm_", "earworm", "oida", "khipu", "akouo", "masa", "akousmata"];
+  for (const rel of ["src", "public", "scripts"]) {
+    const dir = path.join(PKG_DIR, rel);
+    for (const entry of fs.readdirSync(dir, { recursive: true, encoding: "utf8" })) {
       const full = path.join(dir, entry);
       if (!fs.statSync(full).isFile()) {
         continue;
@@ -317,7 +317,7 @@ test("vendor-neutrality, license parity, and OS standards validation", () => {
       for (const token of forbidden) {
         assert.equal(text.includes(token), false, `Forbidden token ${token} in ${full}`);
       }
-      if (entry.endsWith(".ts")) {
+      if (/\.(ts|m?js|html)$/.test(entry)) {
         assert.equal(/\.\s*innerhtml\b/.test(text), false, `Forbidden .innerHTML usage in ${full}`);
         assert.equal(/\bouterhtml\b/.test(text), false, `Forbidden outerHTML usage in ${full}`);
         assert.equal(/\binsertadjacenthtml\b/.test(text), false, `Forbidden insertAdjacentHTML in ${full}`);
@@ -325,20 +325,25 @@ test("vendor-neutrality, license parity, and OS standards validation", () => {
     }
   }
 
-  // Exact LICENSE & NOTICE parity
+  // Keep the exact root LICENSE and NOTICE, followed only by the player font credits.
   assert.deepEqual(
     fs.readFileSync(path.join(REPO_ROOT, "packages/auditum-player/LICENSE")),
     fs.readFileSync(path.join(REPO_ROOT, "LICENSE")),
   );
-  assert.deepEqual(
-    fs.readFileSync(path.join(REPO_ROOT, "packages/auditum-player/NOTICE")),
-    fs.readFileSync(path.join(REPO_ROOT, "NOTICE")),
+  assert.equal(
+    fs.readFileSync(path.join(PKG_DIR, "NOTICE"), "utf8"),
+    fs.readFileSync(path.join(REPO_ROOT, "NOTICE"), "utf8") +
+      "\nBricolage Grotesque (The Bricolage Grotesque Project Authors), SIL OFL 1.1.\n" +
+      "Geist Mono (Vercel and basement.studio), SIL OFL 1.1.\n" +
+      "See public/fonts/ for the copyright notices and full license texts.\n",
   );
 
   // PWA manifest JSON shape
   const manifest = JSON.parse(
     fs.readFileSync(path.join(REPO_ROOT, "packages/auditum-player/public/manifest.webmanifest"), "utf8"),
-  ) as { file_handlers?: Array<{ accept?: Record<string, string[]> }> };
+  ) as { theme_color: string; background_color: string; file_handlers?: Array<{ accept?: Record<string, string[]> }> };
+  assert.equal(manifest.theme_color, "#000000");
+  assert.equal(manifest.background_color, "#000000");
   assert.deepEqual(
     manifest.file_handlers?.[0]?.accept?.["application/vnd.auditum+zip"],
     [".auditum"],
@@ -683,6 +688,7 @@ test("§8 neutral fallback: timed dispute with prose suppression, annotation-onl
 
   const ids = [
     "player-root",
+    "theme-toggle",
     "status-pill",
     "projection-pill",
     "transport-pill",
@@ -703,12 +709,15 @@ test("§8 neutral fallback: timed dispute with prose suppression, annotation-onl
 
   (globalThis as Record<string, unknown>).document = {
     readyState: "complete",
+    documentElement: new FakeEl("html"),
+    querySelector: () => null,
     getElementById: (id: string) => byId.get(id) ?? null,
     createElement: (tag: string) => new FakeEl(tag),
     createElementNS: (_ns: string, tag: string) => new FakeEl(tag),
     addEventListener: () => {},
   };
   const fakeWindow: Record<string, unknown> = {
+    get localStorage(): never { throw new Error("Storage blocked"); },
     location: { protocol: "file:", hostname: "", href: "file:///index.html", search: "" },
     addEventListener: () => {},
     setInterval: () => 1,
@@ -1329,6 +1338,7 @@ test("UI renders draft3 modelPasses, policyConformance, multimodal features, mul
 
   const ids = [
     "player-root",
+    "theme-toggle",
     "status-pill",
     "policy-pill",
     "projection-pill",
@@ -1345,18 +1355,27 @@ test("UI renders draft3 modelPasses, policyConformance, multimodal features, mul
     "drop-overlay",
   ];
   const byId = new Map<string, RichFakeEl>(ids.map((id) => [id, new RichFakeEl("div")]));
+  const html = new RichFakeEl("html");
+  const themeColor = new RichFakeEl("meta");
+  const storage = new Map([["auditum-player-theme", "light"]]);
   const prevDoc = (globalThis as Record<string, unknown>).document;
   const prevWin = (globalThis as Record<string, unknown>).window;
   const prevNav = (globalThis as Record<string, unknown>).navigator;
 
   (globalThis as Record<string, unknown>).document = {
     readyState: "complete",
+    documentElement: html,
+    querySelector: (selector: string) => selector === 'meta[name="theme-color"]' ? themeColor : null,
     getElementById: (id: string) => byId.get(id) ?? null,
     createElement: (tag: string) => new RichFakeEl(tag),
     createElementNS: (_ns: string, tag: string) => new RichFakeEl(tag),
     addEventListener: () => {},
   };
   const fakeWindow: Record<string, unknown> = {
+    localStorage: {
+      getItem: (key: string) => storage.get(key),
+      setItem: (key: string, value: string) => storage.set(key, value),
+    },
     location: {
       protocol: "https:",
       hostname: "sonicfieldlabs.github.io",
@@ -1379,6 +1398,15 @@ test("UI renders draft3 modelPasses, policyConformance, multimodal features, mul
     const policyPill = byId.get("policy-pill")!;
     const sampleTray = byId.get("sample-tray")!;
     const bannerActions = byId.get("banner-actions")!;
+    const toggle = byId.get("theme-toggle")!;
+    assert.equal(html.dataset.theme, "light");
+    assert.equal(themeColor.attrs.content, "#ffffff");
+    assert.equal(toggle.attrs["aria-label"], "Switch to dark theme");
+    toggle.click();
+    assert.equal(html.dataset.theme, "dark");
+    assert.equal(themeColor.attrs.content, "#000000");
+    assert.equal(storage.get("auditum-player-theme"), "dark");
+    assert.equal(toggle.attrs["aria-label"], "Switch to light theme");
 
     // Showcase tray renders all 7 relative ./demos/... items (5 archives + 2 collections)
     const chips = sampleTray.findAllByClass("sample-chip");
@@ -1391,7 +1419,18 @@ test("UI renders draft3 modelPasses, policyConformance, multimodal features, mul
     assert.ok(bannerActions.textContent.includes("Download AUDITUM.md"));
     const lanes = stage.findAllByClass("aperture-lane");
     assert.ok(lanes.length >= 3, `Mode 01 must render >=3 horizontal aperture lanes, got ${lanes.length}`);
+    fakeWindow.localStorage = { setItem() { throw new Error("Storage blocked"); } };
+    toggle.click();
+    assert.equal(html.dataset.theme, "light");
+    assert.equal(themeColor.attrs.content, "#ffffff");
+    assert.equal(stage.findAllByClass("aperture-lane")[0], lanes[0]);
     api.setMode("trajectory");
+    const dagNodes = stage.findAllByClass("dag-node");
+    assert.equal(dagNodes[1]?.attrs.tabindex, "0");
+    dagNodes[1]!.click();
+    assert.equal(dagNodes[0]?.attrs["aria-pressed"], "false");
+    assert.equal(dagNodes[1]?.attrs["aria-pressed"], "true");
+    assert.equal(stage.findAllByClass("dag-node")[1], dagNodes[1]);
     assert.ok(stage.textContent.includes("Model & Listening Passes (2)"));
     assert.ok(stage.textContent.includes("signal_material_machine"));
     assert.ok(stage.textContent.includes("heard_allowed: false"));
@@ -1597,6 +1636,8 @@ test("UI renders draft3 modelPasses, policyConformance, multimodal features, mul
     ) as unknown;
     const col06 = await api.openCollection(col06Doc, "demo-06-listening-score.collection.json");
     assert.equal(col06.collectionKind, "listening_score");
+    assert.equal(byId.get("specimen-title")!.textContent, col06.title.replaceAll(" \u2014 ", " · "));
+    assert.equal(api.getState().title, (col06Doc as AuditumCollection).title);
     assert.equal(col06.durationMs, 34500);
     assert.equal(col06.presentMemberCount, 4);
     assert.equal(col06.absentMemberCount, 1);
@@ -1604,7 +1645,7 @@ test("UI renders draft3 modelPasses, policyConformance, multimodal features, mul
     assert.equal(api.getState().isCollection, true);
     assert.equal(api.getState().collectionKind, "listening_score");
     api.setScoreTime(11500);
-    assert.ok(stage.textContent.includes("CODED SILENCE ACTIVE — OVERLAPPING SOUND CUES SUPPRESSED"));
+    assert.ok(stage.textContent.includes("CODED SILENCE ACTIVE · OVERLAPPING SOUND CUES SUPPRESSED"));
     assert.ok(stage.textContent.includes("cue-metallic-acoulogy"));
     api.setScoreTime(28500);
     assert.ok(stage.textContent.includes("HONEST ABSENCE ACTIVE (WITHHELD)"));
@@ -1657,7 +1698,7 @@ test("UI renders draft3 modelPasses, policyConformance, multimodal features, mul
   }
 });
 
-test("dist/web static subpath bundle, importmap decoupling, sw.js v3, and live /demos/ HTTP 206 Range serving", async () => {
+test("dist/web static subpath bundle, importmap decoupling, sw.js v4, and live /demos/ HTTP 206 Range serving", async () => {
   const webDir = path.join(PKG_DIR, "dist/web");
   assert.ok(
     fs.existsSync(path.join(webDir, "index.html")),
@@ -1674,6 +1715,8 @@ test("dist/web static subpath bundle, importmap decoupling, sw.js v3, and live /
   const indexHtml = fs.readFileSync(path.join(webDir, "index.html"), "utf8");
   assert.ok(indexHtml.includes('"@auditum/core": "./vendor/auditum-core/index.js"'));
   assert.ok(indexHtml.includes('src="./dist/ui.js"'));
+  assert.ok(indexHtml.includes('data-theme="dark"'));
+  assert.ok(indexHtml.includes('id="theme-toggle"'));
   assert.equal(indexHtml.includes('"/vectors/'), false);
 
   // 3. ui.js uses ./demos/... relative paths and ZERO leading /vectors/
@@ -1683,14 +1726,31 @@ test("dist/web static subpath bundle, importmap decoupling, sw.js v3, and live /
   assert.ok(uiJs.includes("./demos/demo-07-session-weave.collection.json"));
   assert.equal(uiJs.includes("/vectors/"), false, "Built dist/web/dist/ui.js must contain zero leading /vectors/ paths");
 
-  // 4. sw.js has CACHE_NAME auditum-player-v3 and every SHELL_ASSETS entry exists in dist/web/
+  // 4. Every offline shell asset exists in dist/web/.
   const swJs = fs.readFileSync(path.join(webDir, "sw.js"), "utf8");
-  assert.ok(swJs.includes('const CACHE_NAME = "auditum-player-v3";'));
+  assert.ok(swJs.includes('const CACHE_NAME = "auditum-player-v4";'));
   const m = /const SHELL_ASSETS = (\[[\s\S]*?\]);/.exec(swJs);
   assert.ok(m, "SHELL_ASSETS array missing in dist/web/sw.js");
   const assets = JSON.parse(m[1]!) as string[];
   assert.ok(assets.includes("./dist/ui.js"));
   assert.ok(assets.includes("./vendor/auditum-core/index.js"));
+  assert.equal(assets.some((url) => url.startsWith("./demos/")), false);
+  const css = fs.readFileSync(path.join(webDir, "styles.css"), "utf8");
+  assert.doesNotMatch(css, /@import|https?:\/\//i);
+  for (const font of [
+    "bricolage-grotesque.woff2",
+    "bricolage-grotesque-latin-ext.woff2",
+    "geist-mono.woff2",
+    "bricolage-grotesque-LICENSE.txt",
+    "geist-mono-LICENSE.txt",
+  ]) {
+    assert.ok(assets.includes(`./fonts/${font}`), `Missing offline font asset: ${font}`);
+    if (font.endsWith(".woff2")) assert.ok(css.includes(`./fonts/${font}`));
+    assert.deepEqual(
+      fs.readFileSync(path.join(webDir, "fonts", font)),
+      fs.readFileSync(path.join(PKG_DIR, "public/fonts", font)),
+    );
+  }
   for (const rel of assets) {
     if (rel === "./") continue;
     const diskPath = path.join(webDir, rel.slice(2));
@@ -1723,6 +1783,8 @@ test("dist/web static subpath bundle, importmap decoupling, sw.js v3, and live /
     assert.equal(htmlRes.status, 200);
     const vendorRes = await fetch(`${baseUrl}/vendor/auditum-core/index.js`);
     assert.equal(vendorRes.status, 200);
+    const fontRes = await fetch(`${baseUrl}/fonts/geist-mono.woff2`);
+    assert.equal(fontRes.headers.get("Content-Type"), "font/woff2");
     const colRes = await fetch(`${baseUrl}/demos/demo-06-listening-score.collection.json`);
     assert.equal(colRes.status, 200);
     const colSess = await openAuditumCollection(await colRes.json());

@@ -465,7 +465,7 @@ function describeLayer(layer: AuditumLayer): string {
     }
     case "dispute": {
       const disp = layer as DisputeLayer;
-      return `${disp.status}: ${disp.subject ? `${disp.subject} — ` : ""}${disp.note}`;
+      return `${disp.status}: ${disp.subject ? `${disp.subject} · ` : ""}${disp.note}`;
     }
     case "derivation": {
       const drv = layer as DerivationLayer;
