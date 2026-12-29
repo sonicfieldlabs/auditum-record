@@ -60,6 +60,9 @@ self.addEventListener("fetch", (event) => {
     return;
   }
   event.respondWith(
-    caches.match(req).then((cached) => cached || fetch(req)),
+    caches
+      .open(CACHE_NAME)
+      .then((cache) => cache.match(req))
+      .then((cached) => cached || fetch(req)),
   );
 });

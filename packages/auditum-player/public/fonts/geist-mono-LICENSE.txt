@@ -2,8 +2,7 @@ Geist Mono, Latin subset.
 
 Source: geist npm package 1.7.2, dist/fonts/geist-mono/GeistMono-Variable.woff2
 Subset with pyftsubset (fontTools 4.60.2) to Latin-1, Latin Extended-A, General
-Punctuation, arrows and currency; layout features kern, liga, tnum, calt retained;
-variable weight axis 100-900 preserved. 22.7 KB.
+Punctuation, arrows and currency; variable weight axis 100-900 preserved. 22.7 KB.
 
 Copyright (c) 2023 Vercel, in collaboration with basement.studio
 
