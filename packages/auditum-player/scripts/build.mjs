@@ -80,6 +80,10 @@ function copyShowcaseDemos(srcDir, destDir) {
   }
   fs.mkdirSync(destDir, { recursive: true });
   const copied = [];
+  // Take the policy filename from the showcase index, keeping it local to this directory.
+  const indexPath = path.join(srcDir, "demos-index.json");
+  const demos = fs.existsSync(indexPath) ? JSON.parse(fs.readFileSync(indexPath, "utf8")).archives : [];
+  const policy = demos.find((demo) => demo.id === "demo-05-playing-absence-refusal")?.external_policy_file;
   for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
     if (!entry.isFile()) {
       continue;
@@ -89,7 +93,7 @@ function copyShowcaseDemos(srcDir, destDir) {
       name.endsWith(".auditum") ||
       name.endsWith(".collection.json") ||
       name === "demos-index.json" ||
-      name === "quiet-hours.listening.md";
+      (name === policy && name.startsWith("quiet-hours.") && name.endsWith(".md"));
     if (!include) {
       continue;
     }

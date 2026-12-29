@@ -38,6 +38,7 @@ import {
   parseContentRange,
 } from "../src/index.ts";
 import { buildApertureLanes, mountAuditumPlayer, SAMPLE_SPECIMENS } from "../src/ui.ts";
+import { readWaveformPeaks } from "../src/waveform.ts";
 import { createPlayerServer, parseHttpRangeHeader } from "../scripts/serve.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -342,8 +343,8 @@ test("vendor-neutrality, license parity, and OS standards validation", () => {
   const manifest = JSON.parse(
     fs.readFileSync(path.join(REPO_ROOT, "packages/auditum-player/public/manifest.webmanifest"), "utf8"),
   ) as { theme_color: string; background_color: string; file_handlers?: Array<{ accept?: Record<string, string[]> }> };
-  assert.equal(manifest.theme_color, "#000000");
-  assert.equal(manifest.background_color, "#000000");
+  assert.equal(manifest.theme_color, "#f5f2ff");
+  assert.equal(manifest.background_color, "#f5f2ff");
   assert.deepEqual(
     manifest.file_handlers?.[0]?.accept?.["application/vnd.auditum+zip"],
     [".auditum"],
@@ -643,6 +644,8 @@ test("security, HTTP Range, honest absence, release declarations, coalesced read
   const swText = fs.readFileSync(path.join(REPO_ROOT, "packages/auditum-player/public/sw.js"), "utf8");
   assert.ok(swText.includes('const CACHE_PREFIX = "auditum-player-shell-";'));
   assert.ok(swText.includes("k.startsWith(CACHE_PREFIX)"));
+  assert.match(swText, /\.open\(CACHE_NAME\)\s*\.then\(\(cache\) => cache\.match\(req\)\)/);
+  assert.doesNotMatch(swText, /caches\.match\(/);
 });
 
 test("§8 neutral fallback: timed dispute with prose suppression, annotation-only pruning, and ASCII governance refusals", async () => {
@@ -728,6 +731,7 @@ test("§8 neutral fallback: timed dispute with prose suppression, annotation-onl
 
   try {
     mountAuditumPlayer();
+    assert.equal(document.documentElement.dataset.theme, "light", "Blocked storage defaults to light");
     const api = fakeWindow.__auditumPlayer as {
       openBytes(bytes: Uint8Array, name?: string): Promise<Awaited<ReturnType<typeof openAuditumSession>>>;
       setMode(mode: "audio" | "trajectory" | "inscription" | "absence"): void;
@@ -1246,6 +1250,33 @@ test("v1.0-draft3 showcase demos (demo-01..demo-05) surface modeFrame, policyCon
   assert.equal(d5Verified.policyConformance?.status, "conformant");
 });
 
+test("waveform uses per-frame PCM peaks and skips malformed, compressed or oversized media", async () => {
+  const bytes = Buffer.alloc(52);
+  bytes.write("RIFF");
+  bytes.writeUInt32LE(44, 4);
+  bytes.write("WAVEfmt ", 8);
+  bytes.writeUInt32LE(16, 16);
+  bytes.writeUInt16LE(1, 20);
+  bytes.writeUInt16LE(2, 22);
+  bytes.writeUInt32LE(44100, 24);
+  bytes.writeUInt32LE(176400, 28);
+  bytes.writeUInt16LE(4, 32);
+  bytes.writeUInt16LE(16, 34);
+  bytes.write("data", 36);
+  bytes.writeUInt32LE(8, 40);
+  bytes.writeInt16LE(-32768, 46);
+  bytes.writeInt16LE(16384, 48);
+  assert.deepEqual(await readWaveformPeaks(new Blob([bytes])), Float32Array.of(1, 0.5));
+  assert.equal(await readWaveformPeaks(new Blob([bytes.subarray(0, 51)])), null);
+  bytes.writeUInt16LE(7, 20);
+  assert.equal(await readWaveformPeaks(new Blob([bytes])), null);
+  bytes.writeUInt16LE(1, 20);
+  bytes.writeUInt32LE(0xffffffff, 40);
+  assert.equal(await readWaveformPeaks(new Blob([bytes])), null);
+  const large = { size: 9 * 1024 * 1024, arrayBuffer: () => assert.fail("read oversized blob") };
+  assert.equal(await readWaveformPeaks(large as Blob), null);
+});
+
 test("UI renders draft3 modelPasses, policyConformance, multimodal features, multi-lane apertures, and Tier 2 collections", async () => {
   class RichFakeEl {
     tagName: string;
@@ -1357,7 +1388,7 @@ test("UI renders draft3 modelPasses, policyConformance, multimodal features, mul
   const byId = new Map<string, RichFakeEl>(ids.map((id) => [id, new RichFakeEl("div")]));
   const html = new RichFakeEl("html");
   const themeColor = new RichFakeEl("meta");
-  const storage = new Map([["auditum-player-theme", "light"]]);
+  const storage = new Map([["auditum-player-theme", "dark"]]);
   const prevDoc = (globalThis as Record<string, unknown>).document;
   const prevWin = (globalThis as Record<string, unknown>).window;
   const prevNav = (globalThis as Record<string, unknown>).navigator;
@@ -1378,8 +1409,8 @@ test("UI renders draft3 modelPasses, policyConformance, multimodal features, mul
     },
     location: {
       protocol: "https:",
-      hostname: "sonicfieldlabs.github.io",
-      href: "https://sonicfieldlabs.github.io/auditum-record/",
+      hostname: "localhost",
+      href: "https://localhost/auditum-record/",
       search: "",
     },
     addEventListener: () => {},
@@ -1399,12 +1430,16 @@ test("UI renders draft3 modelPasses, policyConformance, multimodal features, mul
     const sampleTray = byId.get("sample-tray")!;
     const bannerActions = byId.get("banner-actions")!;
     const toggle = byId.get("theme-toggle")!;
+    assert.equal(html.dataset.theme, "dark", "Saved dark preference survives remount");
+    assert.equal(themeColor.attrs.content, "#050606");
+    toggle.click();
     assert.equal(html.dataset.theme, "light");
-    assert.equal(themeColor.attrs.content, "#ffffff");
+    assert.equal(themeColor.attrs.content, "#f5f2ff");
+    assert.equal(storage.get("auditum-player-theme"), "light");
     assert.equal(toggle.attrs["aria-label"], "Switch to dark theme");
     toggle.click();
     assert.equal(html.dataset.theme, "dark");
-    assert.equal(themeColor.attrs.content, "#000000");
+    assert.equal(themeColor.attrs.content, "#050606");
     assert.equal(storage.get("auditum-player-theme"), "dark");
     assert.equal(toggle.attrs["aria-label"], "Switch to light theme");
 
@@ -1422,7 +1457,7 @@ test("UI renders draft3 modelPasses, policyConformance, multimodal features, mul
     fakeWindow.localStorage = { setItem() { throw new Error("Storage blocked"); } };
     toggle.click();
     assert.equal(html.dataset.theme, "light");
-    assert.equal(themeColor.attrs.content, "#ffffff");
+    assert.equal(themeColor.attrs.content, "#f5f2ff");
     assert.equal(stage.findAllByClass("aperture-lane")[0], lanes[0]);
     api.setMode("trajectory");
     const dagNodes = stage.findAllByClass("dag-node");
@@ -1698,7 +1733,7 @@ test("UI renders draft3 modelPasses, policyConformance, multimodal features, mul
   }
 });
 
-test("dist/web static subpath bundle, importmap decoupling, sw.js v4, and live /demos/ HTTP 206 Range serving", async () => {
+test("dist/web static subpath bundle, importmap decoupling, sw.js v5, and live /demos/ HTTP 206 Range serving", async () => {
   const webDir = path.join(PKG_DIR, "dist/web");
   assert.ok(
     fs.existsSync(path.join(webDir, "index.html")),
@@ -1715,7 +1750,8 @@ test("dist/web static subpath bundle, importmap decoupling, sw.js v4, and live /
   const indexHtml = fs.readFileSync(path.join(webDir, "index.html"), "utf8");
   assert.ok(indexHtml.includes('"@auditum/core": "./vendor/auditum-core/index.js"'));
   assert.ok(indexHtml.includes('src="./dist/ui.js"'));
-  assert.ok(indexHtml.includes('data-theme="dark"'));
+  assert.ok(indexHtml.includes('data-theme="light"'));
+  assert.ok(indexHtml.includes('<meta name="theme-color" content="#f5f2ff">'));
   assert.ok(indexHtml.includes('id="theme-toggle"'));
   assert.equal(indexHtml.includes('"/vectors/'), false);
 
@@ -1728,11 +1764,12 @@ test("dist/web static subpath bundle, importmap decoupling, sw.js v4, and live /
 
   // 4. Every offline shell asset exists in dist/web/.
   const swJs = fs.readFileSync(path.join(webDir, "sw.js"), "utf8");
-  assert.ok(swJs.includes('const CACHE_NAME = "auditum-player-v4";'));
+  assert.ok(swJs.includes('const CACHE_NAME = "auditum-player-v5";'));
   const m = /const SHELL_ASSETS = (\[[\s\S]*?\]);/.exec(swJs);
   assert.ok(m, "SHELL_ASSETS array missing in dist/web/sw.js");
   const assets = JSON.parse(m[1]!) as string[];
   assert.ok(assets.includes("./dist/ui.js"));
+  assert.ok(assets.includes("./dist/waveform.js"));
   assert.ok(assets.includes("./vendor/auditum-core/index.js"));
   assert.equal(assets.some((url) => url.startsWith("./demos/")), false);
   const css = fs.readFileSync(path.join(webDir, "styles.css"), "utf8");

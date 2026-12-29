@@ -4,8 +4,8 @@
   "description": "Zero-install four-mode browser player and inspector for Auditum Record (.auditum) archives.",
   "start_url": "./index.html",
   "display": "standalone",
-  "background_color": "#000000",
-  "theme_color": "#000000",
+  "background_color": "#f5f2ff",
+  "theme_color": "#f5f2ff",
   "icons": [
     {
       "src": "./icon.svg",

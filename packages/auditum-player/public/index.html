@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="dark">
+<html lang="en" data-theme="light">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#000000">
+  <meta name="theme-color" content="#f5f2ff">
   <title>Auditum Record · Four-Mode Listening Instrument</title>
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="icon" type="image/svg+xml" href="./icon.svg">
@@ -16,8 +16,7 @@
     <header class="topbar">
       <div class="brand-cluster">
         <img src="./icon.svg" width="40" height="40" class="brand-mark" alt="">
-        <span class="wordmark">Auditum Record</span>
-        <span class="version mono">v1.0-draft3</span>
+        <span class="wordmark">Auditum <span class="version mono" title="Auditum Record v1.0-draft3">// 1</span></span>
       </div>
       <div class="telemetry-pills">
         <span id="status-pill" class="pill" data-tone="idle" role="status">AWAITING ARCHIVE</span>
@@ -25,7 +24,7 @@
         <span id="projection-pill" class="pill"></span>
         <span id="transport-pill" class="pill">OFFLINE READY</span>
       </div>
-      <button type="button" id="theme-toggle" class="btn" aria-label="Switch to light theme">
+      <button type="button" id="theme-toggle" class="btn" aria-label="Switch to dark theme">
         <svg width="19" height="19" viewBox="0 0 24 24" aria-hidden="true">
           <g class="sun">
             <circle cx="12" cy="12" r="4"/>
@@ -72,7 +71,7 @@
     <section class="specimen-banner">
       <div class="specimen-copy">
         <h1 id="specimen-title" class="specimen-title">Four-mode listening instrument</h1>
-        <p id="specimen-meta" class="specimen-meta">Drop a local .auditum or .collection.json file here, paste a URL, or choose a sample below.</p>
+        <p id="specimen-meta" class="specimen-meta">Drop an <span class="extension mono">.auditum</span> archive or <span class="extension mono">.collection.json</span> file here, paste a URL, or choose a sample below.</p>
       </div>
       <div id="banner-actions" class="banner-actions"></div>
     </section>

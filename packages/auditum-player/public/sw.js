@@ -1,8 +1,8 @@
 // Offline app-shell Service Worker for @auditum/player.
-// Caches ONLY static shell assets — never caches user .auditum archives, collections, or Range responses,
+// Caches ONLY static shell assets, never user .auditum archives, collections, or Range responses,
 // and cleans up ONLY caches owned by the player's cache prefixes.
 const CACHE_PREFIX = "auditum-player-shell-";
-const CACHE_NAME = "auditum-player-v4";
+const CACHE_NAME = "auditum-player-v5";
 const SHELL_ASSETS = [
   "./",
   "./index.html",
@@ -18,6 +18,7 @@ const SHELL_ASSETS = [
   "./dist/index.js",
   "./dist/range-reader.js",
   "./dist/ui.js",
+  "./dist/waveform.js",
   "./vendor/auditum-core/index.js",
 ];
 

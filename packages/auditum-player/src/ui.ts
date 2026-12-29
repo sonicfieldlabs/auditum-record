@@ -3,7 +3,7 @@
  * and Tier 2 collection (`listening_score` / `session_weave`) inspector.
  *
  * Security invariant: all untrusted text from `.auditum` archives and collections
- * is rendered strictly via `textContent` / DOM element creation (zero `innerHTML`).
+ * is rendered strictly via `textContent` and DOM element creation.
  */
 
 import {
@@ -23,6 +23,7 @@ import {
   type PlayerSession,
   type SpectralHeatmapPreview,
 } from "./engine.ts";
+import { readWaveformPeaks } from "./waveform.ts";
 
 interface LaunchParamsLike {
   readonly files?: ReadonlyArray<{ getFile(): Promise<File> }>;
@@ -276,6 +277,7 @@ export function mountAuditumPlayer(): void {
     return;
   }
 
+  let repaintWaveform: (() => void) | null = null;
   const themeToggle = document.getElementById("theme-toggle");
   if (themeToggle) {
     const key = "auditum-player-theme";
@@ -284,13 +286,14 @@ export function mountAuditumPlayer(): void {
     const applyTheme = (theme: "light" | "dark") => {
       const light = theme === "light";
       html.dataset.theme = theme;
-      themeColor?.setAttribute("content", light ? "#ffffff" : "#000000");
+      themeColor?.setAttribute("content", light ? "#f5f2ff" : "#050606");
       themeToggle.title = light ? "Switch to dark theme" : "Switch to light theme";
       themeToggle.setAttribute("aria-label", themeToggle.title);
+      repaintWaveform?.();
     };
-    let initial: "light" | "dark" = "dark";
+    let initial: "light" | "dark" = "light";
     try {
-      if (window.localStorage.getItem(key) === "light") initial = "light";
+      if (window.localStorage.getItem(key) === "dark") initial = "dark";
     } catch {
       // Storage can be unavailable in private or sandboxed contexts.
     }
@@ -345,6 +348,7 @@ export function mountAuditumPlayer(): void {
   const sampleButtons = new Map<string, HTMLButtonElement>();
 
   function revokeMediaUrl(): void {
+    repaintWaveform = null;
     if (currentObjectUrl) {
       URL.revokeObjectURL(currentObjectUrl);
       currentObjectUrl = null;
@@ -898,6 +902,42 @@ export function mountAuditumPlayer(): void {
     const timelineContainer = el("div", "aperture-lanes-shell");
     const playheadBars: HTMLElement[] = [];
 
+    if (currentTrack.mime === "audio/wav") {
+      const canvas = el("canvas", "waveform");
+      const context = canvas.getContext?.("2d");
+      if (context) {
+        const lane = el("div", "aperture-lane");
+        lane.hidden = true;
+        const gutter = el("div", "lane-gutter");
+        gutter.appendChild(el("span", "lane-title", "Waveform"));
+        gutter.appendChild(el("span", "lane-subtitle mono", "Peak · PCM"));
+        const track = el("div", "lane-track");
+        canvas.setAttribute("role", "img");
+        canvas.setAttribute("aria-label", "Peak amplitude over the recording, all channels");
+        track.appendChild(canvas);
+        playheadBars.push(track.appendChild(el("div", "timeline-playhead")));
+        lane.appendChild(gutter);
+        lane.appendChild(track);
+        timelineContainer.appendChild(lane);
+
+        void readWaveformPeaks(blob).catch(() => null).then((peaks) => {
+          if (!peaks || !canvas.isConnected) return;
+          canvas.width = peaks.length;
+          canvas.height = 128;
+          lane.hidden = false;
+          repaintWaveform = () => {
+            context.clearRect(0, 0, canvas.width, canvas.height);
+            context.fillStyle = getComputedStyle(canvas).color;
+            peaks.forEach((peak, i) => {
+              const half = Math.max(1, Math.round(peak * canvas.height / 2));
+              context.fillRect(i, canvas.height / 2 - half, 1, half * 2);
+            });
+          };
+          repaintWaveform();
+        });
+      }
+    }
+
     if (lanes.length === 0) {
       const emptyTimeline = el("div", "aperture-timeline");
       const playheadBar = el("div", "timeline-playhead");
@@ -1206,7 +1246,7 @@ export function mountAuditumPlayer(): void {
     nodes: readonly DagNodeModel[],
     onSelect: (node: DagNodeModel) => void,
   ): SVGSVGElement {
-    const boxW = 192;
+    const boxW = 208;
     const boxH = 70;
     const colW = boxW + 36;
     const rowH = boxH + 24;
@@ -1267,7 +1307,7 @@ export function mountAuditumPlayer(): void {
         svgEl("rect", {
           width: boxW,
           height: boxH,
-          rx: 6,
+          rx: 8,
           class: "dag-box",
         }),
       );
@@ -1412,7 +1452,7 @@ export function mountAuditumPlayer(): void {
           el(
             "p",
             "mono-muted",
-            `External policy ${ext.policy_id} · digest ${ext.policy_sha256.slice(0, 14)}… (supply .listening.md externally to verify)`,
+            `External policy ${ext.policy_id} · digest ${ext.policy_sha256.slice(0, 14)}… (supply the policy file to verify)`,
           ),
         );
       }
