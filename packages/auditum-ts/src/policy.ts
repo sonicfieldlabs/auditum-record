@@ -103,13 +103,32 @@ const PRECISE_LOC_KEYS = new Set([
   "longitude_deg",
   "gps",
   "coordinates",
+  "point",
+  "bbox",
   "exact_location",
 ]);
 const COARSEN_KEYS = ["coarsening_km", "grid_km", "radius_km", "precision_km", "uncertainty_km"] as const;
+const REFUSAL_ROUTE_OUTCOMES = new Set([
+  "refuse",
+  "withhold",
+  "abstain",
+  "defer",
+  "forget",
+  "do_not_act",
+]);
 const POLICY_FENCE_MARKER_RE = /```(?:auditum-policy-v1|listening-controls-v1)\b/;
 const ABSENT_VALUE_STATUSES = new Set(["unknown", "withheld", "unavailable", "not_applicable"]);
 
-const SPEECH_RULE_TOKENS = ["require_speech_free", "speech_free", "speech_privacy"] as const;
+const SPEECH_RULE_IDS = new Set([
+  "require_speech_free",
+  "require-speech-free",
+  "speech_free",
+  "speech-free",
+  "speech_privacy",
+  "speech-privacy",
+  "speech_screen",
+  "speech-screen",
+]);
 
 const STRING_TYPED_YAML_KEYS = new Set([
   "policy_id",
@@ -1461,15 +1480,19 @@ function matchesKeywords(text: string, keywords: readonly string[]): boolean {
 }
 
 function isSpeechScreeningRuleId(ruleId: string): boolean {
-  const norm = ruleId.trim().toLowerCase().replace(/-/g, "_");
-  return SPEECH_RULE_TOKENS.some((tok) => norm.includes(tok));
+  let norm = ruleId.trim().toLowerCase();
+  if (norm.startsWith("media_policy.")) {
+    norm = norm.slice("media_policy.".length);
+  }
+  return SPEECH_RULE_IDS.has(norm);
 }
 
-function decimalPlacesOfNumber(val: number): number {
-  if (Number.isInteger(val)) return 0;
-  const s = val.toFixed(10).replace(/0+$/, "");
-  const dot = s.indexOf(".");
-  return dot < 0 ? 0 : s.length - dot - 1;
+function isCoordTooPrecise(val: number, minCoarseningKm: number): boolean {
+  if (!Number.isFinite(val)) return true;
+  if (minCoarseningKm <= 0) return false;
+  const decimals = Math.max(0, Math.min(6, Math.floor(Math.log10(111.32 / minCoarseningKm))));
+  const scale = 10 ** decimals;
+  return Math.abs(val * scale - Math.round(val * scale)) > 1e-6;
 }
 
 function extractCoarseningKm(obj: Record<string, unknown>): number | undefined {
@@ -1482,41 +1505,102 @@ function extractCoarseningKm(obj: Record<string, unknown>): number | undefined {
   return undefined;
 }
 
+function hasPreciseCoordValue(
+  val: unknown,
+  options: {
+    allowCoarsened: boolean;
+    minCoarseningKm?: number;
+    explicitlyCoarsened: boolean;
+    meetsKm: boolean;
+  },
+): boolean {
+  if (typeof val === "number") {
+    if (!options.allowCoarsened || !options.explicitlyCoarsened || !options.meetsKm) return true;
+    if (options.minCoarseningKm !== undefined && options.minCoarseningKm > 0) {
+      return isCoordTooPrecise(val, options.minCoarseningKm);
+    }
+    return false;
+  }
+  if (typeof val === "string") {
+    return PRECISE_COORD_RE.test(val);
+  }
+  if (Array.isArray(val)) {
+    return val.some((item) => hasPreciseCoordValue(item, options));
+  }
+  if (isRecord(val)) {
+    return hasPreciseLocation(val, {
+      allowCoarsened: options.allowCoarsened,
+      minCoarseningKm: options.minCoarseningKm,
+      parentCoarsened: options.explicitlyCoarsened,
+      parentMeetsKm: options.meetsKm,
+    });
+  }
+  return false;
+}
+
 function hasPreciseLocation(
   obj: unknown,
-  options: { allowCoarsened?: boolean; minCoarseningKm?: number } = {},
+  options: {
+    allowCoarsened?: boolean;
+    minCoarseningKm?: number;
+    parentCoarsened?: boolean;
+    parentMeetsKm?: boolean;
+    isCoordRoot?: boolean;
+  } = {},
 ): boolean {
   const allowCoarsened = options.allowCoarsened ?? false;
   const minCoarseningKm = options.minCoarseningKm;
+  const parentCoarsened = options.parentCoarsened ?? false;
+  const parentMeetsKm = options.parentMeetsKm ?? false;
+  const isCoordRoot = options.isCoordRoot ?? false;
   if (typeof obj === "string") {
     return PRECISE_COORD_RE.test(obj);
   }
   if (Array.isArray(obj)) {
+    if (isCoordRoot) {
+      return hasPreciseCoordValue(obj, {
+        allowCoarsened,
+        minCoarseningKm,
+        explicitlyCoarsened: parentCoarsened,
+        meetsKm: parentMeetsKm,
+      });
+    }
     return obj.some((x) => hasPreciseLocation(x, options));
   }
   if (isRecord(obj)) {
     const coarsenedKm = extractCoarseningKm(obj);
     const explicitlyCoarsened =
-      obj.coarsened === true || (coarsenedKm !== undefined && coarsenedKm > 0.0);
+      parentCoarsened || obj.coarsened === true || (coarsenedKm !== undefined && coarsenedKm > 0.0);
     const meetsKm =
       minCoarseningKm === undefined ||
       minCoarseningKm === 0 ||
+      parentMeetsKm ||
       (coarsenedKm !== undefined && coarsenedKm >= minCoarseningKm);
     for (const [k, v] of Object.entries(obj)) {
       const kl = k.toLowerCase();
       if (PRECISE_LOC_KEYS.has(kl)) {
-        if (!allowCoarsened) return true;
-        if (!explicitlyCoarsened || !meetsKm) return true;
-        if (minCoarseningKm !== undefined && minCoarseningKm >= 1.0) {
-          if (typeof v === "number" && Number.isFinite(v) && decimalPlacesOfNumber(v) >= 3) {
-            return true;
-          }
-          if (typeof v === "string" && PRECISE_COORD_RE.test(v)) {
-            return true;
-          }
+        if (
+          hasPreciseCoordValue(v, {
+            allowCoarsened,
+            minCoarseningKm,
+            explicitlyCoarsened,
+            meetsKm,
+          })
+        ) {
+          return true;
         }
       } else if (typeof v === "string" || Array.isArray(v) || isRecord(v)) {
-        if (hasPreciseLocation(v, options)) return true;
+        if (
+          hasPreciseLocation(v, {
+            allowCoarsened,
+            minCoarseningKm,
+            parentCoarsened: explicitlyCoarsened,
+            parentMeetsKm: meetsKm,
+            isCoordRoot,
+          })
+        ) {
+          return true;
+        }
       }
     }
   }
@@ -2401,25 +2485,34 @@ export async function evaluatePolicyConformance(
 
   const hasRefusalOrRoute = sortedLayerIds.some((id) => {
     const l = layers.get(id)!;
-    return l.kind === "governance" && (l.subtype === "refusal" || l.subtype === "route_decision");
+    if (l.kind !== "governance") return false;
+    if (l.subtype === "refusal") return true;
+    if (l.subtype === "route_decision") {
+      return l.outcome !== undefined && REFUSAL_ROUTE_OUTCOMES.has(l.outcome);
+    }
+    return false;
   });
 
   const hasAttributedRefusalOrNonProceedRoute = sortedLayerIds.some((id) => {
     const l = layers.get(id)!;
     if (l.kind !== "governance") return false;
     if (l.subtype === "refusal") return Boolean(l.attributed_to && l.reason);
-    if (l.subtype === "route_decision") return l.outcome !== undefined && l.outcome !== "proceed";
+    if (l.subtype === "route_decision") {
+      return l.outcome !== undefined && REFUSAL_ROUTE_OUTCOMES.has(l.outcome);
+    }
     return false;
   });
 
   const hasGovernanceAbsenceAccounting = sortedLayerIds.some((id) => {
     const l = layers.get(id)!;
     if (l.kind === "forgetting") return true;
+    if (l.kind !== "governance") return false;
     return (
-      l.kind === "governance" &&
-      (l.subtype === "refusal" ||
-        l.subtype === "route_decision" ||
-        l.subtype === "projection_receipt")
+      l.subtype === "refusal" ||
+      l.subtype === "projection_receipt" ||
+      (l.subtype === "route_decision" &&
+        l.outcome !== undefined &&
+        REFUSAL_ROUTE_OUTCOMES.has(l.outcome))
     );
   });
 
@@ -2723,6 +2816,7 @@ export async function evaluatePolicyConformance(
             hasPreciseLocation(disc.payload, {
               allowCoarsened: true,
               minCoarseningKm: coarseningKm ?? 0.001,
+              isCoordRoot: true,
             })
           ) {
             violations.push({
@@ -2737,6 +2831,7 @@ export async function evaluatePolicyConformance(
             hasPreciseLocation(disc.payload, {
               allowCoarsened: true,
               minCoarseningKm: coarseningKm,
+              isCoordRoot: true,
             })
           ) {
             violations.push({

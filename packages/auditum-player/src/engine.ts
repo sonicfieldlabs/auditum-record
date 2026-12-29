@@ -21,8 +21,8 @@ import {
   renderAuditumMarkdown,
   scoreDurationMs,
   sliceMediaBlob,
-  validateCollection,
   verifyAuditumEntries,
+  verifyCollection,
   type AbsenceKind,
   type AbsenceRecord,
   type Actor,
@@ -1810,18 +1810,19 @@ export async function openRemoteAuditumSession(
 }
 
 /**
- * Validate a Tier 2 `auditum.collection/1` document and wrap its score evaluator,
- * member absence counts, moves timeline, and cross-encounter ties.
+ * Validate a Tier 2 `auditum.collection/1` document, cryptographically verify any
+ * attached detached Ed25519 signature, and wrap its score evaluator, member
+ * absence counts, moves timeline, and cross-encounter ties.
  *
- * Assurance boundary: validates collection schema, member declarations, and score
- * structure offline. Does not fetch, open, or cryptographically verify referenced
- * member `.auditum` archives.
+ * Assurance boundary: verifies collection schema, member declarations, score
+ * structure, and any attached Ed25519 signature offline. Does not fetch, open, or
+ * cryptographically verify referenced member `.auditum` archives.
  */
-export function openAuditumCollection(
+export async function openAuditumCollection(
   doc: unknown,
   options: { sourceName?: string } = {},
-): CollectionSession {
-  const collection = validateCollection(doc);
+): Promise<CollectionSession> {
+  const collection = await verifyCollection(doc);
   const statusCounts: Record<CollectionMemberStatus, number> = {
     present: 0,
     forgotten: 0,

@@ -53,7 +53,7 @@ declare global {
     __auditumPlayer?: {
       openRemote(url: string, label?: string): Promise<PlayerSession | CollectionSession>;
       openBytes(bytes: Uint8Array, name?: string): Promise<PlayerSession>;
-      openCollection(doc: unknown, name?: string): CollectionSession;
+      openCollection(doc: unknown, name?: string): Promise<CollectionSession>;
       setMode(mode: PlayerMode): void;
       setScoreTime(timeMs: number): void;
       getState(): {
@@ -2443,7 +2443,7 @@ export function mountAuditumPlayer(): void {
       try {
         const text = await file.text();
         const doc = JSON.parse(text) as unknown;
-        const col = openAuditumCollection(doc, { sourceName: file.name });
+        const col = await openAuditumCollection(doc, { sourceName: file.name });
         if (gen !== loadGeneration) return;
         loadCollection(col, { sourceUrl: null, specimenId: null });
       } catch (err) {
@@ -2495,7 +2495,7 @@ export function mountAuditumPlayer(): void {
           throw new Error("Collection JSON exceeds 8 MiB safety budget");
         }
         const doc = JSON.parse(rawText) as unknown;
-        const col = openAuditumCollection(doc, { sourceName: label ?? resolvedUrl });
+        const col = await openAuditumCollection(doc, { sourceName: label ?? resolvedUrl });
         if (gen !== loadGeneration) return col;
         loadCollection(col, { sourceUrl: resolvedUrl, specimenId: matchedSpecimen });
         return col;
@@ -2628,9 +2628,12 @@ export function mountAuditumPlayer(): void {
       await loadSession(next, { sourceUrl: null, specimenId: null });
       return next;
     },
-    openCollection(doc: unknown, name = "collection.json"): CollectionSession {
-      ++loadGeneration;
-      const next = openAuditumCollection(doc, { sourceName: name });
+    async openCollection(doc: unknown, name = "collection.json"): Promise<CollectionSession> {
+      const gen = ++loadGeneration;
+      const next = await openAuditumCollection(doc, { sourceName: name });
+      if (gen !== loadGeneration) {
+        return next;
+      }
       loadCollection(next, { sourceUrl: null, specimenId: null });
       return next;
     },

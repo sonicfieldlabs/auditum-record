@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import math
 import re
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
@@ -30,9 +31,25 @@ _COORD_RE = re.compile(
 )
 _ABSENT_VALUE_STATUSES = frozenset(("unknown", "withheld", "unavailable", "not_applicable"))
 _PRECISE_LOC_KEYS = frozenset(
-    ("lat", "lon", "lng", "latitude", "longitude", "latitude_deg", "longitude_deg", "gps", "coordinates", "exact_location")
+    (
+        "lat",
+        "lon",
+        "lng",
+        "latitude",
+        "longitude",
+        "latitude_deg",
+        "longitude_deg",
+        "gps",
+        "coordinates",
+        "point",
+        "bbox",
+        "exact_location",
+    )
 )
 _COARSEN_KEYS = ("coarsening_km", "grid_km", "radius_km", "precision_km", "uncertainty_km")
+_REFUSAL_ROUTE_OUTCOMES = frozenset(
+    ("refuse", "withhold", "abstain", "defer", "forget", "do_not_act")
+)
 _STRING_SCALAR_KEYS = frozenset(
     (
         "policy_id",
@@ -46,7 +63,18 @@ _STRING_SCALAR_KEYS = frozenset(
         "max_reidentification_risk",
     )
 )
-_SPEECH_RULE_TOKENS = ("require_speech_free", "speech_free", "speech_privacy")
+_SPEECH_RULE_IDS = frozenset(
+    (
+        "require_speech_free",
+        "require-speech-free",
+        "speech_free",
+        "speech-free",
+        "speech_privacy",
+        "speech-privacy",
+        "speech_screen",
+        "speech-screen",
+    )
+)
 
 _EXTRACTION_KEYWORDS: dict[str, tuple[str, ...]] = {
     "speech_transcript": ("transcript", "speech_transcript", "verbatim_speech", "utterance", "asr_text"),
@@ -455,6 +483,18 @@ def _require_dict(val: Any, name: str, allowed_keys: frozenset[str] | None = Non
     return out
 
 
+def _pick_unique_alias(
+    src: Mapping[str, Any], keys: Sequence[str], label: str
+) -> tuple[bool, str | None, Any]:
+    present = [k for k in keys if k in src]
+    if len(present) > 1:
+        raise ValueError(f"Conflicting alias keys for {label}: {', '.join(present)}")
+    if not present:
+        return False, None, None
+    key = present[0]
+    return True, key, src[key]
+
+
 def _normalize_constraints(raw_cfg: Mapping[str, Any], grammar: str) -> tuple[str | None, str | None, dict[str, Any], dict[str, Any] | None]:
     is_controls = grammar == "listening-controls-v1"
     allowed_top = _TOP_KEYS_CONTROLS_V1 if is_controls else _TOP_KEYS_POLICY_V1
@@ -462,17 +502,21 @@ def _normalize_constraints(raw_cfg: Mapping[str, Any], grammar: str) -> tuple[st
     if unknown_top:
         raise ValueError(f"Unrecognized top-level policy key(s): {unknown_top}")
 
-    pid = raw_cfg.get("policy_id")
-    if is_controls and pid is None:
-        pid = raw_cfg.get("id") if raw_cfg.get("id") is not None else raw_cfg.get("profile_id")
-    if pid is not None and not isinstance(pid, str):
-        raise ValueError(f"policy_id must be a string, got {type(pid).__name__}")
+    pid_found, pid_key, pid = _pick_unique_alias(
+        raw_cfg,
+        ("policy_id", "id", "profile_id") if is_controls else ("policy_id",),
+        "policy_id",
+    )
+    if pid_found and not isinstance(pid, str):
+        raise ValueError(f"{pid_key} must be a string, got {type(pid).__name__}")
 
-    pver = raw_cfg.get("policy_version")
-    if is_controls and pver is None:
-        pver = raw_cfg.get("version")
-    if pver is not None and not isinstance(pver, str):
-        raise ValueError(f"policy_version must be a string, got {type(pver).__name__}")
+    pver_found, pver_key, pver = _pick_unique_alias(
+        raw_cfg,
+        ("policy_version", "version") if is_controls else ("policy_version",),
+        "policy_version",
+    )
+    if pver_found and not isinstance(pver, str):
+        raise ValueError(f"{pver_key} must be a string, got {type(pver).__name__}")
 
     ext_val = raw_cfg.get("ext")
     if ext_val is not None:
@@ -481,6 +525,11 @@ def _normalize_constraints(raw_cfg: Mapping[str, Any], grammar: str) -> tuple[st
         ext_val = dict(ext_val)
 
     if "constraints" in raw_cfg:
+        for k in sorted(raw_cfg.keys()):
+            if k in _CANONICAL_CONSTRAINT_KEYS or k in _CONTROLS_ALIAS_KEYS:
+                raise ValueError(
+                    f"Constraint key {k!r} cannot be combined with top-level 'constraints' object"
+                )
         allowed_c = _CANONICAL_CONSTRAINT_KEYS | (_CONTROLS_ALIAS_KEYS if is_controls else frozenset())
         src = _require_dict(raw_cfg["constraints"], "constraints", allowed_c)
     else:
@@ -490,11 +539,14 @@ def _normalize_constraints(raw_cfg: Mapping[str, Any], grammar: str) -> tuple[st
 
     # 1. listening_modes
     lm: dict[str, Any] = {}
-    has_lm_key = "listening_modes" in src or (is_controls and "modes" in src)
-    if has_lm_key:
-        raw_lm = src["listening_modes"] if "listening_modes" in src else src["modes"]
+    lm_found, lm_key, raw_lm = _pick_unique_alias(
+        src,
+        ("listening_modes", "modes") if is_controls else ("listening_modes",),
+        "listening_modes",
+    )
+    if lm_found:
         if isinstance(raw_lm, Mapping):
-            lm_obj = _require_dict(raw_lm, "listening_modes", _ALLOWED_NESTED["listening_modes"])
+            lm_obj = _require_dict(raw_lm, lm_key or "listening_modes", _ALLOWED_NESTED["listening_modes"])
             if "allow" in lm_obj:
                 lm["allow"] = _require_list(lm_obj["allow"], "listening_modes.allow")
             if "deny" in lm_obj:
@@ -504,18 +556,30 @@ def _normalize_constraints(raw_cfg: Mapping[str, Any], grammar: str) -> tuple[st
         else:
             raise ValueError("listening_modes must be a mapping (or list of modes in listening-controls-v1)")
     if is_controls:
-        for ak in ("allow_modes", "allowed_modes"):
-            if ak in src:
-                lm["allow"] = _require_list(src[ak], ak)
-        for dk in ("deny_modes", "denied_modes"):
-            if dk in src:
-                lm["deny"] = _require_list(src[dk], dk)
+        allow_found, allow_key, allow_val = _pick_unique_alias(
+            src, ("allow_modes", "allowed_modes"), "listening_modes.allow"
+        )
+        if allow_found:
+            if "allow" in lm:
+                raise ValueError("Duplicate listening_modes.allow specification")
+            lm["allow"] = _require_list(allow_val, allow_key or "allow_modes")
+        deny_found, deny_key, deny_val = _pick_unique_alias(
+            src, ("deny_modes", "denied_modes"), "listening_modes.deny"
+        )
+        if deny_found:
+            if "deny" in lm:
+                raise ValueError("Duplicate listening_modes.deny specification")
+            lm["deny"] = _require_list(deny_val, deny_key or "deny_modes")
     if lm:
         constraints["listening_modes"] = lm
 
     # 2. claim_permissions
-    if "claim_permissions" in src or (is_controls and "claims" in src):
-        raw_cp = src["claim_permissions"] if "claim_permissions" in src else src["claims"]
+    cp_found, _cp_key, raw_cp = _pick_unique_alias(
+        src,
+        ("claim_permissions", "claims") if is_controls else ("claim_permissions",),
+        "claim_permissions",
+    )
+    if cp_found:
         cp_obj = _require_dict(raw_cp, "claim_permissions", _ALLOWED_NESTED["claim_permissions"])
         for ck, cv in cp_obj.items():
             if not isinstance(cv, bool):
@@ -523,20 +587,32 @@ def _normalize_constraints(raw_cfg: Mapping[str, Any], grammar: str) -> tuple[st
         constraints["claim_permissions"] = cp_obj
 
     # 3. forbidden_extractions
-    for fk in ("forbidden_extractions", *(("forbid", "forbidden", "never_extract") if is_controls else ())):
-        if fk in src:
-            constraints["forbidden_extractions"] = _require_list(src[fk], fk)
-            break
+    fe_found, fe_key, fe_val = _pick_unique_alias(
+        src,
+        ("forbidden_extractions", "forbid", "forbidden", "never_extract")
+        if is_controls
+        else ("forbidden_extractions",),
+        "forbidden_extractions",
+    )
+    if fe_found:
+        constraints["forbidden_extractions"] = _require_list(fe_val, fe_key or "forbidden_extractions")
 
     # 4. denied_tier_names
-    for tk in ("denied_tier_names", *(("denied_tiers",) if is_controls else ())):
-        if tk in src:
-            constraints["denied_tier_names"] = _require_list(src[tk], tk)
-            break
+    dt_found, dt_key, dt_val = _pick_unique_alias(
+        src,
+        ("denied_tier_names", "denied_tiers") if is_controls else ("denied_tier_names",),
+        "denied_tier_names",
+    )
+    if dt_found:
+        constraints["denied_tier_names"] = _require_list(dt_val, dt_key or "denied_tier_names")
 
     # 5. media_policy
-    if "media_policy" in src or (is_controls and "media" in src):
-        raw_mp = src["media_policy"] if "media_policy" in src else src["media"]
+    mp_found, _mp_key, raw_mp = _pick_unique_alias(
+        src,
+        ("media_policy", "media") if is_controls else ("media_policy",),
+        "media_policy",
+    )
+    if mp_found:
         mp_obj = _require_dict(
             raw_mp,
             "media_policy",
@@ -572,8 +648,12 @@ def _normalize_constraints(raw_cfg: Mapping[str, Any], grammar: str) -> tuple[st
             constraints["media_policy"] = mp
 
     # 6. feature_policy
-    if "feature_policy" in src or (is_controls and "features" in src):
-        raw_fp = src["feature_policy"] if "feature_policy" in src else src["features"]
+    fp_found, _fp_key, raw_fp = _pick_unique_alias(
+        src,
+        ("feature_policy", "features") if is_controls else ("feature_policy",),
+        "feature_policy",
+    )
+    if fp_found:
         fp_obj = _require_dict(raw_fp, "feature_policy", _ALLOWED_NESTED["feature_policy"])
         fp: dict[str, Any] = {}
         if "max_reidentification_risk" in fp_obj:
@@ -596,8 +676,12 @@ def _normalize_constraints(raw_cfg: Mapping[str, Any], grammar: str) -> tuple[st
             constraints["feature_policy"] = fp
 
     # 7. redaction_policy
-    if "redaction_policy" in src or (is_controls and "redaction" in src):
-        raw_rp = src["redaction_policy"] if "redaction_policy" in src else src["redaction"]
+    rp_found, _rp_key, raw_rp = _pick_unique_alias(
+        src,
+        ("redaction_policy", "redaction") if is_controls else ("redaction_policy",),
+        "redaction_policy",
+    )
+    if rp_found:
         rp_obj = _require_dict(
             raw_rp,
             "redaction_policy",
@@ -622,8 +706,12 @@ def _normalize_constraints(raw_cfg: Mapping[str, Any], grammar: str) -> tuple[st
             constraints["redaction_policy"] = rp
 
     # 8. opacity_and_silence
-    if "opacity_and_silence" in src or (is_controls and "opacity" in src):
-        raw_os = src["opacity_and_silence"] if "opacity_and_silence" in src else src["opacity"]
+    os_found, _os_key, raw_os = _pick_unique_alias(
+        src,
+        ("opacity_and_silence", "opacity") if is_controls else ("opacity_and_silence",),
+        "opacity_and_silence",
+    )
+    if os_found:
         os_obj = _require_dict(raw_os, "opacity_and_silence", _ALLOWED_NESTED["opacity_and_silence"])
         for bk in (
             "forbid_policy_prose_in_public_layers",
@@ -638,8 +726,12 @@ def _normalize_constraints(raw_cfg: Mapping[str, Any], grammar: str) -> tuple[st
             constraints["opacity_and_silence"] = os_obj
 
     # 9. custody_policy
-    if "custody_policy" in src or (is_controls and "custody" in src):
-        raw_cu = src["custody_policy"] if "custody_policy" in src else src["custody"]
+    cu_found, _cu_key, raw_cu = _pick_unique_alias(
+        src,
+        ("custody_policy", "custody") if is_controls else ("custody_policy",),
+        "custody_policy",
+    )
+    if cu_found:
         cu_obj = _require_dict(raw_cu, "custody_policy", _ALLOWED_NESTED["custody_policy"])
         for bk in cu_obj:
             if not isinstance(cu_obj[bk], bool):
@@ -868,17 +960,20 @@ def _matches_keywords(text: str, keywords: tuple[str, ...]) -> bool:
 
 
 def _is_speech_screening_rule(rule_id: str) -> bool:
-    norm = rule_id.strip().lower().replace("-", "_")
-    return any(tok in norm for tok in _SPEECH_RULE_TOKENS)
+    norm = rule_id.strip().lower()
+    if norm.startswith("media_policy."):
+        norm = norm[len("media_policy.") :]
+    return norm in _SPEECH_RULE_IDS
 
 
-def _decimal_places(val: int | float) -> int:
-    if isinstance(val, int):
-        return 0
-    s = f"{val:.10f}".rstrip("0")
-    if "." not in s:
-        return 0
-    return len(s.split(".", 1)[1])
+def _is_coord_too_precise(val: int | float, min_coarsening_km: float) -> bool:
+    if not math.isfinite(val):
+        return True
+    if min_coarsening_km <= 0:
+        return False
+    decimals = max(0, min(6, math.floor(math.log10(111.32 / min_coarsening_km))))
+    scale = 10**decimals
+    return abs(val * scale - round(val * scale)) > 1e-6
 
 
 def _extract_coarsening_km(mapping: Mapping[str, Any]) -> float | None:
@@ -889,46 +984,109 @@ def _extract_coarsening_km(mapping: Mapping[str, Any]) -> float | None:
     return None
 
 
+def _has_precise_coord_value(
+    val: Any,
+    *,
+    allow_coarsened: bool,
+    min_coarsening_km: float | None,
+    explicitly_coarsened: bool,
+    meets_km: bool,
+) -> bool:
+    if isinstance(val, bool):
+        return False
+    if isinstance(val, (int, float)):
+        if not allow_coarsened or not explicitly_coarsened or not meets_km:
+            return True
+        if min_coarsening_km is not None and min_coarsening_km > 0:
+            return _is_coord_too_precise(val, min_coarsening_km)
+        return False
+    if isinstance(val, str):
+        return bool(_COORD_RE.search(val))
+    if isinstance(val, list):
+        return any(
+            _has_precise_coord_value(
+                item,
+                allow_coarsened=allow_coarsened,
+                min_coarsening_km=min_coarsening_km,
+                explicitly_coarsened=explicitly_coarsened,
+                meets_km=meets_km,
+            )
+            for item in val
+        )
+    if isinstance(val, Mapping):
+        return _has_precise_location(
+            val,
+            allow_coarsened=allow_coarsened,
+            min_coarsening_km=min_coarsening_km,
+            parent_coarsened=explicitly_coarsened,
+            parent_meets_km=meets_km,
+        )
+    return False
+
+
 def _has_precise_location(
     obj: Any,
     *,
     allow_coarsened: bool = False,
     min_coarsening_km: float | None = None,
+    parent_coarsened: bool = False,
+    parent_meets_km: bool = False,
+    is_coord_root: bool = False,
 ) -> bool:
-    """Detect precise un-coarsened geographic point coordinates anywhere in a dict/list/string."""
+    """Detect precise un-coarsened geographic point coordinates or arrays anywhere in a value."""
     if isinstance(obj, str):
         return bool(_COORD_RE.search(obj))
     if isinstance(obj, list):
+        if is_coord_root:
+            return _has_precise_coord_value(
+                obj,
+                allow_coarsened=allow_coarsened,
+                min_coarsening_km=min_coarsening_km,
+                explicitly_coarsened=parent_coarsened,
+                meets_km=parent_meets_km,
+            )
         return any(
-            _has_precise_location(x, allow_coarsened=allow_coarsened, min_coarsening_km=min_coarsening_km)
+            _has_precise_location(
+                x,
+                allow_coarsened=allow_coarsened,
+                min_coarsening_km=min_coarsening_km,
+                parent_coarsened=parent_coarsened,
+                parent_meets_km=parent_meets_km,
+            )
             for x in obj
         )
     if isinstance(obj, Mapping):
         coarsened_km = _extract_coarsening_km(obj)
-        explicitly_coarsened = bool(obj.get("coarsened") is True) or (
-            coarsened_km is not None and coarsened_km > 0.0
+        explicitly_coarsened = (
+            parent_coarsened
+            or bool(obj.get("coarsened") is True)
+            or (coarsened_km is not None and coarsened_km > 0.0)
         )
         meets_km = (
             min_coarsening_km is None
             or min_coarsening_km == 0
+            or parent_meets_km
             or (coarsened_km is not None and coarsened_km >= min_coarsening_km)
         )
         for k, v in obj.items():
             kl = str(k).lower()
             if kl in _PRECISE_LOC_KEYS:
-                if not allow_coarsened:
+                if _has_precise_coord_value(
+                    v,
+                    allow_coarsened=allow_coarsened,
+                    min_coarsening_km=min_coarsening_km,
+                    explicitly_coarsened=explicitly_coarsened,
+                    meets_km=meets_km,
+                ):
                     return True
-                # Even when coarsening is allowed, reject un-coarsened or overly precise point coordinates
-                if not explicitly_coarsened or not meets_km:
-                    return True
-                if min_coarsening_km is not None and min_coarsening_km >= 1.0:
-                    if isinstance(v, (int, float)) and not isinstance(v, bool) and _decimal_places(v) >= 3:
-                        return True
-                    if isinstance(v, str) and _COORD_RE.search(v):
-                        return True
             elif isinstance(v, (Mapping, list, str)):
                 if _has_precise_location(
-                    v, allow_coarsened=allow_coarsened, min_coarsening_km=min_coarsening_km
+                    v,
+                    allow_coarsened=allow_coarsened,
+                    min_coarsening_km=min_coarsening_km,
+                    parent_coarsened=explicitly_coarsened,
+                    parent_meets_km=meets_km,
+                    is_coord_root=is_coord_root,
                 ):
                     return True
     return False
@@ -1552,7 +1710,9 @@ def evaluate_policy_conformance(
                 bound_media_ids.add(b["media_id"])
         if layer.get("kind") == "governance":
             sub = layer.get("subtype")
-            if sub in ("refusal", "route_decision"):
+            if sub == "refusal":
+                has_refusal_or_route = True
+            elif sub == "route_decision" and layer.get("outcome") in _REFUSAL_ROUTE_OUTCOMES:
                 has_refusal_or_route = True
             elif sub == "projection_receipt":
                 has_projection_receipt = True
@@ -1823,6 +1983,7 @@ def evaluate_policy_conformance(
                         disc.get("payload"),
                         allow_coarsened=True,
                         min_coarsening_km=float(coarsen_km) if coarsen_km is not None else 0.001,
+                        is_coord_root=True,
                     ):
                         violations.append(
                             {
@@ -1834,7 +1995,10 @@ def evaluate_policy_conformance(
                         )
                 elif coarsen_km is not None and coarsen_km > 0:
                     if _has_precise_location(
-                        disc.get("payload"), allow_coarsened=True, min_coarsening_km=float(coarsen_km)
+                        disc.get("payload"),
+                        allow_coarsened=True,
+                        min_coarsening_km=float(coarsen_km),
+                        is_coord_root=True,
                     ):
                         violations.append(
                             {

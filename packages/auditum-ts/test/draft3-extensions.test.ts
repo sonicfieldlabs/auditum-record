@@ -44,6 +44,7 @@ import {
   validateStaticSvg,
   verifyAuditumBytes,
   verifyAuditumEntries,
+  verifyCollection,
   verifyCollectionSignature,
   type AuditumCollection,
   type AuditumLayer,
@@ -3132,4 +3133,321 @@ print(json.dumps({
     };
     assert.equal(await authorizeExport(raw, ctx), true, `${name} failed public authorizeExport`);
   }
+});
+
+test("re-audit regressions (#2/#10, #5, #7, #15): unverified policy_ref fail-closed, exact speech allowlist, proceed rejected, coord arrays, verifyCollection", async () => {
+  // #2 & #10: stripped Mode B disclosure / unverified policy_ref fails closed on non-local export
+  const mbPol = await compileListeningMarkdown(
+    '```auditum-policy-v1\n{"policy_id":"pol:mode-b-ts","constraints":{"redaction_policy":{"allowed_audiences":["owner"],"allowed_projections":["absent","full"]}}}\n```\n',
+  );
+  const encMb: AuditumLayer = {
+    schema: "auditum.layer/1",
+    kind: "encounter",
+    parent_ids: [],
+    created_at: "2026-12-28T12:00:00Z",
+    subject: "Mode B strip TS",
+    media_refs: [],
+  };
+  const gMb = (await computeLayerId(encMb)).id;
+  const mbDisc = {
+    schema: "auditum.disclosure/1" as const,
+    audience: "owner",
+    category: "policy_constraints" as const,
+    payload: mbPol.policy,
+  };
+  const mbDiscSha = await sha256Hex(UTF8_ENC.encode(canonicalizeJcs(mbDisc)));
+  const thinArc = await packAuditum({
+    projection: "full",
+    profiles: ["auditum.governance/1"],
+    media: [],
+    layers: [
+      encMb,
+      {
+        schema: "auditum.layer/1",
+        kind: "governance",
+        subtype: "policy_ref",
+        parent_ids: [gMb],
+        created_at: "2026-12-28T12:00:01Z",
+        authority: "steward",
+        policy_id: mbPol.policy_id,
+        policy_sha256: mbPol.source_document_sha256,
+        policy_profile_sha256: mbPol.policy_profile_sha256,
+        disclosures: [`sha256:${mbDiscSha}`],
+        content_included: false,
+      },
+    ],
+    disclosures: [mbDisc],
+  });
+  const strippedRes = await projectAuditum(thinArc, {
+    targetProjection: "absent",
+    authority: "steward",
+    stripAudiences: ["owner"],
+    context: {
+      destination_audience: "owner",
+      evaluation_time: "2026-12-28T15:00:00Z",
+      public_fields_reviewed: true,
+    },
+  });
+  const baseCtx = {
+    destination_audience: "public",
+    evaluation_time: "2026-12-28T15:00:00Z",
+    public_fields_reviewed: true,
+  };
+  await assert.rejects(
+    () => authorizeExport(strippedRes.bytes, baseCtx),
+    (err: unknown) =>
+      err instanceof AuditumError &&
+      err.code === AUDITUM_ERRORS.POLICY_VIOLATION &&
+      err.message.includes("Unverified policy_ref"),
+  );
+  assert.equal(await authorizeExport(strippedRes.bytes, { ...baseCtx, destination_audience: "local" }), true);
+  assert.equal(await authorizeExport(strippedRes.bytes, { ...baseCtx, local_only: true }), true);
+  assert.equal(
+    await authorizeExport(strippedRes.bytes, { ...baseCtx, allowUnverifiedExternalPolicy: true }),
+    true,
+  );
+  await assert.rejects(
+    () => authorizeExport(strippedRes.bytes, baseCtx, { policies: [mbPol] }),
+    (err: unknown) => err instanceof AuditumError && err.code === AUDITUM_ERRORS.POLICY_VIOLATION,
+  );
+  assert.equal(
+    await authorizeExport(strippedRes.bytes, { ...baseCtx, destination_audience: "owner" }, { policies: [mbPol] }),
+    true,
+  );
+
+  // #5: Exact allowlist for speech-screening rule_id
+  const spPol = await compileListeningMarkdown(
+    '```auditum-policy-v1\n{"policy_id":"pol:speech-exact-ts","constraints":{"media_policy":{"require_speech_free":true}}}\n```\n',
+  );
+  const wav = makePcmWav(440, 0.05);
+  const wavSha = await sha256Hex(wav);
+  async function buildSpeechArc(ruleId: string): Promise<Uint8Array> {
+    const enc: AuditumLayer = {
+      schema: "auditum.layer/1",
+      kind: "encounter",
+      parent_ids: [],
+      created_at: "2026-12-28T12:00:00Z",
+      subject: "Speech exact TS",
+      media_refs: ["m0"],
+    };
+    const gid = (await computeLayerId(enc)).id;
+    return packAuditum({
+      projection: "full",
+      profiles: ["auditum.governance/1"],
+      media: [{ id: "m0", status: "embedded", sha256: wavSha, bytes: wav.byteLength, mime: "audio/wav", path: `media/sha256/${wavSha}.wav`, duration_ms: 50, sample_rate_hz: 16000 }],
+      mediaFiles: { [`media/sha256/${wavSha}.wav`]: wav },
+      layers: [
+        enc,
+        {
+          schema: "auditum.layer/1",
+          kind: "governance",
+          subtype: "policy_ref",
+          parent_ids: [gid],
+          created_at: "2026-12-28T12:00:01Z",
+          authority: "steward",
+          policy_id: spPol.policy_id,
+          policy_sha256: spPol.source_document_sha256,
+          policy_profile_sha256: spPol.policy_profile_sha256,
+          rule_outcomes: [{ rule_id: ruleId, outcome: "screened_negative", gate: "input", target_media_ids: ["m0"] }],
+          content_included: false,
+        },
+      ],
+    });
+  }
+  for (const badRule of ["speech_freedom", "speech_privacy_notice", "media_policy.speech_freedom", "foo.require_speech_free"]) {
+    assert.equal((await verifyAuditumBytes(await buildSpeechArc(badRule), { policies: [spPol] })).valid, false, badRule);
+  }
+  for (const goodRule of ["require_speech_free", "require-speech-free", "speech_free", "speech-free", "speech_privacy", "speech-privacy", "speech_screen", "speech-screen", "media_policy.require_speech_free"]) {
+    assert.equal((await verifyAuditumBytes(await buildSpeechArc(goodRule), { policies: [spPol] })).valid, true, goodRule);
+  }
+
+  // #7a: outcome === "proceed" MUST NOT satisfy require_attributed_refusal or forbid_silent_omission
+  const opPol = await compileListeningMarkdown(
+    '```auditum-policy-v1\n{"policy_id":"pol:op-outcome-ts","constraints":{"opacity_and_silence":{"require_attributed_refusal":true,"forbid_silent_omission":true}}}\n```\n',
+  );
+  async function buildRouteArc(outcome: RouteDecisionLayer["outcome"]): Promise<Uint8Array> {
+    const enc: AuditumLayer = {
+      schema: "auditum.layer/1",
+      kind: "encounter",
+      parent_ids: [],
+      created_at: "2026-12-28T12:00:00Z",
+      subject: "Outcome TS",
+      media_refs: ["m0"],
+    };
+    const gid = (await computeLayerId(enc)).id;
+    const pref: AuditumLayer = {
+      schema: "auditum.layer/1",
+      kind: "governance",
+      subtype: "policy_ref",
+      parent_ids: [gid],
+      created_at: "2026-12-28T12:00:01Z",
+      authority: "steward",
+      policy_id: opPol.policy_id,
+      policy_sha256: opPol.source_document_sha256,
+      policy_profile_sha256: opPol.policy_profile_sha256,
+      content_included: false,
+    };
+    const pid = (await computeLayerId(pref)).id;
+    return packAuditum({
+      projection: "absent",
+      profiles: ["auditum.governance/1"],
+      media: [{ id: "m0", status: "absent", absence_kind: "unavailable", attributed_to: "steward" }],
+      layers: [
+        enc,
+        pref,
+        {
+          schema: "auditum.layer/1",
+          kind: "governance",
+          subtype: "route_decision",
+          parent_ids: [pid],
+          created_at: "2026-12-28T12:00:02Z",
+          authority: "steward",
+          gate: "export",
+          outcome,
+          subject: "export_decision",
+          reason: "Test outcome",
+          content_included: false,
+        },
+      ],
+    });
+  }
+  const repProceed = await verifyAuditumBytes(await buildRouteArc("proceed"), { policies: [opPol] });
+  assert.equal(repProceed.valid, false);
+  const proceedRules = new Set(repProceed.policyConformance?.violations.map((v) => v.rule));
+  assert.ok(proceedRules.has("opacity_and_silence.require_attributed_refusal"));
+  assert.ok(proceedRules.has("opacity_and_silence.forbid_silent_omission"));
+  for (const goodOutcome of ["refuse", "withhold", "abstain", "defer", "forget", "do_not_act"] as const) {
+    assert.equal((await verifyAuditumBytes(await buildRouteArc(goodOutcome), { policies: [opPol] })).valid, true, goodOutcome);
+  }
+
+  // #7b: location_coarsening_km enforced on numeric coordinate arrays
+  const locPol = await compileListeningMarkdown(
+    '```auditum-policy-v1\n{"policy_id":"pol:loc-arr-ts","constraints":{"forbidden_extractions":["exact_location"],"redaction_policy":{"location_coarsening_km":10}}}\n```\n',
+  );
+  const encLoc: AuditumLayer = {
+    schema: "auditum.layer/1",
+    kind: "encounter",
+    parent_ids: [],
+    created_at: "2026-12-28T12:00:00Z",
+    subject: "Loc array TS",
+    media_refs: [],
+  };
+  const gLoc = (await computeLayerId(encLoc)).id;
+  const badLocPayloads = [
+    { coordinates: [-75.5812, 6.2442], coarsened: true, coarsening_km: 15 },
+    { coordinates: [-75.58, 6.24], coarsened: true, coarsening_km: 15 },
+    { type: "Polygon", coordinates: [[[-75.58, 6.24], [-75.5, 6.2], [-75.5, 6.3], [-75.58, 6.24]]], coarsened: true, coarsening_km: 15 },
+    { bbox: [-75.58, 6.24, -75.5, 6.3], coarsened: true, coarsening_km: 15 },
+    { point: [6.24, -75.58], coarsened: true, coarsening_km: 15 },
+    { type: "Feature", coarsened: true, coarsening_km: 15, geometry: { type: "Point", coordinates: [-75.58, 6.24] } },
+    { coordinates: [-75.6, 6.2] },
+  ];
+  for (const payload of badLocPayloads) {
+    const disc = { schema: "auditum.disclosure/1" as const, audience: "research", category: "location" as const, payload };
+    const sha = await sha256Hex(UTF8_ENC.encode(canonicalizeJcs(disc)));
+    const arc = await packAuditum({
+      projection: "full",
+      profiles: ["auditum.governance/1"],
+      media: [],
+      layers: [
+        encLoc,
+        {
+          schema: "auditum.layer/1",
+          kind: "governance",
+          subtype: "policy_ref",
+          parent_ids: [gLoc],
+          created_at: "2026-12-28T12:00:01Z",
+          authority: "steward",
+          policy_id: locPol.policy_id,
+          policy_sha256: locPol.source_document_sha256,
+          policy_profile_sha256: locPol.policy_profile_sha256,
+          disclosures: [`sha256:${sha}`],
+          content_included: false,
+        },
+      ],
+      disclosures: [disc],
+    });
+    assert.equal((await verifyAuditumBytes(arc, { policies: [locPol] })).valid, false, JSON.stringify(payload));
+  }
+  const goodLocDisc = {
+    schema: "auditum.disclosure/1" as const,
+    audience: "research",
+    category: "location" as const,
+    payload: { type: "Feature", coarsened: true, coarsening_km: 15, bbox: [-75.6, 6.2, -75.5, 6.3], geometry: { type: "Point", coordinates: [-75.6, 6.2] } },
+  };
+  const goodLocSha = await sha256Hex(UTF8_ENC.encode(canonicalizeJcs(goodLocDisc)));
+  const goodLocArc = await packAuditum({
+    projection: "full",
+    profiles: ["auditum.governance/1"],
+    media: [],
+    layers: [
+      encLoc,
+      {
+        schema: "auditum.layer/1",
+        kind: "governance",
+        subtype: "policy_ref",
+        parent_ids: [gLoc],
+        created_at: "2026-12-28T12:00:01Z",
+        authority: "steward",
+        policy_id: locPol.policy_id,
+        policy_sha256: locPol.source_document_sha256,
+        policy_profile_sha256: locPol.policy_profile_sha256,
+        disclosures: [`sha256:${goodLocSha}`],
+        content_included: false,
+      },
+    ],
+    disclosures: [goodLocDisc],
+  });
+  assert.equal((await verifyAuditumBytes(goodLocArc, { policies: [locPol] })).valid, true);
+  // Public layer coordinate array also rejected
+  const pubLocArc = await packAuditum({
+    projection: "full",
+    profiles: ["auditum.governance/1", "example.geo/1"],
+    media: [],
+    layers: [
+      encLoc,
+      {
+        schema: "auditum.layer/1",
+        kind: "governance",
+        subtype: "policy_ref",
+        parent_ids: [gLoc],
+        created_at: "2026-12-28T12:00:01Z",
+        authority: "steward",
+        policy_id: locPol.policy_id,
+        policy_sha256: locPol.source_document_sha256,
+        policy_profile_sha256: locPol.policy_profile_sha256,
+        content_included: false,
+        ext: { "example.geo/1": { coordinates: [-75.5812, 6.2442], coarsened: true, coarsening_km: 15 } },
+      },
+    ],
+  });
+  assert.equal((await verifyAuditumBytes(pubLocArc, { policies: [locPol] })).valid, false);
+
+  // #15: verifyCollection cryptographically verifies Ed25519 signature bytes
+  const kp = await generateEd25519KeyPair();
+  const memberGid: Sha256Ref = `sha256:${"a".repeat(64)}`;
+  const baseCol: AuditumCollection = {
+    schema: "auditum.collection/1",
+    collection_id: "col:verify-sig-test",
+    collection_kind: "constellation",
+    title: "Signed collection",
+    created_at: "2026-12-28T15:00:00Z",
+    members: [{ genesis_id: memberGid, head_ids: [memberGid] }],
+  };
+  const { collection: signedCol } = await signCollectionEd25519(baseCol, kp.privateKey, kp.publicKey);
+  assert.equal((await verifyCollection(signedCol)).collection_id, "col:verify-sig-test");
+  // Flip one byte in signature while leaving target_layer_id digest completely intact
+  const sigBytes = Buffer.from(signedCol.signature!.signature, "base64url");
+  sigBytes[0] = (sigBytes[0] ?? 0) ^ 0xff;
+  const tamperedCol: AuditumCollection = {
+    ...signedCol,
+    signature: { ...signedCol.signature!, signature: sigBytes.toString("base64url") },
+  };
+  // Structural sync validator still passes, async verifyCollection MUST reject!
+  assert.equal(validateCollection(tamperedCol).collection_id, "col:verify-sig-test");
+  await assert.rejects(
+    () => verifyCollection(tamperedCol),
+    (err: unknown) => err instanceof AuditumError && err.code === AUDITUM_ERRORS.INVALID_SIGNATURE,
+  );
+  assert.equal((await verifyCollection(tamperedCol, { verifySignatures: false })).collection_id, "col:verify-sig-test");
 });

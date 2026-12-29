@@ -802,6 +802,16 @@ def seal_live_capture(
     with tempfile.TemporaryDirectory(prefix="auditum-seal-") as tmp:
         work = Path(tmp) / "sealed.auditum.d"
         if not gate_result["allowed"] and compiled_policy is not None:
+            rp_cfg = compiled_policy.get("constraints", {}).get("redaction_policy", {})
+            if "allowed_projections" in rp_cfg and rp_cfg["allowed_projections"] is not None:
+                if "absent" not in set(rp_cfg["allowed_projections"]):
+                    raise AuditumError(
+                        E.AUDITUM_E_POLICY_VIOLATION,
+                        (
+                            f"Policy {compiled_policy['policy_id']!r} forbids refusal emission "
+                            "with projection='absent' (not in redaction_policy.allowed_projections)"
+                        ),
+                    )
             # Emit Decision-Only Refusal .auditum without attaching audio!
             work, manifest, genesis_id = init_bundle(
                 work,

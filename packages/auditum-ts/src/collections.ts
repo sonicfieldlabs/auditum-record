@@ -232,6 +232,26 @@ export async function verifyCollectionSignature(doc: unknown): Promise<boolean> 
   return true;
 }
 
+/**
+ * Validate an auditum.collection/1 document and cryptographically verify its
+ * detached Ed25519 signature when present (unless `verifySignatures: false`).
+ */
+export async function verifyCollection(
+  doc: unknown,
+  options?: { verifySignatures?: boolean },
+): Promise<AuditumCollection> {
+  const col = validateCollection(doc);
+  if (col.signature !== undefined && options?.verifySignatures !== false) {
+    await verifyCollectionSignature(col);
+  }
+  return col;
+}
+
+/**
+ * Synchronously validate collection schema, member declarations, signature
+ * structure, and canonical target digest. Does NOT cryptographically verify the
+ * Ed25519 signature bytes — use async `verifyCollection()` for full verification.
+ */
 export function validateCollection(doc: unknown): AuditumCollection {
   validate(doc, "collection", E.INVALID_MANIFEST);
   const col = doc as AuditumCollection;

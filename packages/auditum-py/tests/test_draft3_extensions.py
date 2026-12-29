@@ -2469,3 +2469,361 @@ def test_audit_fix_08_all_five_showcase_demos_pass_public_authorize() -> None:
         if path.name == "demo-05-playing-absence-refusal.auditum":
             ctx["policies"] = [demos_dir / "quiet-hours.listening.md"]
         assert a.authorize_export(path, ctx) is True, f"{path.name} failed public authorize_export"
+
+
+def test_re_audit_02_05_06_07_10_12_regressions(tmp_path: Path) -> None:
+    # #2 & #10: authorize_export forwards kwarg policies & fails closed on stripped Mode B policy_ref
+    deny_pub_md = """```auditum-policy-v1
+policy_id: "pol:no-public"
+constraints:
+  redaction_policy:
+    denied_audiences: [public]
+```
+"""
+    empty_allow_md = """```auditum-policy-v1
+policy_id: "pol:empty-allow"
+constraints:
+  redaction_policy:
+    allowed_audiences: []
+```
+"""
+    deny_pub = a.compile_listening_markdown(deny_pub_md)
+    empty_allow = a.compile_listening_markdown(empty_allow_md)
+
+    for label, comp in (("denied", deny_pub), ("empty_allow", empty_allow)):
+        bdir = tmp_path / f"auth-fwd-{label}.auditum.d"
+        _, _, gid = a.init_bundle(
+            bdir, subject=f"Auth forward {label}", projection="absent", profiles=["auditum.governance/1"], media_entries=[]
+        )
+        a.append_layer(
+            bdir,
+            {
+                "kind": "governance",
+                "subtype": "policy_ref",
+                "authority": "steward",
+                "policy_id": comp["policy_id"],
+                "policy_sha256": comp["source_document_sha256"],
+                "policy_profile_sha256": comp["policy_profile_sha256"],
+                "content_included": False,
+            },
+            parent_ids=[gid],
+        )
+        base_ctx = {
+            "destination_audience": "public",
+            "evaluation_time": "2026-12-28T15:00:00Z",
+            "public_fields_reviewed": True,
+        }
+        # kwarg policies MUST be forwarded into authorize()
+        with pytest.raises(a.AuditumError) as exc_kw:
+            a.authorize_export(bdir, base_ctx, policies=[comp])
+        assert exc_kw.value.code == a.AUDITUM_E_POLICY_VIOLATION
+        # context["policies"] MUST also fail closed
+        with pytest.raises(a.AuditumError) as exc_ctx:
+            a.authorize_export(bdir, {**base_ctx, "policies": [comp]})
+        assert exc_ctx.value.code == a.AUDITUM_E_POLICY_VIOLATION
+        # Non-local export without matching policy (e.g. stripped Mode B disclosure) MUST fail closed
+        with pytest.raises(a.AuditumError) as exc_unv:
+            a.authorize_export(bdir, base_ctx)
+        assert exc_unv.value.code == a.AUDITUM_E_POLICY_VIOLATION
+        assert "Unverified policy_ref" in exc_unv.value.message
+        # Local-only export succeeds without resolving external policy_ref
+        assert a.authorize_export(bdir, {**base_ctx, "destination_audience": "local"}) is True
+        assert a.authorize_export(bdir, {**base_ctx, "destination_audience": "partner", "local_only": True}) is True
+        # Explicit opt-in flag succeeds for non-local export
+        assert a.authorize_export(bdir, {**base_ctx, "allow_unverified_external_policy": True}) is True
+        assert a.authorize_export(bdir, base_ctx, allow_unverified_external_policy=True) is True
+
+    # #10: Mode B disclosure stripped during projection leaves dangling policy_ref -> non-local export refused
+    mb_dir = tmp_path / "mode-b-strip.auditum.d"
+    mb_pol = a.compile_listening_markdown(
+        '```auditum-policy-v1\n{"policy_id":"pol:mode-b-strip","constraints":{"redaction_policy":{"allowed_audiences":["owner"],"allowed_projections":["absent","full"]}}}\n```\n'
+    )
+    mb_disc = {
+        "schema": "auditum.disclosure/1",
+        "audience": "owner",
+        "category": "policy_constraints",
+        "payload": mb_pol["policy"],
+    }
+    _, _, mb_gid = a.init_bundle(
+        mb_dir, subject="Mode B strip test", projection="full", profiles=["auditum.governance/1"], media_entries=[]
+    )
+    a.append_layer(
+        mb_dir,
+        {
+            "kind": "governance",
+            "subtype": "policy_ref",
+            "authority": "steward",
+            "policy_id": mb_pol["policy_id"],
+            "policy_sha256": mb_pol["source_document_sha256"],
+            "policy_profile_sha256": mb_pol["policy_profile_sha256"],
+            "content_included": False,
+        },
+        parent_ids=[mb_gid],
+        disclosures=[mb_disc],
+    )
+    stripped = tmp_path / "mode-b-stripped.auditum"
+    a.project(
+        mb_dir,
+        stripped,
+        target_projection="absent",
+        authority="steward",
+        context={
+            "destination_audience": "owner",
+            "evaluation_time": "2026-12-28T15:00:00Z",
+            "public_fields_reviewed": True,
+        },
+        strip_audiences=["owner"],
+    )
+    with pytest.raises(a.AuditumError) as exc_stripped:
+        a.authorize_export(
+            stripped,
+            {
+                "destination_audience": "public",
+                "evaluation_time": "2026-12-28T15:00:00Z",
+                "public_fields_reviewed": True,
+            },
+        )
+    assert exc_stripped.value.code == a.AUDITUM_E_POLICY_VIOLATION
+    # Supplying matching policy enforces allowed_audiences=["owner"]
+    with pytest.raises(a.AuditumError) as exc_pol_pub:
+        a.authorize_export(
+            stripped,
+            {
+                "destination_audience": "public",
+                "evaluation_time": "2026-12-28T15:00:00Z",
+                "public_fields_reviewed": True,
+            },
+            policies=[mb_pol],
+        )
+    assert exc_pol_pub.value.code == a.AUDITUM_E_POLICY_VIOLATION
+    assert (
+        a.authorize_export(
+            stripped,
+            {
+                "destination_audience": "owner",
+                "evaluation_time": "2026-12-28T15:00:00Z",
+                "public_fields_reviewed": True,
+            },
+            policies=[mb_pol],
+        )
+        is True
+    )
+
+    # #5: Exact allowlist for speech-screening rule_id (no substring matches!)
+    sp_pol = a.compile_listening_markdown(
+        '```auditum-policy-v1\n{"policy_id":"pol:speech-exact","constraints":{"media_policy":{"require_speech_free":true}}}\n```\n'
+    )
+    wav_sp = _make_pcm_wav(tmp_path / "sp-exact.wav", duration_s=0.05)
+
+    def _build_speech_bundle(name: str, rule_id: str) -> Path:
+        d = tmp_path / name
+        _, _, g = a.init_bundle(
+            d,
+            subject="Speech exact test",
+            profiles=["auditum.governance/1"],
+            media_files=[("m0", wav_sp, "wav", "audio/wav")],
+        )
+        a.append_layer(
+            d,
+            {
+                "kind": "governance",
+                "subtype": "policy_ref",
+                "authority": "steward",
+                "policy_id": sp_pol["policy_id"],
+                "policy_sha256": sp_pol["source_document_sha256"],
+                "policy_profile_sha256": sp_pol["policy_profile_sha256"],
+                "rule_outcomes": [
+                    {
+                        "rule_id": rule_id,
+                        "outcome": "screened_negative",
+                        "gate": "input",
+                        "target_media_ids": ["m0"],
+                    }
+                ],
+                "content_included": False,
+            },
+            parent_ids=[g],
+        )
+        return d
+
+    for bad_rule in ("speech_freedom", "speech_privacy_notice", "media_policy.speech_freedom", "foo.require_speech_free"):
+        rep = a.verify(_build_speech_bundle(f"sp-bad-{bad_rule.replace('.', '_')}.auditum.d", bad_rule), policies=[sp_pol])
+        assert not rep.ok, f"Expected {bad_rule!r} to be rejected"
+    for good_rule in ("require_speech_free", "require-speech-free", "speech_free", "speech-free", "speech_privacy", "speech-privacy", "speech_screen", "speech-screen", "media_policy.require_speech_free"):
+        rep = a.verify(_build_speech_bundle(f"sp-ok-{good_rule.replace('.', '_')}.auditum.d", good_rule), policies=[sp_pol])
+        assert rep.ok, f"Expected {good_rule!r} to be accepted: {rep.errors}"
+
+    # #6: Python sibling controls & conflicting aliases MUST fail closed
+    for bad_md in (
+        '```auditum-policy-v1\n{"policy_id":"p1","constraints":{},"forbidden_extractions":["affect"]}\n```\n',
+        '```listening-controls-v1\npolicy_id: p1\nid: p2\n```\n',
+        '```listening-controls-v1\npolicy_id: p1\npolicy_version: "1"\nversion: "2"\n```\n',
+        '```listening-controls-v1\npolicy_id: p1\nforbid: [affect]\nforbidden_extractions: [song_identity]\n```\n',
+        '```listening-controls-v1\npolicy_id: p1\nmodes: [a]\nlistening_modes: {allow: [b]}\n```\n',
+        '```listening-controls-v1\npolicy_id: p1\nallow_modes: [a]\nallowed_modes: [b]\n```\n',
+        '```listening-controls-v1\npolicy_id: p1\nlistening_modes: {allow: [a]}\nallow_modes: [b]\n```\n',
+        '```listening-controls-v1\npolicy_id: p1\nmedia: {require_speech_free: true}\nmedia_policy: {require_speech_free: false}\n```\n',
+        '```listening-controls-v1\npolicy_id: p1\nconstraints: {}\nmedia: {require_speech_free: true}\n```\n',
+    ):
+        with pytest.raises((ValueError, a.AuditumError)):
+            a.compile_listening_markdown(bad_md)
+
+    # #7a: outcome == "proceed" MUST NOT satisfy require_attributed_refusal or forbid_silent_omission
+    op_pol = a.compile_listening_markdown(
+        '```auditum-policy-v1\n{"policy_id":"pol:op-outcome","constraints":{"opacity_and_silence":{"require_attributed_refusal":true,"forbid_silent_omission":true}}}\n```\n'
+    )
+
+    def _build_route_bundle(name: str, outcome: str) -> Path:
+        d = tmp_path / name
+        _, _, g = a.init_bundle(
+            d,
+            subject="Outcome check",
+            projection="absent",
+            profiles=["auditum.governance/1"],
+            media_entries=[{"id": "m0", "status": "absent", "absence_kind": "unavailable", "attributed_to": "steward"}],
+        )
+        plid, _ = a.append_layer(
+            d,
+            {
+                "kind": "governance",
+                "subtype": "policy_ref",
+                "authority": "steward",
+                "policy_id": op_pol["policy_id"],
+                "policy_sha256": op_pol["source_document_sha256"],
+                "policy_profile_sha256": op_pol["policy_profile_sha256"],
+                "content_included": False,
+            },
+            parent_ids=[g],
+        )
+        a.append_layer(
+            d,
+            {
+                "kind": "governance",
+                "subtype": "route_decision",
+                "authority": "steward",
+                "gate": "export",
+                "outcome": outcome,
+                "subject": "export_decision",
+                "reason": "Test outcome",
+                "content_included": False,
+            },
+            parent_ids=[plid],
+        )
+        return d
+
+    rep_proceed = a.verify(_build_route_bundle("route-proceed.auditum.d", "proceed"), policies=[op_pol])
+    assert not rep_proceed.ok
+    proceed_msgs = " | ".join(e.message for e in rep_proceed.errors)
+    assert "attributed governance refusal" in proceed_msgs
+    assert "omits media/artifacts" in proceed_msgs
+    for good_outcome in ("refuse", "withhold", "abstain", "defer", "forget", "do_not_act"):
+        rep_ok = a.verify(_build_route_bundle(f"route-{good_outcome}.auditum.d", good_outcome), policies=[op_pol])
+        assert rep_ok.ok, f"Expected outcome={good_outcome!r} to satisfy refusal/omission: {rep_ok.errors}"
+
+    # #7b: location_coarsening_km enforced on numeric coordinate arrays (coordinates, bbox, point, nested GeoJSON, bare list)
+    loc_pol = a.compile_listening_markdown(
+        '```auditum-policy-v1\n{"policy_id":"pol:loc-arr","constraints":{"forbidden_extractions":["exact_location"],"redaction_policy":{"location_coarsening_km":10}}}\n```\n'
+    )
+    bad_payloads = [
+        {"coordinates": [-75.5812, 6.2442], "coarsened": True, "coarsening_km": 15},
+        {"coordinates": [-75.58, 6.24], "coarsened": True, "coarsening_km": 15},
+        {"type": "Polygon", "coordinates": [[[-75.58, 6.24], [-75.5, 6.2], [-75.5, 6.3], [-75.58, 6.24]]], "coarsened": True, "coarsening_km": 15},
+        {"bbox": [-75.58, 6.24, -75.5, 6.3], "coarsened": True, "coarsening_km": 15},
+        {"point": [6.24, -75.58], "coarsened": True, "coarsening_km": 15},
+        {"type": "Feature", "coarsened": True, "coarsening_km": 15, "geometry": {"type": "Point", "coordinates": [-75.58, 6.24]}},
+        {"coordinates": [-75.6, 6.2]},  # missing coarsened/coarsening_km
+    ]
+    for idx, payload in enumerate(bad_payloads):
+        d = tmp_path / f"loc-bad-{idx}.auditum.d"
+        _, _, g = a.init_bundle(d, subject="Loc array bad", projection="full", profiles=["auditum.governance/1"], media_entries=[])
+        a.append_layer(
+            d,
+            {
+                "kind": "governance",
+                "subtype": "policy_ref",
+                "authority": "steward",
+                "policy_id": loc_pol["policy_id"],
+                "policy_sha256": loc_pol["source_document_sha256"],
+                "policy_profile_sha256": loc_pol["policy_profile_sha256"],
+                "content_included": False,
+            },
+            parent_ids=[g],
+            disclosures=[{"schema": "auditum.disclosure/1", "audience": "research", "category": "location", "payload": payload}],
+        )
+        rep = a.verify(d, policies=[loc_pol])
+        assert not rep.ok, f"Expected payload {idx} to be rejected: {payload}"
+
+    # Properly coarsened 0.1-deg array passes
+    d_good_loc = tmp_path / "loc-good-arr.auditum.d"
+    _, _, g_loc = a.init_bundle(d_good_loc, subject="Loc array ok", projection="full", profiles=["auditum.governance/1"], media_entries=[])
+    a.append_layer(
+        d_good_loc,
+        {
+            "kind": "governance",
+            "subtype": "policy_ref",
+            "authority": "steward",
+            "policy_id": loc_pol["policy_id"],
+            "policy_sha256": loc_pol["source_document_sha256"],
+            "policy_profile_sha256": loc_pol["policy_profile_sha256"],
+            "content_included": False,
+        },
+        parent_ids=[g_loc],
+        disclosures=[
+            {
+                "schema": "auditum.disclosure/1",
+                "audience": "research",
+                "category": "location",
+                "payload": {
+                    "type": "Feature",
+                    "coarsened": True,
+                    "coarsening_km": 15,
+                    "bbox": [-75.6, 6.2, -75.5, 6.3],
+                    "geometry": {"type": "Point", "coordinates": [-75.6, 6.2]},
+                },
+            }
+        ],
+    )
+    rep_good_loc = a.verify(d_good_loc, policies=[loc_pol])
+    assert rep_good_loc.ok, rep_good_loc.errors
+
+    # Test bare coordinate list directly via policy helper
+    from auditum.policy import _has_precise_location
+    assert _has_precise_location([6.2442, -75.5812], allow_coarsened=True, min_coarsening_km=10.0, is_coord_root=True) is True
+    # And public layer containing coordinates array fails exact_location even with coarsened=True
+    d_pub_loc = tmp_path / "loc-pub-arr.auditum.d"
+    _, _, g_pub = a.init_bundle(d_pub_loc, subject="Loc pub", projection="full", profiles=["auditum.governance/1"], media_entries=[])
+    a.append_layer(
+        d_pub_loc,
+        {
+            "kind": "governance",
+            "subtype": "policy_ref",
+            "authority": "steward",
+            "policy_id": loc_pol["policy_id"],
+            "policy_sha256": loc_pol["source_document_sha256"],
+            "policy_profile_sha256": loc_pol["policy_profile_sha256"],
+            "content_included": False,
+            "ext": {"example.geo/1": {"coordinates": [-75.5812, 6.2442], "coarsened": True, "coarsening_km": 15}},
+        },
+        parent_ids=[g_pub],
+    )
+    assert not a.verify(d_pub_loc, policies=[loc_pol]).ok
+
+    # #12: seal_live_capture refusal branch rejects emitting projection="absent" when policy allows only ["thin"]
+    thin_only_pol = a.compile_listening_markdown(
+        '```auditum-policy-v1\n{"policy_id":"pol:thin-only","constraints":{"media_policy":{"require_speech_free":true},"redaction_policy":{"allowed_projections":["thin"]}}}\n```\n'
+    )
+    sess_dir = tmp_path / "live-thin-only.auditum.live"
+    wav_live = _make_pcm_wav(tmp_path / "live-speech.wav", duration_s=0.1)
+    a.begin_live_capture(sess_dir, subject="Thin-only refusal test", occurred_at="2026-12-28T14:00:00Z")
+    out_ref = tmp_path / "must-not-exist.auditum"
+    with pytest.raises(a.AuditumError) as exc_seal:
+        a.seal_live_capture(
+            sess_dir,
+            wav_live,
+            out_ref,
+            mode="sidecar",
+            policy=thin_only_pol,
+            speech_detected=True,
+        )
+    assert exc_seal.value.code == a.AUDITUM_E_POLICY_VIOLATION
+    assert not out_ref.exists()

@@ -929,7 +929,17 @@ def authorize(
     signatures_list = [obj for p, obj in objects.items() if p.startswith("signatures/")]
     ctx_policies = list(ctx.get("policies") or ())
     has_mode_b = any(d.get("category") == "policy_constraints" for d in disclosures_map.values())
-    if ctx_policies or has_mode_b:
+    has_policy_ref = any(
+        l.get("kind") == "governance" and l.get("subtype") == "policy_ref"
+        for l in layers.values()
+    )
+    dest_aud = ctx["destination_audience"]
+    is_local_dest = ctx.get("local_only") is True or dest_aud in (
+        "local",
+        "local_only",
+        "local-only",
+    )
+    if ctx_policies or has_mode_b or has_policy_ref:
         pol_report = evaluate_policy_conformance(
             m,
             layers,
@@ -942,6 +952,18 @@ def authorize(
         if pol_report["violations"]:
             first_v = pol_report["violations"][0]
             raise E.AuditumError(POL, first_v["message"], path=first_v.get("layer_id"))
+
+        if (
+            pol_report["unverified_external_policies"]
+            and not is_local_dest
+            and ctx.get("allow_unverified_external_policy") is not True
+        ):
+            first_u = pol_report["unverified_external_policies"][0]
+            raise E.AuditumError(
+                POL,
+                f"Unverified policy_ref requires matching policy for non-local export ({first_u['policy_id']!r})",
+                path=first_u.get("layer_id"),
+            )
 
         # Check destination_audience and manifest.projection against every governing policy
         governing_docs = []
@@ -957,7 +979,6 @@ def authorize(
                 if prof_sha not in seen_profs:
                     seen_profs.add(prof_sha)
                     governing_docs.append(pol_doc)
-        dest_aud = ctx["destination_audience"]
         for pol_doc in governing_docs:
             rp = pol_doc.get("constraints", {}).get("redaction_policy", {})
             if "denied_audiences" in rp and dest_aud in set(rp["denied_audiences"] or ()):

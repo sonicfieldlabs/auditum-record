@@ -160,6 +160,7 @@ export {
   scoreDurationMs,
   signCollectionEd25519,
   validateCollection,
+  verifyCollection,
   verifyCollectionSignature,
 } from "./collections.ts";
 export type {

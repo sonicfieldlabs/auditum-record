@@ -284,6 +284,32 @@ def verify(path, *, limits=DEFAULT_LIMITS, **kwargs):
 
 
 def authorize_export(path, context, *, limits=DEFAULT_LIMITS, **kwargs):
+    kw_policies = kwargs.pop("policies", None)
+    kw_allow_unv = kwargs.pop("allow_unverified_external_policy", None)
+    ctx_policies = context.get("policies") if isinstance(context, dict) else None
+    has_policies_arg = kw_policies is not None or ctx_policies is not None
+    combined_policies = []
+    if kw_policies is not None:
+        require(
+            isinstance(kw_policies, (list, tuple)),
+            AUDITUM_E_MISSING_MEDIA_RELEASE,
+            "policies must be a list or tuple",
+        )
+        combined_policies.extend(kw_policies)
+    if ctx_policies is not None:
+        require(
+            isinstance(ctx_policies, (list, tuple)),
+            AUDITUM_E_MISSING_MEDIA_RELEASE,
+            "ExportContext.policies must be a list or tuple",
+        )
+        combined_policies.extend(ctx_policies)
+    effective_context = dict(context) if isinstance(context, dict) else context
+    if has_policies_arg:
+        kwargs["policies"] = combined_policies
+        if isinstance(effective_context, dict):
+            effective_context["policies"] = combined_policies
+    if kw_allow_unv is not None and isinstance(effective_context, dict):
+        effective_context["allow_unverified_external_policy"] = bool(kw_allow_unv)
     container = load_container(path, limits=limits)
     report = verify_container(container, limits=limits, **kwargs)
     report.raise_if_invalid()
@@ -297,7 +323,7 @@ def authorize_export(path, context, *, limits=DEFAULT_LIMITS, **kwargs):
         _extract_layers(container),
         _objects(container, limits),
         report.pruning,
-        context,
+        effective_context,
         verified_targets=report.verified_targets,
         current_snapshot=report.current_snapshot,
     )

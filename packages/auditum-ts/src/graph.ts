@@ -73,6 +73,8 @@ export interface ExportContext {
   approved_absence_metadata?: string[];
   allow_low_res_spectral?: boolean;
   waive_withheld_low_res_spectral?: boolean;
+  local_only?: boolean;
+  allowUnverifiedExternalPolicy?: boolean;
   policies?: readonly PolicyInput[];
 }
 
@@ -1268,12 +1270,25 @@ export async function authorize(result: VerificationResult, ctx: ExportContext):
   const hasModeBDisclosure = [...(result.disclosures?.values() ?? [])].some(
     (d) => d.category === "policy_constraints",
   );
+  const hasPolicyRef = [...layers.values()].some(
+    (l) => l.kind === "governance" && l.subtype === "policy_ref",
+  );
+  const isLocalDest =
+    ctx.local_only === true ||
+    ctx.destination_audience === "local" ||
+    ctx.destination_audience === "local_only" ||
+    ctx.destination_audience === "local-only";
   const governingPolicies = await collectGoverningPolicies(
     layers,
     result.disclosures ?? new Map(),
     ctx.policies ?? [],
   );
-  if (governingPolicies.length > 0 || (ctx.policies && ctx.policies.length > 0) || hasModeBDisclosure) {
+  if (
+    governingPolicies.length > 0 ||
+    (ctx.policies && ctx.policies.length > 0) ||
+    hasModeBDisclosure ||
+    hasPolicyRef
+  ) {
     const policyReport = await evaluatePolicyConformance(
       m,
       layers,
@@ -1288,6 +1303,18 @@ export async function authorize(result: VerificationResult, ctx: ExportContext):
     if (policyReport.violations.length > 0) {
       const first = policyReport.violations[0]!;
       throw new AuditumError(pol, first.message, { path: first.layer_id });
+    }
+    if (
+      policyReport.unverified_external_policies.length > 0 &&
+      !isLocalDest &&
+      ctx.allowUnverifiedExternalPolicy !== true
+    ) {
+      const firstUnv = policyReport.unverified_external_policies[0]!;
+      throw new AuditumError(
+        pol,
+        `Unverified policy_ref requires matching policy for non-local export (${firstUnv.policy_id})`,
+        { path: firstUnv.layer_id },
+      );
     }
     for (const gpol of governingPolicies) {
       const rp = gpol.constraints.redaction_policy;

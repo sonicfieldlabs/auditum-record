@@ -14,9 +14,13 @@ import {
   canonicalizeJcs,
   compileListeningMarkdown,
   computeLayerId,
+  decodeBase64Url,
+  encodeBase64Url,
+  generateEd25519KeyPair,
   locateMediaSlice,
   packAuditum,
   sha256Hex,
+  signCollectionEd25519,
   writeZipArchive,
   type AuditumCollection,
   type AuditumLayer,
@@ -1014,7 +1018,7 @@ test("draft2 player regressions: claim permissions, abstention, modelPasses, MIM
       },
     ],
   };
-  const colSess = openAuditumCollection(col);
+  const colSess = await openAuditumCollection(col);
   assert.equal(colSess.presentMemberCount, 0);
   assert.equal(colSess.absentMemberCount, 1);
   const evalRes = colSess.evaluateAt(500);
@@ -1591,7 +1595,7 @@ test("UI renders draft3 modelPasses, policyConformance, multimodal features, mul
     const col06Doc = JSON.parse(
       fs.readFileSync(path.join(DEMOS_DIR, "demo-06-listening-score.collection.json"), "utf8"),
     ) as unknown;
-    const col06 = api.openCollection(col06Doc, "demo-06-listening-score.collection.json");
+    const col06 = await api.openCollection(col06Doc, "demo-06-listening-score.collection.json");
     assert.equal(col06.collectionKind, "listening_score");
     assert.equal(col06.durationMs, 34500);
     assert.equal(col06.presentMemberCount, 4);
@@ -1610,7 +1614,7 @@ test("UI renders draft3 modelPasses, policyConformance, multimodal features, mul
     const col07Doc = JSON.parse(
       fs.readFileSync(path.join(DEMOS_DIR, "demo-07-session-weave.collection.json"), "utf8"),
     ) as unknown;
-    const col07 = api.openCollection(col07Doc, "demo-07-session-weave.collection.json");
+    const col07 = await api.openCollection(col07Doc, "demo-07-session-weave.collection.json");
     assert.equal(col07.collectionKind, "session_weave");
     assert.equal(col07.members.length, 7);
     assert.equal(col07.statusCounts.present, 5);
@@ -1721,7 +1725,7 @@ test("dist/web static subpath bundle, importmap decoupling, sw.js v3, and live /
     assert.equal(vendorRes.status, 200);
     const colRes = await fetch(`${baseUrl}/demos/demo-06-listening-score.collection.json`);
     assert.equal(colRes.status, 200);
-    const colSess = openAuditumCollection(await colRes.json());
+    const colSess = await openAuditumCollection(await colRes.json());
     assert.equal(colSess.collectionKind, "listening_score");
 
     const remoteDemo04 = await openRemoteAuditumSession(`${baseUrl}/demos/demo-04-signed-policy-custody.auditum`);
@@ -1732,4 +1736,32 @@ test("dist/web static subpath bundle, importmap decoupling, sw.js v3, and live /
   } finally {
     server.close();
   }
+});
+
+test("openAuditumCollection cryptographically verifies detached Ed25519 collection signatures", async () => {
+  const kp = await generateEd25519KeyPair();
+  const memberGid = `sha256:${"3".repeat(64)}` as const;
+  const baseCol: AuditumCollection = {
+    schema: "auditum.collection/1",
+    collection_id: "player-ed25519-check",
+    collection_kind: "listening_score",
+    title: "Signed listening score",
+    created_at: "2026-12-28T15:00:00Z",
+    members: [{ genesis_id: memberGid, head_ids: [memberGid] }],
+  };
+  const { collection: signedCol } = await signCollectionEd25519(baseCol, kp.privateKey, kp.publicKey);
+  const okSess = await openAuditumCollection(signedCol);
+  assert.equal(okSess.collectionId, "player-ed25519-check");
+
+  // Tamper signature bytes while keeping target_layer_id digest completely intact
+  const rawSig = decodeBase64Url(signedCol.signature!.signature);
+  rawSig[0] = (rawSig[0] ?? 0) ^ 0xff;
+  const tamperedCol: AuditumCollection = {
+    ...signedCol,
+    signature: { ...signedCol.signature!, signature: encodeBase64Url(rawSig) },
+  };
+  await assert.rejects(
+    () => openAuditumCollection(tamperedCol),
+    (err: unknown) => err instanceof AuditumError && err.code === AUDITUM_ERRORS.INVALID_SIGNATURE,
+  );
 });
