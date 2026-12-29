@@ -583,8 +583,6 @@ button, select, input[type="range"], .file-trigger, .is-seekable, .dag-node { cu
 .eval-bucket { background: var(--control); padding: 12px; }
 .eval-bucket-title { margin-bottom: 6px; }
 .moves-timeline { display: grid; gap: 8px; padding-left: 16px; border-left: 1px solid var(--hairline-strong); }
-.move-card, .member-card, .absence-card, .policy-card, .sig-card,
-.cue-item, .pass-card, .dispute-card { border-inline-start: 3px solid var(--tone, var(--hairline-strong)); }
 
 /* Tones encode evidence and availability, never the selected mode. */
 [data-tone="ok"], [data-tone="signed"], .pill-ok, .ctx-independent,

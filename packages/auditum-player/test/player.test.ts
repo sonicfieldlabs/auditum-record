@@ -1733,7 +1733,7 @@ test("UI renders draft3 modelPasses, policyConformance, multimodal features, mul
   }
 });
 
-test("dist/web static subpath bundle, importmap decoupling, sw.js v5, and live /demos/ HTTP 206 Range serving", async () => {
+test("dist/web static subpath bundle, importmap decoupling, sw.js, and live /demos/ HTTP 206 Range serving", async () => {
   const webDir = path.join(PKG_DIR, "dist/web");
   assert.ok(
     fs.existsSync(path.join(webDir, "index.html")),
@@ -1764,7 +1764,7 @@ test("dist/web static subpath bundle, importmap decoupling, sw.js v5, and live /
 
   // 4. Every offline shell asset exists in dist/web/.
   const swJs = fs.readFileSync(path.join(webDir, "sw.js"), "utf8");
-  assert.ok(swJs.includes('const CACHE_NAME = "auditum-player-v5";'));
+  assert.ok(swJs.includes('const CACHE_NAME = "auditum-player-v6";'));
   const m = /const SHELL_ASSETS = (\[[\s\S]*?\]);/.exec(swJs);
   assert.ok(m, "SHELL_ASSETS array missing in dist/web/sw.js");
   const assets = JSON.parse(m[1]!) as string[];
