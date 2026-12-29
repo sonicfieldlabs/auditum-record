@@ -21,8 +21,17 @@ export async function readWaveformPeaks(blob: Blob): Promise<Float32Array | null
       if (size < 16 || view.getUint16(start, true) !== 1 || view.getUint16(start + 14, true) !== 16) {
         return null;
       }
+      const sampleRate = view.getUint32(start + 4, true);
+      const byteRate = view.getUint32(start + 8, true);
       frameSize = view.getUint16(start + 2, true) * 2;
-      if (!frameSize || frameSize !== view.getUint16(start + 12, true)) return null;
+      if (
+        !frameSize ||
+        !sampleRate ||
+        frameSize !== view.getUint16(start + 12, true) ||
+        byteRate !== sampleRate * frameSize
+      ) {
+        return null;
+      }
     } else if (kind === "data") {
       if (!frameSize || !size || size % frameSize) return null;
       const frames = size / frameSize;
