@@ -2,19 +2,50 @@
 
 from __future__ import annotations
 
+import hashlib
 from typing import Any, Mapping
 
 from . import errors as E
 from .errors import AuditumError
+from .jcs import canonicalize_bytes
 from .manifest import require, safe_resolver
 from .schema import validate
-from .sign import validate_signature_structure
+from .sign import sign_canonical_bytes, validate_signature_structure, verify_signature_object
 
 ABSENT_MEMBER_STATUSES = frozenset({"forgotten", "withheld", "unavailable"})
 
 
-def validate_collection(doc: Mapping[str, Any]) -> dict[str, Any]:
-    """Validate an auditum.collection/1 object against schema and semantic rules."""
+def sign_collection(
+    doc: Mapping[str, Any],
+    raw_private_key: bytes,
+    *,
+    signed_at: str | None = None,
+    signer_label: str | None = None,
+    signer_uri: str | None = None,
+    purpose: str | None = None,
+    timestamps: list[dict[str, Any]] | None = None,
+    ext: dict[str, dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Return a copy of an auditum.collection/1 document with an Ed25519 signature over its unsigned JCS bytes."""
+    unsigned = {k: v for k, v in doc.items() if k != "signature"}
+    validate_collection(unsigned, verify_signatures=False)
+    sig_obj, _ = sign_canonical_bytes(
+        canonicalize_bytes(unsigned),
+        raw_private_key,
+        signed_at=signed_at,
+        signer_label=signer_label,
+        signer_uri=signer_uri,
+        purpose=purpose,
+        timestamps=timestamps,
+        ext=ext,
+    )
+    signed = dict(unsigned)
+    signed["signature"] = sig_obj
+    return signed
+
+
+def validate_collection(doc: Mapping[str, Any], *, verify_signatures: bool = True) -> dict[str, Any]:
+    """Validate an auditum.collection/1 object against schema, semantic, and signature-binding rules."""
     if not isinstance(doc, Mapping):
         raise AuditumError(E.AUDITUM_E_INVALID_MANIFEST, "Collection must be an object")
     obj = dict(doc)
@@ -33,7 +64,17 @@ def validate_collection(doc: Mapping[str, Any]) -> dict[str, Any]:
                 "Unsafe child collection resolver_uri",
             )
     if "signature" in obj:
-        validate_signature_structure(obj["signature"])
+        sig = obj["signature"]
+        validate_signature_structure(sig)
+        unsigned_bytes = canonicalize_bytes({k: v for k, v in obj.items() if k != "signature"})
+        expected_target = f"sha256:{hashlib.sha256(unsigned_bytes).hexdigest()}"
+        require(
+            sig["target_layer_id"] == expected_target,
+            E.AUDITUM_E_INVALID_SIGNATURE,
+            f"Collection signature target_layer_id {sig['target_layer_id']} does not match collection digest {expected_target}",
+        )
+        if verify_signatures:
+            verify_signature_object(sig, unsigned_bytes)
     member_ids: set[str] = set()
     member_meta: dict[str, tuple[str, str | None]] = {}
     for member in obj["members"]:

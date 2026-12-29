@@ -5,6 +5,7 @@ from .collections import (
     ABSENT_MEMBER_STATUSES,
     evaluate_score_at_time,
     score_duration_ms,
+    sign_collection,
     validate_collection,
 )
 from .container import (
@@ -129,6 +130,7 @@ from .sign import (
     has_crypto,
     key_fingerprint,
     public_key_from_private,
+    sign_canonical_bytes,
     sign_layer_bytes,
     validate_signature_structure,
     verify_signature_bytes,
@@ -226,6 +228,8 @@ __all__ = [
     "sha256_jcs",
     "sha256_jcs_hex",
     "sibling_sidecar_path",
+    "sign_canonical_bytes",
+    "sign_collection",
     "sign_layer_bytes",
     "unpack",
     "validate_archive_path",

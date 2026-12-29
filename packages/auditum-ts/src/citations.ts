@@ -31,12 +31,27 @@ function fmtMs(val: number): string {
     throw new AuditumError(E.INVALID_MANIFEST, `Invalid citation millisecond value: ${String(val)}`);
   }
   if (Object.is(val, -0) || val === 0) return "0";
-  if (Number.isInteger(val)) return String(val);
-  // Format with 6 significant digits matching Python's f"{float(val):g}" when decimals are needed,
-  // avoiding unnecessary trailing zeros while preserving standard decimal notation.
-  const asStr = String(val);
-  if (!/[eE]/.test(asStr)) return asStr;
-  return val.toFixed(9).replace(/\.?0+$/, "");
+  const raw = String(val);
+  const expIdx = raw.search(/[eE]/);
+  if (expIdx < 0) {
+    return raw;
+  }
+  const mantissa = raw.slice(0, expIdx);
+  const exp = Number.parseInt(raw.slice(expIdx + 1), 10);
+  const dotIdx = mantissa.indexOf(".");
+  const digits = dotIdx >= 0 ? mantissa.slice(0, dotIdx) + mantissa.slice(dotIdx + 1) : mantissa;
+  const fracLen = dotIdx >= 0 ? mantissa.length - dotIdx - 1 : 0;
+  const newPoint = digits.length - fracLen + exp;
+  if (newPoint <= 0) {
+    const trimmed = digits.replace(/0+$/, "");
+    return trimmed.length > 0 ? `0.${"0".repeat(-newPoint)}${trimmed}` : "0";
+  }
+  if (newPoint >= digits.length) {
+    return digits + "0".repeat(newPoint - digits.length);
+  }
+  const intPart = digits.slice(0, newPoint).replace(/^0+(?=[0-9])/, "") || "0";
+  const fracPart = digits.slice(newPoint).replace(/0+$/, "");
+  return fracPart.length > 0 ? `${intPart}.${fracPart}` : intPart;
 }
 
 /**

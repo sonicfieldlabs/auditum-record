@@ -20,6 +20,7 @@ import {
 import { canonicalizeJcsBytes, sha256Hex, sha256Jcs } from "./jcs.ts";
 import { renderAuditumMarkdown } from "./markdown.ts";
 import type { RenderMarkdownOptions } from "./markdown.ts";
+import { collectGoverningPolicies } from "./policy.ts";
 import {
   EXPLICIT_RECONSTRUCTABLE_STATES,
   RECONSTRUCTABLE_STATES,
@@ -545,6 +546,40 @@ export async function projectAuditum(
   const nextManifestEntries: Record<string, ArchiveEntryMeta> = Object.create(null);
   const nextLayers = new Map<Sha256Ref, AuditumLayer>(sourceLayers);
 
+  // Preserve ALL governing source policies (Mode B disclosures + supplied policies) BEFORE
+  // stripping any disclosures so projection cannot drop allowed_projections / audience limits!
+  const preservedPolicies = await collectGoverningPolicies(sourceLayers, sourceDisclosures, [
+    ...(options.verifyOptions?.policies ?? []),
+    ...(options.context.policies ?? []),
+  ]);
+  for (const gpol of preservedPolicies) {
+    const rp = gpol.constraints.redaction_policy;
+    if (
+      rp?.allowed_projections !== undefined &&
+      !rp.allowed_projections.includes(options.targetProjection)
+    ) {
+      throw new AuditumError(
+        AUDITUM_ERRORS.POLICY_VIOLATION,
+        `Target projection ${options.targetProjection} is forbidden by policy ${gpol.policy_id} allowed_projections`,
+      );
+    }
+    if (
+      rp?.allowed_audiences !== undefined &&
+      !rp.allowed_audiences.includes(options.context.destination_audience)
+    ) {
+      throw new AuditumError(
+        AUDITUM_ERRORS.POLICY_VIOLATION,
+        `Destination audience ${options.context.destination_audience} is forbidden by policy ${gpol.policy_id} allowed_audiences`,
+      );
+    }
+    if (rp?.denied_audiences?.includes(options.context.destination_audience)) {
+      throw new AuditumError(
+        AUDITUM_ERRORS.POLICY_VIOLATION,
+        `Destination audience ${options.context.destination_audience} is denied by policy ${gpol.policy_id} denied_audiences`,
+      );
+    }
+  }
+
   // Optional: append media_release governance layer BEFORE filtering features/media
   let currentHeads: Sha256Ref[] = [...sourceManifest.head_ids];
   const createdAt = options.createdAt ?? new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
@@ -640,7 +675,7 @@ export async function projectAuditum(
       if (role === "feature" && keep) {
         for (const [, layer, fref] of featRefs.get(path) ?? []) {
           const recon = effectiveReconstructability(fref as unknown as Record<string, unknown>);
-          const [, boundMshas] = boundMediaInfo(layer, fref, mediaMap, bindings);
+          const [boundMids, boundMshas] = boundMediaInfo(layer, fref, mediaMap, bindings);
           if (
             EXPLICIT_RECONSTRUCTABLE_STATES.has(recon) &&
             (options.stripMedia || target === "absent")
@@ -658,9 +693,19 @@ export async function projectAuditum(
               break;
             }
           }
-          if (recon === "low_res_spectral" && ctx.allow_low_res_spectral !== true) {
-            keep = false;
-            break;
+          if (recon === "low_res_spectral") {
+            if (ctx.allow_low_res_spectral !== true) {
+              keep = false;
+              break;
+            }
+            if (
+              target === "absent" &&
+              ctx.waive_withheld_low_res_spectral !== true &&
+              (boundMids.size > 0 || boundMshas.size > 0)
+            ) {
+              keep = false;
+              break;
+            }
           }
         }
       }
@@ -835,13 +880,19 @@ export async function projectAuditum(
 
   nextEntries.set("manifest.json", canonicalizeJcsBytes(nextManifest));
 
-  // 6. Pack and verify fail-closed
+  // 6. Pack and verify fail-closed against preserved source policies (even if Mode B disclosures were stripped!)
+  const preservedVerifyOptions: VerifyOptions | undefined =
+    preservedPolicies.length > 0
+      ? { ...options.verifyOptions, policies: preservedPolicies }
+      : options.verifyOptions;
   const bytes = await packAuditum(nextEntries, {
     sourceRecords,
-    verifyOptions: options.verifyOptions,
+    verifyOptions: preservedVerifyOptions,
   });
 
-  await authorizeExport(bytes, ctx, options.verifyOptions);
+  const preservedCtx: ExportContext =
+    preservedPolicies.length > 0 ? { ...ctx, policies: preservedPolicies } : ctx;
+  await authorizeExport(bytes, preservedCtx, preservedVerifyOptions);
   return {
     bytes,
     entries: nextEntries,

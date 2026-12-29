@@ -337,6 +337,10 @@ def validate_binary_code_bytes(raw: bytes | bytearray | memoryview, binary_code:
         raise AuditumError(E.AUDITUM_E_INVALID_LAYER, "binary_code must declare executable: false")
     encoding = binary_code.get("encoding")
     stride = binary_code.get("record_stride_bytes")
+    if stride is not None and (isinstance(stride, bool) or not isinstance(stride, int) or stride < 1):
+        raise ValueError(
+            f"binary_code record_stride_bytes must be a positive integer >= 1, got {stride!r}"
+        )
     data = bytes(raw)
     if not data:
         raise AuditumError(E.AUDITUM_E_INVALID_LAYER, "binary_code payload must be non-empty")
@@ -449,40 +453,135 @@ def effective_reconstructability(feature_ref: Mapping[str, Any]) -> str:
     dtype = feature_ref.get("dtype")
     rclass = feature_ref.get("representation_class")
     mime = str(feature_ref.get("mime", ""))
-    if dtype == "json" or rclass == "structured_json" or is_json_mime(mime):
+    spectral = feature_ref.get("spectral") if isinstance(feature_ref.get("spectral"), Mapping) else None
+    codec_space = (
+        feature_ref.get("codec_space") if isinstance(feature_ref.get("codec_space"), Mapping) else None
+    )
+    if dtype in COMPLEX_DTYPES:
+        return "reconstructable_spectral"
+    if spectral is not None and spectral.get("phase_preserved") is True:
+        return "reconstructable_spectral"
+    if codec_space is not None and codec_space.get("decoder_available_publicly") is True:
+        return "invertible_codec_tokens"
+    if dtype == "json":
         return "non_invertible_summary"
-    if rclass is None and isinstance(feature_ref.get("embedding_space"), Mapping):
+    if rclass == "structured_json" and dtype is None and is_json_mime(mime):
+        return "non_invertible_summary"
+    if dtype is None and rclass is None and is_json_mime(mime):
+        return "non_invertible_summary"
+    if rclass is None and isinstance(feature_ref.get("embedding_space"), Mapping) and dtype not in COMPLEX_DTYPES:
         return "non_invertible_summary"
     return "unknown"
 
 
-def _spectral_frequency_bins(feature_ref: Mapping[str, Any]) -> int | None:
-    spectral = feature_ref.get("spectral")
-    if isinstance(spectral, Mapping) and isinstance(spectral.get("n_bins"), int):
-        return spectral["n_bins"]
+_FREQ_AXIS_NAMES = frozenset(
+    ("frequency", "freq", "freq_bin", "freq_bins", "mel", "mel_bin", "mel_bins", "bin", "bins", "band", "bands", "cqt", "chroma")
+)
+
+
+def _tensor_frequency_axis_bins(feature_ref: Mapping[str, Any]) -> int | None:
     tensor = feature_ref.get("tensor")
-    if isinstance(tensor, Mapping):
-        shape = tensor.get("shape")
-        axes = tensor.get("axes")
-        if isinstance(shape, list) and shape:
-            if isinstance(axes, list) and len(axes) == len(shape):
-                for ax, dim in zip(axes, shape):
-                    if any(tok in str(ax).lower() for tok in ("freq", "mel", "bin", "band", "cqt", "chroma")):
-                        return int(dim)
-            if len(shape) >= 2:
-                return int(shape[-1])
+    if not isinstance(tensor, Mapping):
+        return None
+    shape = tensor.get("shape")
+    axes = tensor.get("axes")
+    if not isinstance(shape, list) or not shape:
+        return None
+    if isinstance(axes, list) and len(axes) == len(shape):
+        for ax, dim in zip(axes, shape):
+            ax_low = str(ax).lower()
+            if ax_low in _FREQ_AXIS_NAMES or any(
+                tok in ax_low for tok in ("freq", "mel", "bin", "band", "cqt", "chroma")
+            ):
+                return int(dim)
+    if len(shape) >= 2:
+        return int(shape[-1])
     return None
 
 
+def _embedding_axis_dim(tensor: Mapping[str, Any]) -> int | None:
+    shape = tensor.get("shape")
+    if not isinstance(shape, list) or not shape:
+        return None
+    axes = tensor.get("axes")
+    if isinstance(axes, list) and len(axes) == len(shape):
+        for ax, dim in zip(axes, shape):
+            if str(ax).lower() in ("dim", "dims", "dimension", "dimensions", "embedding", "embed", "channel", "features"):
+                return int(dim)
+    return int(shape[-1])
+
+
 def validate_feature_reconstructability(feature_ref: Mapping[str, Any]) -> str:
-    """Reject self-contradictory reconstructability labels and return effective classification."""
-    eff = effective_reconstructability(feature_ref)
+    """Reject contradictory feature metadata and self-contradictory reconstructability labels."""
     declared = feature_ref.get("reconstructability")
     dtype = feature_ref.get("dtype")
     rclass = feature_ref.get("representation_class")
+    mime = str(feature_ref.get("mime", ""))
+    tensor = feature_ref.get("tensor") if isinstance(feature_ref.get("tensor"), Mapping) else None
     spectral = feature_ref.get("spectral") if isinstance(feature_ref.get("spectral"), Mapping) else None
     codec_space = feature_ref.get("codec_space") if isinstance(feature_ref.get("codec_space"), Mapping) else None
+    emb_space = (
+        feature_ref.get("embedding_space") if isinstance(feature_ref.get("embedding_space"), Mapping) else None
+    )
 
+    # 1. structured_json cannot carry numeric/binary/complex dtype or non-JSON MIME
+    if rclass == "structured_json":
+        if dtype is not None and dtype != "json":
+            raise AuditumError(
+                E.AUDITUM_E_INVALID_LAYER,
+                f"structured_json representation_class contradicts dtype {dtype!r}",
+            )
+        if not is_json_mime(mime):
+            raise AuditumError(
+                E.AUDITUM_E_INVALID_LAYER,
+                f"structured_json representation_class requires JSON MIME, got {mime!r}",
+            )
+
+    # 2. embedding_space cannot use complex dtypes or contradict tensor.shape
+    if emb_space is not None:
+        if dtype in COMPLEX_DTYPES:
+            raise AuditumError(
+                E.AUDITUM_E_INVALID_LAYER,
+                f"embedding_space cannot use complex dtype {dtype!r}",
+            )
+        if tensor is not None:
+            shape = tensor.get("shape")
+            if isinstance(shape, list) and shape:
+                emb_dim = _embedding_axis_dim(tensor)
+                if emb_dim is not None and emb_dim != emb_space.get("dimensions"):
+                    raise AuditumError(
+                        E.AUDITUM_E_INVALID_LAYER,
+                        f"tensor.shape ({shape}) contradicts embedding_space.dimensions ({emb_space.get('dimensions')})",
+                    )
+
+    # 3. spectral_tensor frequency bin cross-checks (spectral.n_bins, spectral.bands_hz vs tensor.shape)
+    shape_freq_bins = _tensor_frequency_axis_bins(feature_ref)
+    declared_n_bins = (
+        spectral.get("n_bins")
+        if (spectral is not None and isinstance(spectral.get("n_bins"), int) and not isinstance(spectral.get("n_bins"), bool))
+        else None
+    )
+    bands_hz = spectral.get("bands_hz") if (spectral is not None and isinstance(spectral.get("bands_hz"), list)) else None
+    bands_len = len(bands_hz) if bands_hz is not None else None
+
+    if declared_n_bins is not None and bands_len is not None and declared_n_bins != bands_len:
+        raise AuditumError(
+            E.AUDITUM_E_INVALID_LAYER,
+            f"spectral.n_bins ({declared_n_bins}) contradicts spectral.bands_hz length ({bands_len})",
+        )
+    if (rclass == "spectral_tensor" or spectral is not None) and shape_freq_bins is not None:
+        if declared_n_bins is not None and declared_n_bins != shape_freq_bins:
+            raise AuditumError(
+                E.AUDITUM_E_INVALID_LAYER,
+                f"spectral.n_bins ({declared_n_bins}) contradicts tensor frequency axis ({shape_freq_bins})",
+            )
+        if bands_len is not None and bands_len != shape_freq_bins:
+            raise AuditumError(
+                E.AUDITUM_E_INVALID_LAYER,
+                f"spectral.bands_hz length ({bands_len}) contradicts tensor frequency axis ({shape_freq_bins})",
+            )
+
+    # 4. Self-contradiction rejections on reconstructability
     if declared in ("non_invertible_summary", "low_res_spectral"):
         if dtype in COMPLEX_DTYPES:
             raise AuditumError(
@@ -504,7 +603,12 @@ def validate_feature_reconstructability(feature_ref: Mapping[str, Any]) -> str:
     if declared == "non_invertible_summary" and spectral is not None:
         sr = spectral.get("sample_rate_hz")
         hop = spectral.get("hop_samples")
-        n_bins = _spectral_frequency_bins(feature_ref)
+        # Prefer actual tensor.shape frequency-axis bin count over declared metadata
+        actual_bins = (
+            shape_freq_bins
+            if shape_freq_bins is not None
+            else (declared_n_bins if declared_n_bins is not None else bands_len)
+        )
         if (
             isinstance(sr, (int, float))
             and not isinstance(sr, bool)
@@ -512,13 +616,13 @@ def validate_feature_reconstructability(feature_ref: Mapping[str, Any]) -> str:
             and isinstance(hop, int)
             and not isinstance(hop, bool)
             and hop > 0
-            and n_bins is not None
+            and actual_bins is not None
         ):
             hop_ms = (hop / float(sr)) * 1000.0
-            if hop_ms <= 30.0 and n_bins >= 32:
+            if hop_ms <= 30.0 and actual_bins >= 32:
                 raise AuditumError(
                     E.AUDITUM_E_INVALID_LAYER,
-                    f"High-resolution spectral feature (hop={hop_ms:.2f}ms <= 30ms, bins={n_bins} >= 32) "
+                    f"High-resolution spectral feature (hop={hop_ms:.2f}ms <= 30ms, bins={actual_bins} >= 32) "
                     "cannot be labeled non_invertible_summary",
                 )
-    return eff
+    return effective_reconstructability(feature_ref)

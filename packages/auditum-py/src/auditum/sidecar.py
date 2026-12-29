@@ -657,6 +657,7 @@ def append_live_marker(
     basis: str = "observed",
     notes: str | None = None,
     actor_id: str = "recorder:operator",
+    listener_type: str = "human",
 ) -> dict[str, Any]:
     """Append a single fsynced cue marker line during live capture with zero audio/hash blocking."""
     dst = Path(capture_dir)
@@ -667,6 +668,7 @@ def append_live_marker(
         "label": label,
         "basis": basis,
         "actor_id": actor_id,
+        "listener_type": listener_type,
         "recorded_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
     if offset_ms is not None:
@@ -699,7 +701,8 @@ def seal_live_capture(
     include_media_bindings: bool = True,
     policy: Any | None = None,
     policy_authority: str = "recorder-policy",
-    speech_detected: bool = False,
+    speech_detected: bool | None = None,
+    listening_mode: str | None = None,
     created_at: str | None = None,
     signing_private_key: bytes | None = None,
     signer_label: str | None = None,
@@ -738,6 +741,8 @@ def seal_live_capture(
     compiled_policy: dict[str, Any] | None = None
     compiled_profile_sha: str | None = None
     gate_result: dict[str, Any] = {"allowed": True, "violations": [], "recommended_outcome": "proceed"}
+    target_proj = "thin" if mode == "sidecar" else "full"
+    target_status = "external" if mode == "sidecar" else "embedded"
     if policy is not None:
         compiled_policy, compiled_profile_sha = _coerce_policy(policy)
         prof_set.add(GOV)
@@ -746,6 +751,42 @@ def seal_live_capture(
             duration_ms=probed.get("duration_ms"),
             speech_detected=speech_detected,
         )
+        constraints = compiled_policy.get("constraints", {})
+        mp_cfg = constraints.get("media_policy", {})
+        rp_cfg = constraints.get("redaction_policy", {})
+        forbid_ext = set(constraints.get("forbidden_extractions", []))
+        if "allowed_statuses" in mp_cfg and mp_cfg["allowed_statuses"] is not None:
+            if target_status not in set(mp_cfg["allowed_statuses"]):
+                gate_result["allowed"] = False
+                gate_result["violations"].append(
+                    {
+                        "code": E.AUDITUM_E_POLICY_VIOLATION,
+                        "policy_id": compiled_policy["policy_id"],
+                        "rule": "media_policy.allowed_statuses",
+                        "message": f"Seal mode {mode!r} produces media status {target_status!r} disallowed by policy",
+                    }
+                )
+        if "allowed_projections" in rp_cfg and rp_cfg["allowed_projections"] is not None:
+            if target_proj not in set(rp_cfg["allowed_projections"]):
+                gate_result["allowed"] = False
+                gate_result["violations"].append(
+                    {
+                        "code": E.AUDITUM_E_POLICY_VIOLATION,
+                        "policy_id": compiled_policy["policy_id"],
+                        "rule": "redaction_policy.allowed_projections",
+                        "message": f"Seal mode {mode!r} produces projection {target_proj!r} disallowed by policy",
+                    }
+                )
+        if mode == "embedded" and "inline_audio" in forbid_ext:
+            gate_result["allowed"] = False
+            gate_result["violations"].append(
+                {
+                    "code": E.AUDITUM_E_POLICY_VIOLATION,
+                    "policy_id": compiled_policy["policy_id"],
+                    "rule": "forbidden_extractions.inline_audio",
+                    "message": "Embedded seal mode violates forbidden_extractions.inline_audio",
+                }
+            )
 
     if signing_private_key is not None:
         prof_set.add(GOV)
@@ -900,12 +941,13 @@ def seal_live_capture(
         if compiled_policy is not None:
             mp_cfg = compiled_policy.get("constraints", {}).get("media_policy", {})
             outcomes = []
-            if mp_cfg.get("require_speech_free") is True and not speech_detected:
+            if mp_cfg.get("require_speech_free") is True and speech_detected is False:
                 outcomes.append(
                     {
                         "rule_id": "media_policy.require_speech_free",
                         "outcome": "screened_negative",
-                        "gate": "input_window",
+                        "gate": "input",
+                        "target_media_ids": [mid],
                     }
                 )
             pol_layer = {
@@ -932,52 +974,65 @@ def seal_live_capture(
             parent_tip = policy_layer_id
 
         if markers:
-            has_sample = all("sample_offset" in mk for mk in markers)
-            has_ms = all("offset_ms" in mk for mk in markers)
-            has_utc = all("utc_iso" in mk for mk in markers)
-            if has_sample:
-                tbasis = "media_sample"
-            elif has_ms:
-                tbasis = "media_offset_ms"
-            elif has_utc:
-                tbasis = "utc_iso"
-            else:
-                tbasis = "unanchored"
-
-            events: list[dict[str, Any]] = []
+            # Group live markers accurately by (listener_id, listener_type, time_basis)
+            grouped: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
             for mk in markers:
-                ev: dict[str, Any] = {"label": mk["label"], "basis": mk.get("basis", "observed")}
-                if tbasis == "media_sample":
-                    ev["start_sample"] = int(mk["sample_offset"])
-                elif tbasis == "media_offset_ms":
-                    ev["start_ms"] = mk["offset_ms"]
-                elif tbasis == "utc_iso":
-                    ev["start_utc"] = mk["utc_iso"]
-                if mk.get("notes"):
-                    ev["notes"] = mk["notes"]
-                events.append(ev)
+                if "sample_offset" in mk:
+                    tb = "media_sample"
+                elif "offset_ms" in mk:
+                    tb = "media_offset_ms"
+                elif "utc_iso" in mk:
+                    tb = "utc_iso"
+                else:
+                    tb = "unanchored"
+                key = (
+                    str(mk.get("actor_id", "recorder:operator")),
+                    str(mk.get("listener_type", "human")),
+                    tb,
+                )
+                grouped.setdefault(key, []).append(mk)
 
-            obs_layer: dict[str, Any] = {
-                "kind": "observation",
-                "listener": {"type": "human", "id": markers[0].get("actor_id", "recorder:operator")},
-                "time_basis": tbasis,
-                "tiers": [{"name": "live_markers", "events": events}],
-            }
-            if tbasis in ("media_offset_ms", "media_sample"):
-                obs_layer["media_ref"] = mid
-            if policy_layer_id is not None and compiled_policy is not None:
-                obs_layer["policy_layer_ids"] = [policy_layer_id]
-                obs_layer["orientation_sha256"] = compiled_policy["source_document_sha256"]
-            _olid, manifest = append_layer(
-                work,
-                obs_layer,
-                parent_ids=[parent_tip],
-                created_at=seal_ts,
-                signing_private_key=signing_private_key,
-                signer_label=signer_label,
-                signature_purpose="authorship",
-                include_markdown=include_markdown,
-            )
+            for (actor_id, ltype, tbasis), group_markers in grouped.items():
+                events: list[dict[str, Any]] = []
+                for mk in group_markers:
+                    ev: dict[str, Any] = {"label": mk["label"], "basis": mk.get("basis", "observed")}
+                    if tbasis == "media_sample":
+                        ev["start_sample"] = int(mk["sample_offset"])
+                    elif tbasis == "media_offset_ms":
+                        ev["start_ms"] = mk["offset_ms"]
+                    elif tbasis == "utc_iso":
+                        ev["start_utc"] = mk["utc_iso"]
+                    if mk.get("notes"):
+                        ev["notes"] = mk["notes"]
+                    events.append(ev)
+
+                obs_layer: dict[str, Any] = {
+                    "kind": "observation",
+                    "listener": {"type": ltype, "id": actor_id},
+                    "time_basis": tbasis,
+                    "tiers": [{"name": "live_markers", "events": events}],
+                }
+                if tbasis in ("media_offset_ms", "media_sample"):
+                    obs_layer["media_ref"] = mid
+                if listening_mode is not None:
+                    obs_layer["listening_mode"] = listening_mode
+                if policy_layer_id is not None and compiled_policy is not None:
+                    obs_layer["policy_layer_ids"] = [policy_layer_id]
+                    obs_layer["orientation_sha256"] = compiled_policy["source_document_sha256"]
+                parent_tip, manifest = append_layer(
+                    work,
+                    obs_layer,
+                    parent_ids=[parent_tip],
+                    created_at=seal_ts,
+                    signing_private_key=signing_private_key,
+                    signer_label=signer_label,
+                    signature_purpose="authorship",
+                    include_markdown=include_markdown,
+                )
+
+        if compiled_policy is not None:
+            rep_check = verify(work, verify_signatures=signing_private_key is not None, policies=[compiled_policy])
+            rep_check.raise_if_invalid()
 
         pack(work, out, overwrite=overwrite)
     return out, manifest, genesis_id

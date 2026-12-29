@@ -538,6 +538,12 @@ export function validateBinaryCodeBytes(
   }
   const encoding = binaryCode.encoding;
   const stride = binaryCode.record_stride_bytes;
+  if (stride !== undefined && (typeof stride !== "number" || !Number.isInteger(stride) || stride < 1)) {
+    throw new AuditumError(
+      E.INVALID_LAYER,
+      `binary_code record_stride_bytes must be a positive integer >= 1, got ${String(stride)}`,
+    );
+  }
   if (raw.byteLength === 0) {
     throw new AuditumError(E.INVALID_LAYER, "binary_code payload must be non-empty");
   }
@@ -549,11 +555,17 @@ export function validateBinaryCodeBytes(
       );
     }
   } else if (encoding === "hex_utf8") {
+    if (raw.byteLength >= 3 && raw[0] === 0xef && raw[1] === 0xbb && raw[2] === 0xbf) {
+      throw new AuditumError(E.INVALID_LAYER, "binary_code hex_utf8 must not carry a UTF-8 BOM");
+    }
     let text: string;
     try {
       text = UTF8_DECODER_FATAL.decode(raw);
     } catch (cause) {
       throw new AuditumError(E.INVALID_LAYER, "binary_code hex_utf8 must be valid UTF-8", { cause });
+    }
+    if (text.startsWith("\ufeff")) {
+      throw new AuditumError(E.INVALID_LAYER, "binary_code hex_utf8 must not carry a UTF-8 BOM");
     }
     if (text.length % 2 !== 0 || !LOWER_HEX_RE.test(text)) {
       throw new AuditumError(
@@ -581,27 +593,77 @@ function localXmlName(name: string): string {
   return name.toLowerCase();
 }
 
-function decodeXmlEntities(text: string): string {
-  return text.replace(/&(?:#x([0-9a-fA-F]+)|#([0-9]+)|(amp|lt|gt|quot|apos));/g, (m, hex, dec, named) => {
-    if (hex) {
-      const cp = parseInt(hex, 16);
-      return cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : m;
-    }
-    if (dec) {
-      const cp = parseInt(dec, 10);
-      return cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : m;
-    }
-    if (named === "amp") return "&";
-    if (named === "lt") return "<";
-    if (named === "gt") return ">";
-    if (named === "quot") return '"';
-    if (named === "apos") return "'";
-    return m;
-  });
+function isValidXmlChar(cp: number): boolean {
+  return (
+    cp === 0x09 ||
+    cp === 0x0a ||
+    cp === 0x0d ||
+    (cp >= 0x20 && cp <= 0xd7ff) ||
+    (cp >= 0xe000 && cp <= 0xfffd) ||
+    (cp >= 0x10000 && cp <= 0x10ffff)
+  );
 }
 
-function checkCssStyleText(cssText: string, context: string): void {
-  const decoded = decodeXmlEntities(cssText);
+/**
+ * Strictly validate and decode XML predefined/numeric entities.
+ * Rejects bare '&', unknown entity names, and illegal XML 1.0 character references.
+ */
+function validateAndDecodeXmlEntities(text: string): string {
+  let out = "";
+  let pos = 0;
+  while (pos < text.length) {
+    const amp = text.indexOf("&", pos);
+    if (amp < 0) {
+      out += text.slice(pos);
+      break;
+    }
+    out += text.slice(pos, amp);
+    const semi = text.indexOf(";", amp + 1);
+    if (semi < 0) {
+      throw new AuditumError(E.INVALID_LAYER, "Malformed SVG XML: unescaped '&'");
+    }
+    const body = text.slice(amp + 1, semi);
+    if (body === "amp") {
+      out += "&";
+    } else if (body === "lt") {
+      out += "<";
+    } else if (body === "gt") {
+      out += ">";
+    } else if (body === "quot") {
+      out += '"';
+    } else if (body === "apos") {
+      out += "'";
+    } else if (/^#[0-9]+$/.test(body)) {
+      const cp = Number.parseInt(body.slice(1), 10);
+      if (!Number.isSafeInteger(cp) || !isValidXmlChar(cp)) {
+        throw new AuditumError(
+          E.INVALID_LAYER,
+          `Malformed SVG XML: invalid numeric character reference &${body};`,
+        );
+      }
+      out += String.fromCodePoint(cp);
+    } else if (/^#x[0-9a-fA-F]+$/.test(body)) {
+      const cp = Number.parseInt(body.slice(2), 16);
+      if (!Number.isSafeInteger(cp) || !isValidXmlChar(cp)) {
+        throw new AuditumError(
+          E.INVALID_LAYER,
+          `Malformed SVG XML: invalid hex character reference &${body};`,
+        );
+      }
+      out += String.fromCodePoint(cp);
+    } else {
+      throw new AuditumError(
+        E.INVALID_LAYER,
+        `Malformed SVG XML: unknown or unescaped entity reference &${body};`,
+      );
+    }
+    pos = semi + 1;
+  }
+  return out;
+}
+
+function checkCssStyleText(cssText: string, context: string, decodeEntities: boolean): void {
+  const decoded = decodeEntities ? validateAndDecodeXmlEntities(cssText) : cssText;
   if (DANGEROUS_SVG_URI_RE.test(decoded) || decoded.toLowerCase().includes("@import")) {
     throw new AuditumError(E.INVALID_LAYER, `Static SVG ${context} forbids external imports or scripts`);
   }
@@ -619,8 +681,9 @@ function checkCssStyleText(cssText: string, context: string): void {
 }
 
 /**
- * Pure-TS strict static-SVG validator rejecting scripts, event handlers, foreignObject,
- * DOCTYPE/ENTITY, xml-stylesheet, and external href/src/url references.
+ * Pure-TS strict static-SVG validator rejecting malformed XML, case-mismatched tags,
+ * unescaped '&' entities, scripts, event handlers, foreignObject, DOCTYPE/ENTITY,
+ * xml-stylesheet, and external href/src/url references.
  */
 export function validateStaticSvg(raw: Uint8Array): void {
   if (raw.byteLength >= 3 && raw[0] === 0xef && raw[1] === 0xbb && raw[2] === 0xbf) {
@@ -647,6 +710,7 @@ export function validateStaticSvg(raw: Uint8Array): void {
     );
   }
 
+  // Stack stores exact case-sensitive raw tag names for strict XML matching.
   const stack: string[] = [];
   let rootSeen = false;
   let rootClosed = false;
@@ -674,8 +738,15 @@ export function validateStaticSvg(raw: Uint8Array): void {
       if (between.trim().length > 0) {
         throw new AuditumError(E.INVALID_LAYER, "Malformed SVG XML: unexpected text outside root");
       }
-    } else if (stack[stack.length - 1] === "style" && between.length > 0) {
-      checkCssStyleText(between, "<style>");
+    } else if (between.length > 0) {
+      if (between.includes("]]>")) {
+        throw new AuditumError(E.INVALID_LAYER, "Malformed SVG XML: illegal ']]>' in character data");
+      }
+      const decodedText = validateAndDecodeXmlEntities(between);
+      const curLocal = localXmlName(stack[stack.length - 1]!);
+      if (curLocal === "style") {
+        checkCssStyleText(decodedText, "<style>", false);
+      }
     }
 
     pos = lt;
@@ -684,6 +755,10 @@ export function validateStaticSvg(raw: Uint8Array): void {
     if (text.startsWith("<!--", pos)) {
       const end = text.indexOf("-->", pos + 4);
       if (end < 0) throw new AuditumError(E.INVALID_LAYER, "Malformed SVG XML: unclosed comment");
+      const commentBody = text.slice(pos + 4, end);
+      if (commentBody.includes("--") || commentBody.endsWith("-")) {
+        throw new AuditumError(E.INVALID_LAYER, "Malformed SVG XML: illegal '--' inside comment");
+      }
       pos = end + 3;
       continue;
     }
@@ -695,8 +770,8 @@ export function validateStaticSvg(raw: Uint8Array): void {
       if (stack.length === 0) {
         throw new AuditumError(E.INVALID_LAYER, "Malformed SVG XML: CDATA outside root");
       }
-      if (stack[stack.length - 1] === "style") {
-        checkCssStyleText(text.slice(pos + 9, end), "<style>");
+      if (localXmlName(stack[stack.length - 1]!) === "style") {
+        checkCssStyleText(text.slice(pos + 9, end), "<style>", false);
       }
       pos = end + 3;
       continue;
@@ -730,9 +805,9 @@ export function validateStaticSvg(raw: Uint8Array): void {
       if (!closeMatch) {
         throw new AuditumError(E.INVALID_LAYER, "Malformed SVG XML closing tag");
       }
-      const closeLocal = localXmlName(closeMatch[1]!);
-      if (stack.length === 0 || stack[stack.length - 1] !== closeLocal) {
-        throw new AuditumError(E.INVALID_LAYER, `Mismatched SVG closing tag </${closeMatch[1]}>`);
+      const closeRaw = closeMatch[1]!;
+      if (stack.length === 0 || stack[stack.length - 1] !== closeRaw) {
+        throw new AuditumError(E.INVALID_LAYER, `Mismatched SVG closing tag </${closeRaw}>`);
       }
       stack.pop();
       if (stack.length === 0) rootClosed = true;
@@ -750,11 +825,12 @@ export function validateStaticSvg(raw: Uint8Array): void {
       throw new AuditumError(E.INVALID_LAYER, "Malformed SVG XML opening tag");
     }
     const rawTag = tagMatch[1]!;
+    const exactLocal = rawTag.includes(":") ? rawTag.slice(rawTag.lastIndexOf(":") + 1) : rawTag;
     const lname = localXmlName(rawTag);
     pos += rawTag.length;
 
     if (!rootSeen) {
-      if (lname !== "svg") {
+      if (exactLocal !== "svg") {
         throw new AuditumError(E.INVALID_LAYER, "Static SVG root element must be <svg>");
       }
       rootSeen = true;
@@ -766,6 +842,7 @@ export function validateStaticSvg(raw: Uint8Array): void {
     const seenAttrs = new Set<string>();
     let selfClosing = false;
     while (true) {
+      const beforeWs = pos;
       skipWs();
       if (pos >= n) {
         throw new AuditumError(E.INVALID_LAYER, `Malformed SVG XML: unclosed tag <${rawTag}>`);
@@ -778,6 +855,9 @@ export function validateStaticSvg(raw: Uint8Array): void {
       if (text[pos] === ">") {
         pos += 1;
         break;
+      }
+      if (pos === beforeWs) {
+        throw new AuditumError(E.INVALID_LAYER, `Malformed SVG XML: missing whitespace before attribute in <${rawTag}>`);
       }
       const attrMatch = /^([A-Za-z_][\w.:-]*)[ \t\r\n]*=[ \t\r\n]*(["'])/.exec(text.slice(pos));
       if (!attrMatch) {
@@ -795,10 +875,13 @@ export function validateStaticSvg(raw: Uint8Array): void {
         throw new AuditumError(E.INVALID_LAYER, `Unterminated SVG attribute value for ${rawAttr}`);
       }
       const rawVal = text.slice(pos, valEnd);
+      if (rawVal.includes("<")) {
+        throw new AuditumError(E.INVALID_LAYER, `Malformed SVG XML: illegal '<' in attribute ${rawAttr}`);
+      }
       pos = valEnd + 1;
 
       const aname = localXmlName(rawAttr);
-      const val = decodeXmlEntities(rawVal).trim();
+      const val = validateAndDecodeXmlEntities(rawVal).trim();
       if (aname.startsWith("on")) {
         throw new AuditumError(E.INVALID_LAYER, `Static SVG forbids event handler attribute ${aname}`);
       }
@@ -817,14 +900,14 @@ export function validateStaticSvg(raw: Uint8Array): void {
         }
       }
       if (aname === "style") {
-        checkCssStyleText(val, "style");
+        checkCssStyleText(val, "style", false);
       }
     }
 
     if (selfClosing) {
       if (stack.length === 0) rootClosed = true;
     } else {
-      stack.push(lname);
+      stack.push(rawTag);
     }
   }
 
@@ -833,44 +916,14 @@ export function validateStaticSvg(raw: Uint8Array): void {
   }
 }
 
-/**
- * Resolve effective 5-state reconstructability while keeping v1.0-draft2 embeddings backward compatible.
- */
-export function effectiveReconstructability(
-  featureRef: Partial<FeatureRef> & Record<string, unknown>,
-): FeatureReconstructability {
-  const declared = featureRef.reconstructability;
-  if (typeof declared === "string") {
-    return declared as FeatureReconstructability;
-  }
-  const dtype = featureRef.dtype;
-  const rclass = featureRef.representation_class;
-  const mime = String(featureRef.mime ?? "");
-  if (dtype === "json" || rclass === "structured_json" || isJsonMime(mime)) {
-    return "non_invertible_summary";
-  }
-  if (
-    rclass === undefined &&
-    featureRef.embedding_space !== null &&
-    typeof featureRef.embedding_space === "object"
-  ) {
-    return "non_invertible_summary";
-  }
-  return "unknown";
-}
-
-function spectralFrequencyBins(featureRef: Partial<FeatureRef>): number | undefined {
-  const spectral = featureRef.spectral;
-  if (spectral && typeof spectral.n_bins === "number" && Number.isInteger(spectral.n_bins)) {
-    return spectral.n_bins;
-  }
+function tensorFrequencyBins(featureRef: Partial<FeatureRef>): number | undefined {
   const tensor = featureRef.tensor;
   if (tensor && Array.isArray(tensor.shape) && tensor.shape.length > 0) {
     const { shape, axes } = tensor;
     if (Array.isArray(axes) && axes.length === shape.length) {
       for (let i = 0; i < axes.length; i++) {
         const ax = String(axes[i]).toLowerCase();
-        if (["freq", "mel", "bin", "band", "cqt", "chroma"].some((tok) => ax.includes(tok))) {
+        if (["frequency", "freq", "mel", "bin", "band", "cqt", "chroma"].some((tok) => ax.includes(tok))) {
           return shape[i];
         }
       }
@@ -882,14 +935,49 @@ function spectralFrequencyBins(featureRef: Partial<FeatureRef>): number | undefi
   return undefined;
 }
 
+function spectralFrequencyBins(featureRef: Partial<FeatureRef>): number | undefined {
+  const tBins = tensorFrequencyBins(featureRef);
+  if (tBins !== undefined) return tBins;
+  const spectral = featureRef.spectral;
+  if (spectral && typeof spectral.n_bins === "number" && Number.isInteger(spectral.n_bins)) {
+    return spectral.n_bins;
+  }
+  if (spectral && Array.isArray(spectral.bands_hz) && spectral.bands_hz.length > 0) {
+    return spectral.bands_hz.length;
+  }
+  return undefined;
+}
+
+function isHighResSpectral(featureRef: Partial<FeatureRef>): boolean {
+  const spectral =
+    featureRef.spectral && typeof featureRef.spectral === "object" ? featureRef.spectral : undefined;
+  if (!spectral) return false;
+  const sr = spectral.sample_rate_hz;
+  const hop = spectral.hop_samples;
+  const nBins = spectralFrequencyBins(featureRef);
+  if (
+    typeof sr === "number" &&
+    Number.isFinite(sr) &&
+    sr > 0 &&
+    typeof hop === "number" &&
+    Number.isInteger(hop) &&
+    hop > 0 &&
+    nBins !== undefined
+  ) {
+    const hopMs = (hop / sr) * 1000.0;
+    return hopMs <= 30.0 && nBins >= 32;
+  }
+  return false;
+}
+
 /**
- * Reject self-contradictory reconstructability labels and return effective classification.
+ * Resolve effective 5-state reconstructability while keeping v1.0-draft2 embeddings backward compatible.
+ * Phase-bearing complex tensors, phase-preserved spectral tensors, public-decoder codec tokens,
+ * and high-res spectral tensors NEVER downgrade to non_invertible_summary.
  */
-export function validateFeatureReconstructability(
+export function effectiveReconstructability(
   featureRef: Partial<FeatureRef> & Record<string, unknown>,
 ): FeatureReconstructability {
-  const eff = effectiveReconstructability(featureRef);
-  const declared = featureRef.reconstructability;
   const dtype = featureRef.dtype;
   const rclass = featureRef.representation_class;
   const spectral =
@@ -899,6 +987,150 @@ export function validateFeatureReconstructability(
       ? featureRef.codec_space
       : undefined;
 
+  const declared = featureRef.reconstructability;
+  if (typeof declared === "string") {
+    return declared as FeatureReconstructability;
+  }
+
+  // Never downgrade phase-bearing complex, phase-preserved spectral, or public-decoder codec tokens
+  if (typeof dtype === "string" && COMPLEX_DTYPES.has(dtype)) {
+    return "reconstructable_spectral";
+  }
+  if (spectral?.phase_preserved === true) {
+    return "reconstructable_spectral";
+  }
+  if (codecSpace?.decoder_available_publicly === true) {
+    return "invertible_codec_tokens";
+  }
+
+  const mime = String(featureRef.mime ?? "");
+  if (dtype === "json") {
+    return "non_invertible_summary";
+  }
+  if (rclass === "structured_json" && dtype === undefined && isJsonMime(mime)) {
+    return "non_invertible_summary";
+  }
+  if (dtype === undefined && rclass === undefined && isJsonMime(mime)) {
+    return "non_invertible_summary";
+  }
+  if (
+    rclass === undefined &&
+    featureRef.embedding_space !== null &&
+    typeof featureRef.embedding_space === "object" &&
+    (typeof dtype !== "string" || !COMPLEX_DTYPES.has(dtype))
+  ) {
+    return "non_invertible_summary";
+  }
+  return "unknown";
+}
+
+/**
+ * Reject contradictory feature metadata and self-contradictory reconstructability labels,
+ * returning the effective classification.
+ */
+export function validateFeatureReconstructability(
+  featureRef: Partial<FeatureRef> & Record<string, unknown>,
+): FeatureReconstructability {
+  const eff = effectiveReconstructability(featureRef);
+  const declared = featureRef.reconstructability;
+  const dtype = featureRef.dtype;
+  const rclass = featureRef.representation_class;
+  const mime = String(featureRef.mime ?? "");
+  const tensor =
+    featureRef.tensor && typeof featureRef.tensor === "object" ? featureRef.tensor : undefined;
+  const spectral =
+    featureRef.spectral && typeof featureRef.spectral === "object" ? featureRef.spectral : undefined;
+  const codecSpace =
+    featureRef.codec_space && typeof featureRef.codec_space === "object"
+      ? featureRef.codec_space
+      : undefined;
+  const embeddingSpace =
+    featureRef.embedding_space && typeof featureRef.embedding_space === "object"
+      ? featureRef.embedding_space
+      : undefined;
+
+  // 1. structured_json cannot declare numeric/binary/hex/complex dtype and must use JSON MIME
+  if (rclass === "structured_json") {
+    if (dtype !== undefined && dtype !== "json") {
+      throw new AuditumError(
+        E.INVALID_LAYER,
+        `structured_json feature contradicts declared dtype ${dtype}`,
+      );
+    }
+    if (!isJsonMime(mime)) {
+      throw new AuditumError(
+        E.INVALID_LAYER,
+        `structured_json feature requires a JSON MIME type, got ${mime}`,
+      );
+    }
+  }
+
+  // 2. embedding_space cannot use complex dtypes or contradict tensor dimensions
+  if (embeddingSpace !== undefined) {
+    if (typeof dtype === "string" && COMPLEX_DTYPES.has(dtype)) {
+      throw new AuditumError(
+        E.INVALID_LAYER,
+        `embedding_space cannot declare phase-bearing complex dtype ${dtype}`,
+      );
+    }
+    if (tensor !== undefined && Array.isArray(tensor.shape) && tensor.shape.length > 0) {
+      let dimSize: number | undefined;
+      if (Array.isArray(tensor.axes) && tensor.axes.length === tensor.shape.length) {
+        const embAxisNames = new Set([
+          "dim",
+          "dims",
+          "dimension",
+          "dimensions",
+          "embedding",
+          "embed",
+          "channel",
+          "features",
+        ]);
+        const idx = tensor.axes.findIndex((a) => embAxisNames.has(String(a).toLowerCase()));
+        dimSize = idx >= 0 ? tensor.shape[idx] : tensor.shape[tensor.shape.length - 1];
+      } else {
+        dimSize = tensor.shape[tensor.shape.length - 1];
+      }
+      if (dimSize !== embeddingSpace.dimensions) {
+        throw new AuditumError(
+          E.INVALID_LAYER,
+          `embedding_space.dimensions (${embeddingSpace.dimensions}) contradicts tensor shape [${tensor.shape.join(",")}]`,
+        );
+      }
+    }
+  }
+
+  // 3. Spectral bin count cross-check against tensor.shape frequency axis
+  if (spectral !== undefined && tensor !== undefined) {
+    const tBins = tensorFrequencyBins(featureRef);
+    if (tBins !== undefined) {
+      if (typeof spectral.n_bins === "number" && spectral.n_bins !== tBins) {
+        throw new AuditumError(
+          E.INVALID_LAYER,
+          `spectral.n_bins (${spectral.n_bins}) contradicts tensor frequency dimension (${tBins})`,
+        );
+      }
+      if (Array.isArray(spectral.bands_hz) && spectral.bands_hz.length !== tBins) {
+        throw new AuditumError(
+          E.INVALID_LAYER,
+          `spectral.bands_hz length (${spectral.bands_hz.length}) contradicts tensor frequency dimension (${tBins})`,
+        );
+      }
+    }
+  }
+  if (
+    spectral !== undefined &&
+    typeof spectral.n_bins === "number" &&
+    Array.isArray(spectral.bands_hz) &&
+    spectral.bands_hz.length !== spectral.n_bins
+  ) {
+    throw new AuditumError(
+      E.INVALID_LAYER,
+      `spectral.n_bins (${spectral.n_bins}) contradicts spectral.bands_hz length (${spectral.bands_hz.length})`,
+    );
+  }
+
+  // 4. Self-contradictory reconstructability labels
   if (declared === "non_invertible_summary" || declared === "low_res_spectral") {
     if (typeof dtype === "string" && COMPLEX_DTYPES.has(dtype)) {
       throw new AuditumError(
@@ -923,27 +1155,15 @@ export function validateFeatureReconstructability(
     }
   }
 
-  if (declared === "non_invertible_summary" && spectral !== undefined) {
-    const sr = spectral.sample_rate_hz;
-    const hop = spectral.hop_samples;
-    const nBins = spectralFrequencyBins(featureRef);
-    if (
-      typeof sr === "number" &&
-      Number.isFinite(sr) &&
-      sr > 0 &&
-      typeof hop === "number" &&
-      Number.isInteger(hop) &&
-      hop > 0 &&
-      nBins !== undefined
-    ) {
-      const hopMs = (hop / sr) * 1000.0;
-      if (hopMs <= 30.0 && nBins >= 32) {
-        throw new AuditumError(
-          E.INVALID_LAYER,
-          `High-resolution spectral feature (hop=${hopMs.toFixed(2)}ms <= 30ms, bins=${nBins} >= 32) cannot be labeled non_invertible_summary`,
-        );
-      }
-    }
+  if (declared === "non_invertible_summary" && isHighResSpectral(featureRef)) {
+    const sr = spectral!.sample_rate_hz;
+    const hop = spectral!.hop_samples!;
+    const nBins = spectralFrequencyBins(featureRef)!;
+    const hopMs = (hop / sr) * 1000.0;
+    throw new AuditumError(
+      E.INVALID_LAYER,
+      `High-resolution spectral feature (hop=${hopMs.toFixed(2)}ms <= 30ms, bins=${nBins} >= 32) cannot be labeled non_invertible_summary`,
+    );
   }
 
   return eff;

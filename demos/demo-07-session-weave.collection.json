@@ -25,7 +25,7 @@
       "genesis_id": "sha256:fb05e4961f8cb9f439f4be29be3636d89374553514a335d09bff8a6d492ebc82",
       "status": "present",
       "head_ids": [
-        "sha256:600dbcc6669440afaf58e43d112537a35c729bc9cfb8a396c2d9c5c89386f8e0"
+        "sha256:a1c4a1ec61f781f845a7aec4e3c364756976b9c772f2ba48a98d77e6a9e02c69"
       ],
       "role": "acoulogy_swarm",
       "relative_path": "demo-02-multi-mode-acoulogy.auditum"
@@ -34,7 +34,7 @@
       "genesis_id": "sha256:5476297368edab3cd6c919f33050422b26900489250e33ef76d9bd9d71ca9f24",
       "status": "present",
       "head_ids": [
-        "sha256:997d2ed816892e2bb24e412943b7aca0e91777d1e8263b149a1202434e8b2983"
+        "sha256:ed29141d87ba7f43f3cab510e512dd15300cee19cce6f6caca65a20cf449fe21"
       ],
       "role": "embedding_kinship_anchor",
       "relative_path": "demo-03-clap-embedding-kinship.auditum"
@@ -43,7 +43,7 @@
       "genesis_id": "sha256:ce73ef0ac002b80803e06eda236b8ebe75014e277e0a392019878c587d84fd9c",
       "status": "present",
       "head_ids": [
-        "sha256:b3df367ed44e296aa1251d5aa470705293501a9cb55b34f0eceab882a8bf7027"
+        "sha256:42ed6135ab7b74ce965f77b0dea959293bd364b1af7303f689c8e9b5373bb1ce"
       ],
       "role": "signed_custody_calibration",
       "relative_path": "demo-04-signed-policy-custody.auditum"
@@ -75,7 +75,7 @@
       "from_genesis_id": "sha256:e538bdaa1d0432b59c2984efba4999badd9c7ffa19d5bb7c74cccac2a940a895",
       "to_genesis_id": "sha256:fb05e4961f8cb9f439f4be29be3636d89374553514a335d09bff8a6d492ebc82",
       "from_layer_id": "sha256:9f89455152ee08243a197b02e13c3a8b02c3b721e3a058f91ea7438884557b5f",
-      "to_layer_id": "sha256:600dbcc6669440afaf58e43d112537a35c729bc9cfb8a396c2d9c5c89386f8e0",
+      "to_layer_id": "sha256:a1c4a1ec61f781f845a7aec4e3c364756976b9c772f2ba48a98d77e6a9e02c69",
       "from_time_range_ms": [
         6400,
         8600
@@ -90,8 +90,8 @@
     {
       "from_genesis_id": "sha256:fb05e4961f8cb9f439f4be29be3636d89374553514a335d09bff8a6d492ebc82",
       "to_genesis_id": "sha256:5476297368edab3cd6c919f33050422b26900489250e33ef76d9bd9d71ca9f24",
-      "from_layer_id": "sha256:0d5245fc8814e8bad19c9cc89255768b478e7ce167fbcef0d37b5fb30a5a06a6",
-      "to_layer_id": "sha256:7c36add5cfe861659bffb4321477bb83b29624d8ae31b6585d8ec6885414ee84",
+      "from_layer_id": "sha256:886af77c8e9cdb3011c2516c9261c5d1184984a1268d9e167f9938054f0ceb9f",
+      "to_layer_id": "sha256:2459dfe54306e4e34b579fb32f00d3841397803de3b1ad2f9c9a03694f540cdf",
       "from_time_range_ms": [
         0,
         10000
@@ -106,7 +106,7 @@
     {
       "from_genesis_id": "sha256:ce73ef0ac002b80803e06eda236b8ebe75014e277e0a392019878c587d84fd9c",
       "to_genesis_id": "sha256:434270b72ec99875601adab09e540e236910e0e776af0e6fcc10e9b331af2d69",
-      "from_layer_id": "sha256:31918a8da75eedf4c188c84c083f3ac4d3dd3b5e94d18d9500bb7749702ba3fb",
+      "from_layer_id": "sha256:7cc796ebe64a0725c8a357ddea768f9fafc66276067c89a0ab6ef09fe955710c",
       "to_layer_id": "sha256:636825ee3fd7e626234432785bbd8e0da31c7720de432a1b971e1f600c19cb8c",
       "relation_type": "policy_boundary_pair",
       "note": "Pairs a conformant signed capture chain with a pre-capture quiet-hours refusal under auditum.policy/1."
@@ -140,7 +140,7 @@
       "role": "sounding",
       "timestamp": "2026-12-28T09:00:00Z",
       "genesis_id": "sha256:fb05e4961f8cb9f439f4be29be3636d89374553514a335d09bff8a6d492ebc82",
-      "layer_id": "sha256:c0e739923b164fbb1383dedff4081fe5cb98c2f0ec0e4f5b7747cfa3643013e5",
+      "layer_id": "sha256:d7d99e2ae8943e227a9831c8ddce844ed7f0831edd8dc782574168a1c3c7de64",
       "summary": "Acousmatic metallic strike and harmonic wash registered with spectral tensor and reduced listening."
     },
     {
@@ -148,7 +148,7 @@
       "role": "evaluation",
       "timestamp": "2026-12-28T11:05:00Z",
       "genesis_id": "sha256:5476297368edab3cd6c919f33050422b26900489250e33ef76d9bd9d71ca9f24",
-      "layer_id": "sha256:997d2ed816892e2bb24e412943b7aca0e91777d1e8263b149a1202434e8b2983",
+      "layer_id": "sha256:ed29141d87ba7f43f3cab510e512dd15300cee19cce6f6caca65a20cf449fe21",
       "summary": "512d unit-L2 embedding validated for cross-archive cosine kinship queries."
     },
     {
@@ -156,7 +156,7 @@
       "role": "decision",
       "timestamp": "2026-12-28T14:00:15Z",
       "genesis_id": "sha256:ce73ef0ac002b80803e06eda236b8ebe75014e277e0a392019878c587d84fd9c",
-      "layer_id": "sha256:b3df367ed44e296aa1251d5aa470705293501a9cb55b34f0eceab882a8bf7027",
+      "layer_id": "sha256:42ed6135ab7b74ce965f77b0dea959293bd364b1af7303f689c8e9b5373bb1ce",
       "decision_outcome": "proceed",
       "summary": "Ed25519 custody chain and Mode B policy_constraints verified with sole-head snapshot attestation."
     },

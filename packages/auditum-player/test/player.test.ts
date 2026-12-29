@@ -9,11 +9,15 @@ import { fileURLToPath } from "node:url";
 import {
   AUDITUM_ERRORS,
   AuditumError,
+  buildAuditumEntries,
   buildEmbeddingFeature,
+  canonicalizeJcs,
+  compileListeningMarkdown,
   computeLayerId,
   locateMediaSlice,
   packAuditum,
   sha256Hex,
+  writeZipArchive,
   type AuditumCollection,
   type AuditumLayer,
 } from "@auditum/core";
@@ -1193,12 +1197,12 @@ test("v1.0-draft3 showcase demos (demo-01..demo-05) surface modeFrame, policyCon
   assert.equal(emb.embeddingSpace?.pooling, "mean_l2");
   assert.equal(emb.numericPreview.length, 64);
 
-  // demo-04: signed policy & custody chain — 4 Ed25519 sigs, Mode B conformant, media_sample cues
+  // demo-04: signed policy & custody chain — 5 Ed25519 sigs (with signed public media_release), Mode B conformant, media_sample cues
   const d4 = await openAuditumSession(readDemo("demo-04-signed-policy-custody.auditum"), {
     sourceName: "demo-04-signed-policy-custody.auditum",
   });
   assert.equal(d4.valid, true, JSON.stringify(d4.errors));
-  assert.equal(d4.signatures.filter((s) => s.valid).length, 4);
+  assert.equal(d4.signatures.filter((s) => s.valid).length, 5);
   assert.equal(d4.currentSnapshot, true);
   assert.equal(d4.policyConformance?.status, "conformant");
   assert.equal(d4.policyConformance?.checked_policies[0]?.policy_id, "custody:calibration-showcase-v1");
@@ -1218,7 +1222,7 @@ test("v1.0-draft3 showcase demos (demo-01..demo-05) surface modeFrame, policyCon
   assert.equal(d5.routeDecisions[0]?.outcome, "refuse");
   assert.equal(d5.routeDecisions[0]?.isCodedSilence, true);
   assert.ok(d5.absences.some((a) => a.category === "coded_silence"));
-  assert.equal(d5.policyConformance?.status, "unverified");
+  assert.equal(d5.policyConformance?.status, "unverified_external_policy");
 
   const quietHoursMd = fs.readFileSync(path.join(DEMOS_DIR, "quiet-hours.listening.md"), "utf8");
   const d5Verified = await openAuditumSession(d5Bytes, {
@@ -1414,7 +1418,8 @@ test("UI renders draft3 modelPasses, policyConformance, multimodal features, mul
     const d4Bytes = new Uint8Array(fs.readFileSync(path.join(DEMOS_DIR, "demo-04-signed-policy-custody.auditum")));
     await api.openBytes(d4Bytes, "demo-04-signed-policy-custody.auditum");
     assert.equal(policyPill.hidden, false);
-    assert.ok(policyPill.textContent.includes("POLICY: CONFORMANT (1)"));
+    assert.ok(policyPill.textContent.includes("POLICY CONFORMANT (1)"));
+    assert.equal(policyPill.dataset.tone, "signed");
     api.setMode("trajectory");
     assert.ok(stage.textContent.includes("custody:calibration-showcase-v1"));
     assert.ok(stage.textContent.includes("rfc3161"));
@@ -1424,9 +1429,120 @@ test("UI renders draft3 modelPasses, policyConformance, multimodal features, mul
     const d5Bytes = new Uint8Array(fs.readFileSync(path.join(DEMOS_DIR, "demo-05-playing-absence-refusal.auditum")));
     await api.openBytes(d5Bytes, "demo-05-playing-absence-refusal.auditum");
     assert.equal(policyPill.hidden, false);
-    assert.ok(policyPill.textContent.includes("POLICY: EXTERNAL (1 UNVERIFIED)"));
+    assert.ok(policyPill.textContent.includes("POLICY UNVERIFIED (1 EXTERNAL)"));
+    assert.equal(policyPill.dataset.tone, "warn");
     assert.ok(stage.textContent.includes("pre_capture_privacy_gate"));
     assert.ok(stage.textContent.includes("sovereign -> coded-silence"));
+
+    // 4b. Audit #1: POLICY PARTIAL (1 verified Mode B + 1 unverified external policy_ref) NEVER shows green conformant!
+    const polModeB = await compileListeningMarkdown(
+      '```auditum-policy-v1\n{"policy_id":"ui:mode-b","constraints":{"redaction_policy":{"allowed_projections":["full"]}}}\n```\n',
+    );
+    const polExtUnv = await compileListeningMarkdown(
+      '```auditum-policy-v1\n{"policy_id":"ui:external-unverified","constraints":{}}\n```\n',
+    );
+    const encPartial: AuditumLayer = {
+      schema: "auditum.layer/1",
+      kind: "encounter",
+      parent_ids: [],
+      created_at: "2026-12-28T16:10:00Z",
+      subject: "Partial policy UI specimen",
+      media_refs: [],
+    };
+    const gPartial = (await computeLayerId(encPartial)).id;
+    const discModeB = {
+      schema: "auditum.disclosure/1" as const,
+      audience: "research",
+      category: "policy_constraints" as const,
+      payload: polModeB.policy as unknown as Record<string, unknown>,
+    };
+    const discModeBSha = await sha256Hex(new TextEncoder().encode(canonicalizeJcs(discModeB)));
+    const partialArc = await packAuditum({
+      projection: "full",
+      profiles: ["auditum.governance/1"],
+      media: [],
+      layers: [
+        encPartial,
+        {
+          schema: "auditum.layer/1",
+          kind: "governance",
+          subtype: "policy_ref",
+          parent_ids: [gPartial],
+          created_at: "2026-12-28T16:10:01Z",
+          authority: "steward",
+          policy_id: polModeB.policy_id,
+          policy_sha256: polModeB.source_document_sha256,
+          policy_profile_sha256: polModeB.policy_profile_sha256,
+          disclosures: [`sha256:${discModeBSha}`],
+          content_included: false,
+        },
+        {
+          schema: "auditum.layer/1",
+          kind: "governance",
+          subtype: "policy_ref",
+          parent_ids: [gPartial],
+          created_at: "2026-12-28T16:10:02Z",
+          authority: "steward",
+          policy_id: polExtUnv.policy_id,
+          policy_sha256: polExtUnv.source_document_sha256,
+          policy_profile_sha256: polExtUnv.policy_profile_sha256,
+          content_included: false,
+        },
+      ],
+      disclosures: [discModeB],
+    });
+    const partialSess = await api.openBytes(partialArc, "partial-policy.auditum");
+    assert.equal(partialSess.valid, true);
+    assert.equal(partialSess.policyConformance?.status, "partial");
+    assert.equal(policyPill.hidden, false);
+    assert.ok(policyPill.textContent.includes("POLICY PARTIAL (1 CHECKED · 1 UNVERIFIED)"));
+    assert.equal(policyPill.dataset.tone, "warn");
+    assert.equal(policyPill.textContent.includes("CONFORMANT"), false);
+    api.setMode("trajectory");
+    assert.ok(stage.findAllByClass("status-partial").length === 1);
+
+    // 4c. Audit #1: POLICY VIOLATION renders red error badge when a policy is violated!
+    const polViol = await compileListeningMarkdown(
+      '```auditum-policy-v1\n{"policy_id":"ui:strict-absent","constraints":{"redaction_policy":{"allowed_projections":["absent"]}}}\n```\n',
+    );
+    const discViol = {
+      schema: "auditum.disclosure/1" as const,
+      audience: "research",
+      category: "policy_constraints" as const,
+      payload: polViol.policy as unknown as Record<string, unknown>,
+    };
+    const discViolSha = await sha256Hex(new TextEncoder().encode(canonicalizeJcs(discViol)));
+    const violBuilt = await buildAuditumEntries({
+      projection: "full",
+      profiles: ["auditum.governance/1"],
+      media: [],
+      layers: [
+        encPartial,
+        {
+          schema: "auditum.layer/1",
+          kind: "governance",
+          subtype: "policy_ref",
+          parent_ids: [gPartial],
+          created_at: "2026-12-28T16:10:01Z",
+          authority: "steward",
+          policy_id: polViol.policy_id,
+          policy_sha256: polViol.source_document_sha256,
+          policy_profile_sha256: polViol.policy_profile_sha256,
+          disclosures: [`sha256:${discViolSha}`],
+          content_included: false,
+        },
+      ],
+      disclosures: [discViol],
+    });
+    const violZip = await writeZipArchive(
+      [...violBuilt.entries.entries()].map(([p, data]) => ({ path: p, data })),
+    );
+    const violSess = await api.openBytes(violZip, "violated-policy.auditum");
+    assert.equal(violSess.valid, false);
+    assert.equal(violSess.policyConformance?.status, "non_conformant");
+    assert.equal(policyPill.hidden, false);
+    assert.ok(policyPill.textContent.includes("POLICY VIOLATION (1)"));
+    assert.equal(policyPill.dataset.tone, "error");
 
     // 5. Model substitution alert renders when requested_model_id !== model_id
     const encSub: AuditumLayer = {
@@ -1611,7 +1727,7 @@ test("dist/web static subpath bundle, importmap decoupling, sw.js v3, and live /
     const remoteDemo04 = await openRemoteAuditumSession(`${baseUrl}/demos/demo-04-signed-policy-custody.auditum`);
     assert.equal(remoteDemo04.valid, true);
     assert.equal(remoteDemo04.transport.sourceKind, "http-range");
-    assert.equal(remoteDemo04.signatures.filter((s) => s.valid).length, 4);
+    assert.equal(remoteDemo04.signatures.filter((s) => s.valid).length, 5);
     assert.equal(remoteDemo04.policyConformance?.status, "conformant");
   } finally {
     server.close();

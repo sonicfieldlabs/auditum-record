@@ -240,6 +240,7 @@ export interface SpectralDescriptor {
   hop_samples?: number;
   n_fft?: number;
   n_bins?: number;
+  bands_hz?: number[];
   freq_scale?: SpectralFreqScale;
   fmin_hz?: number;
   fmax_hz?: number;
@@ -751,6 +752,7 @@ export interface RuleOutcome {
   outcome: RuleOutcomeStatus;
   control_id?: string;
   gate?: string;
+  target_media_ids?: MediaRefId[];
 }
 
 export type RouteDecisionOutcome =
@@ -962,6 +964,8 @@ export interface PolicyConstraints {
     coded_silence_default_outcome?: Exclude<RouteDecisionOutcome, "proceed">;
     require_attributed_refusal?: boolean;
     require_coded_silence_on_violation?: boolean;
+    forbid_silent_omission?: boolean;
+    require_policy_layer_binding?: boolean;
   };
   custody_policy?: {
     require_signed_governance?: boolean;
@@ -1010,8 +1014,15 @@ export interface UnverifiedExternalPolicy {
   policy_sha256: Sha256Hex;
 }
 
+export type PolicyConformanceStatus =
+  | "conformant"
+  | "non_conformant"
+  | "partial"
+  | "unverified_external_policy"
+  | "none";
+
 export interface PolicyConformanceReport {
-  status: "conformant" | "violated" | "unverified";
+  status: PolicyConformanceStatus;
   policy_count: number;
   checked_policies: CheckedPolicySummary[];
   violations: PolicyViolation[];

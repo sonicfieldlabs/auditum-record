@@ -67,7 +67,7 @@ from .jcs import canonicalize_bytes, sha256_jcs_hex, verify_canonical_jcs
 from .manifest import SUPPORTED_PROFILES, require
 from .manifest import validate_manifest as _validate_manifest
 from .markdown import render_auditum_md
-from .policy import evaluate_policy_conformance
+from .policy import _coerce_policy, evaluate_policy_conformance
 from .schema import validate
 from .sign import (
     sign_layer_bytes,
@@ -196,17 +196,24 @@ def verify_container(
         has_policy_disclosure = any(
             d.get("category") == "policy_constraints" for d in disclosures.values()
         )
+        has_policy_ref = any(
+            l.get("kind") == "governance" and l.get("subtype") == "policy_ref"
+            for l in layers.values()
+        )
         policy_report = None
-        if policies is not None or has_policy_disclosure:
-            policy_report = evaluate_policy_conformance(
-                m,
-                layers,
-                disclosures,
-                signatures.values(),
-                policies=list(policies or ()),
-                verified_targets=verified,
-                current_snapshot=current in verified,
-            )
+        if policies is not None or has_policy_disclosure or has_policy_ref:
+            try:
+                policy_report = evaluate_policy_conformance(
+                    m,
+                    layers,
+                    disclosures,
+                    signatures.values(),
+                    policies=list(policies or ()),
+                    verified_targets=verified,
+                    current_snapshot=current in verified,
+                )
+            except ValueError as exc:
+                raise AuditumError(E.AUDITUM_E_POLICY_VIOLATION, str(exc)) from exc
             if policy_report["violations"]:
                 issues = [
                     VerificationIssue(
@@ -291,6 +298,8 @@ def authorize_export(path, context, *, limits=DEFAULT_LIMITS, **kwargs):
         _objects(container, limits),
         report.pruning,
         context,
+        verified_targets=report.verified_targets,
+        current_snapshot=report.current_snapshot,
     )
 
 
@@ -859,6 +868,7 @@ def project(
     strip_media_sha256: list[str] | None = None,
     strip_unreleased_media: bool = False,
     approved_pruning=(),
+    policies: list[Any] | None = None,
     limits: ContainerLimits = DEFAULT_LIMITS,
     external_resolvers: dict[str, list[str]] | None = None,
     media_release_layer: dict[str, Any] | None = None,
@@ -919,6 +929,45 @@ def project(
         m = container.manifest
         layers = _extract_layers(container)
         objects = _objects(container, limits)
+
+        # Preserve all governing source policies (Mode B disclosures + supplied policies) BEFORE stripping
+        preserved_policies: list[dict[str, Any]] = []
+        seen_policy_profs: set[str] = set()
+        for p_item in [*(policies or ()), *(context.get("policies") or ())]:
+            try:
+                pol_doc, prof_sha = _coerce_policy(p_item)
+            except ValueError as exc:
+                raise AuditumError(E.AUDITUM_E_POLICY_VIOLATION, str(exc)) from exc
+            if prof_sha not in seen_policy_profs:
+                seen_policy_profs.add(prof_sha)
+                preserved_policies.append(pol_doc)
+        for obj_path, obj_val in objects.items():
+            if obj_path.startswith("disclosures/") and obj_val.get("category") == "policy_constraints":
+                pol_doc, prof_sha = _coerce_policy(obj_val["payload"])
+                if prof_sha not in seen_policy_profs:
+                    seen_policy_profs.add(prof_sha)
+                    preserved_policies.append(pol_doc)
+        dest_aud = context["destination_audience"]
+        for pol_doc in preserved_policies:
+            rp = pol_doc.get("constraints", {}).get("redaction_policy", {})
+            if "allowed_projections" in rp and rp["allowed_projections"] is not None:
+                if target_projection not in set(rp["allowed_projections"]):
+                    raise AuditumError(
+                        E.AUDITUM_E_POLICY_VIOLATION,
+                        f"Target projection {target_projection!r} disallowed by policy {pol_doc['policy_id']!r}",
+                    )
+            if "denied_audiences" in rp and dest_aud in set(rp["denied_audiences"] or ()):
+                raise AuditumError(
+                    E.AUDITUM_E_POLICY_VIOLATION,
+                    f"Destination audience {dest_aud!r} denied by policy {pol_doc['policy_id']!r}",
+                )
+            if "allowed_audiences" in rp and rp["allowed_audiences"] is not None:
+                if dest_aud not in set(rp["allowed_audiences"]):
+                    raise AuditumError(
+                        E.AUDITUM_E_POLICY_VIOLATION,
+                        f"Destination audience {dest_aud!r} excluded by policy {pol_doc['policy_id']!r}",
+                    )
+
         omitted = {"disclosure": set(), "media": set(), "feature": set()}
 
         def drop(p):
@@ -964,9 +1013,16 @@ def project(
                         if not release_ok:
                             keep = False
                             break
-                    if recon == "low_res_spectral" and context.get("allow_low_res_spectral") is not True:
-                        keep = False
-                        break
+                    if recon == "low_res_spectral":
+                        if context.get("allow_low_res_spectral") is not True:
+                            keep = False
+                            break
+                        if target_projection == "absent" and context.get("waive_withheld_low_res_spectral") is not True:
+                            # Under absent projection, all audio media become absent/withheld
+                            has_audio_source = bool(bound_mids) or bool(bound_mshas)
+                            if has_audio_source:
+                                keep = False
+                                break
             if target_projection == "absent" and (
                 role == "preview" or e["media_type"].lower().startswith("audio/")
             ):
@@ -1063,7 +1119,13 @@ def project(
             signature_purpose="governance",
             include_markdown=include_markdown,
         )
-        authorize_export(root, context, limits=limits, approved_pruning=approved_pruning)
+        eff_context = dict(context)
+        if preserved_policies:
+            eff_context["policies"] = preserved_policies
+        authorize_export(root, eff_context, limits=limits, approved_pruning=approved_pruning)
+        if preserved_policies:
+            post_rep = verify(root, limits=limits, approved_pruning=approved_pruning, policies=preserved_policies)
+            post_rep.raise_if_invalid()
         if out.suffix == ".auditum":
             pack(root, out, overwrite=overwrite, limits=limits)
         else:

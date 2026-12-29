@@ -33,15 +33,15 @@
       "title": "02 · Multi-Mode Acoulogy (Spectral Tensor, Binary State & Ear Swarm)",
       "file": "demo-02-multi-mode-acoulogy.auditum",
       "kind": "archive",
-      "bytes": 454795,
-      "sha256": "e2494f49e9f0e8d32a45cf7aa4ffc5be5a709520c7e6da116697b21af7b4ad4a",
+      "bytes": 455415,
+      "sha256": "ef175583b1830643ded758e74fab32fce76061cc56987357943b86400670b3be",
       "genesis_id": "sha256:fb05e4961f8cb9f439f4be29be3636d89374553514a335d09bff8a6d492ebc82",
       "head_ids": [
-        "sha256:600dbcc6669440afaf58e43d112537a35c729bc9cfb8a396c2d9c5c89386f8e0"
+        "sha256:a1c4a1ec61f781f845a7aec4e3c364756976b9c772f2ba48a98d77e6a9e02c69"
       ],
       "projection": "full",
       "duration_ms": 10000,
-      "layers": 4,
+      "layers": 5,
       "signatures_verified": 0,
       "features": 2,
       "profiles": [
@@ -56,15 +56,15 @@
       "title": "03 · CLAP 512d Embedding & Acoustic Kinship (Non-Invertible Summary)",
       "file": "demo-03-clap-embedding-kinship.auditum",
       "kind": "archive",
-      "bytes": 359996,
-      "sha256": "7dbc8316264272caaeb78755f5a6206bd9ab88484024de0e46605754e2b7bd1c",
+      "bytes": 360617,
+      "sha256": "36bd94b4baafd269b476dd9a8ee972c9ef143e4f0174f471b081386ce464c317",
       "genesis_id": "sha256:5476297368edab3cd6c919f33050422b26900489250e33ef76d9bd9d71ca9f24",
       "head_ids": [
-        "sha256:997d2ed816892e2bb24e412943b7aca0e91777d1e8263b149a1202434e8b2983"
+        "sha256:ed29141d87ba7f43f3cab510e512dd15300cee19cce6f6caca65a20cf449fe21"
       ],
       "projection": "full",
       "duration_ms": 8000,
-      "layers": 3,
+      "layers": 4,
       "signatures_verified": 0,
       "features": 1,
       "profiles": [
@@ -79,16 +79,16 @@
       "title": "04 · Signed Policy & Custody Chain (Ed25519, auditum.policy/1 & Timestamps)",
       "file": "demo-04-signed-policy-custody.auditum",
       "kind": "archive",
-      "bytes": 362420,
-      "sha256": "5283a585832b271af96468fefdf91e43c8402e58a98c58fc4c2ed1d2889edaad",
+      "bytes": 363977,
+      "sha256": "a2d681292a89447c98bef23e8ada9794e59e9a5cf900022673b4498da085f4fb",
       "genesis_id": "sha256:ce73ef0ac002b80803e06eda236b8ebe75014e277e0a392019878c587d84fd9c",
       "head_ids": [
-        "sha256:b3df367ed44e296aa1251d5aa470705293501a9cb55b34f0eceab882a8bf7027"
+        "sha256:42ed6135ab7b74ce965f77b0dea959293bd364b1af7303f689c8e9b5373bb1ce"
       ],
       "projection": "full",
       "duration_ms": 8000,
-      "layers": 4,
-      "signatures_verified": 4,
+      "layers": 5,
+      "signatures_verified": 5,
       "features": 0,
       "profiles": [
         "auditum.governance/1"
@@ -97,7 +97,7 @@
       "policy_id": "custody:calibration-showcase-v1",
       "policy_conformance": "conformant",
       "current_snapshot": true,
-      "summary": "8s acoustic calibration tone and speech-free cadence sequence with 4 verified Ed25519 signatures + RFC 3161 timestamp metadata, Mode B compiled auditum.policy/1 disclosure, policy_layer_ids ancestor proof, and signed sole-head snapshot attestation."
+      "summary": "8s acoustic calibration tone and speech-free cadence sequence with 5 verified Ed25519 signatures + RFC 3161 timestamp metadata, public media_release, Mode B compiled auditum.policy/1 disclosure, policy_layer_ids ancestor proof, and signed sole-head snapshot attestation."
     },
     {
       "id": "demo-05-playing-absence-refusal",
@@ -134,7 +134,7 @@
       "collection_kind": "listening_score",
       "collection_id": "showcase:dawn-to-silence-score-2026",
       "bytes": 7228,
-      "sha256": "8f3efc42e10cbde1e60ce103f06c3d23ea3c3710b34fd81fbb631197e0311376",
+      "sha256": "d27d596659fc6964fbbb667bbf19a6c10736e66e50e7ca12f99dff98a054b399",
       "duration_ms": 34500,
       "members": 5,
       "summary": "Tier 2 auditum.collection/1 listening score combining sound, listening, text, and coded_silence tracks with honest surface_absence handling for a withheld member."
@@ -147,7 +147,7 @@
       "collection_kind": "session_weave",
       "collection_id": "showcase:multi-role-session-weave-2026",
       "bytes": 7880,
-      "sha256": "5dd42a50e2263ea9d2f31826ee890d35d16ab1059449e06aef2f9b435c969448",
+      "sha256": "7baea7cebc6e238d69f605b3f1976157c39e1574ede4a4aa007883f734fa46dc",
       "members": 7,
       "moves": 6,
       "ties": 4,

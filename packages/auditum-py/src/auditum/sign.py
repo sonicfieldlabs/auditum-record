@@ -171,6 +171,64 @@ def public_key_from_private(raw_private_key: bytes) -> bytes:
     )
 
 
+def sign_canonical_bytes(
+    jcs_bytes: bytes,
+    raw_private_key: bytes,
+    *,
+    signed_at: str | None = None,
+    signer_label: str | None = None,
+    signer_uri: str | None = None,
+    purpose: str | None = None,
+    timestamps: list[dict[str, Any]] | None = None,
+    ext: dict[str, dict[str, Any]] | None = None,
+) -> tuple[dict[str, Any], bytes]:
+    """Sign arbitrary canonical UTF-8 JCS bytes (e.g. a layer or unsigned collection) with Ed25519.
+
+    Returns (signature_object, canonical_signature_jcs_bytes).
+    """
+    canonical, _ = verify_canonical_jcs(jcs_bytes)
+    if not canonical:
+        raise AuditumError(AUDITUM_E_INVALID_SIGNATURE, "Signing requires canonical JCS bytes")
+    if len(raw_private_key) != 32:
+        raise ValueError(f"Ed25519 private key seed must be 32 bytes, got {len(raw_private_key)}")
+    ed25519 = _require_ed25519()
+    from cryptography.hazmat.primitives import serialization
+
+    priv = ed25519.Ed25519PrivateKey.from_private_bytes(raw_private_key)
+    raw_pub = priv.public_key().public_bytes(
+        encoding=serialization.Encoding.Raw,
+        format=serialization.PublicFormat.Raw,
+    )
+    raw_sig = priv.sign(jcs_bytes)
+
+    target_hex = hashlib.sha256(jcs_bytes).hexdigest()
+    fp = key_fingerprint(raw_pub)
+    ts = signed_at or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    sig_obj: dict[str, Any] = {
+        "schema": "auditum.signature/1",
+        "alg": "Ed25519",
+        "target_layer_id": f"sha256:{target_hex}",
+        "public_key": _b64url_encode(raw_pub),
+        "key_fingerprint": fp,
+        "signature": _b64url_encode(raw_sig),
+        "signed_at": ts,
+    }
+    if signer_label is not None:
+        sig_obj["signer_label"] = signer_label
+    if signer_uri is not None:
+        sig_obj["signer_uri"] = signer_uri
+    if purpose is not None:
+        sig_obj["purpose"] = purpose
+    if timestamps is not None:
+        sig_obj["timestamps"] = timestamps
+    if ext is not None:
+        sig_obj["ext"] = ext
+
+    validate_signature_structure(sig_obj)
+    return sig_obj, canonicalize_bytes(sig_obj)
+
+
 def sign_layer_bytes(
     layer_jcs_bytes: bytes,
     raw_private_key: bytes,
@@ -190,45 +248,18 @@ def sign_layer_bytes(
     if not canonical:
         raise AuditumError(AUDITUM_E_INVALID_SIGNATURE, "Signing requires canonical layer bytes")
     validate(layer, "layer", AUDITUM_E_INVALID_SIGNATURE)
-    if len(raw_private_key) != 32:
-        raise ValueError(f"Ed25519 private key seed must be 32 bytes, got {len(raw_private_key)}")
-    ed25519 = _require_ed25519()
-    from cryptography.hazmat.primitives import serialization
-
-    priv = ed25519.Ed25519PrivateKey.from_private_bytes(raw_private_key)
-    raw_pub = priv.public_key().public_bytes(
-        encoding=serialization.Encoding.Raw,
-        format=serialization.PublicFormat.Raw,
+    sig_obj, sig_bytes = sign_canonical_bytes(
+        layer_jcs_bytes,
+        raw_private_key,
+        signed_at=signed_at,
+        signer_label=signer_label,
+        signer_uri=signer_uri,
+        purpose=purpose,
+        timestamps=timestamps,
+        ext=ext,
     )
-    raw_sig = priv.sign(layer_jcs_bytes)
-
-    layer_hex = hashlib.sha256(layer_jcs_bytes).hexdigest()
-    fp = key_fingerprint(raw_pub)
-    ts = signed_at or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-    sig_obj: dict[str, Any] = {
-        "schema": "auditum.signature/1",
-        "alg": "Ed25519",
-        "target_layer_id": f"sha256:{layer_hex}",
-        "public_key": _b64url_encode(raw_pub),
-        "key_fingerprint": fp,
-        "signature": _b64url_encode(raw_sig),
-        "signed_at": ts,
-    }
-    if signer_label is not None:
-        sig_obj["signer_label"] = signer_label
-    if signer_uri is not None:
-        sig_obj["signer_uri"] = signer_uri
-    if purpose is not None:
-        sig_obj["purpose"] = purpose
-    if timestamps is not None:
-        sig_obj["timestamps"] = timestamps
-    if ext is not None:
-        sig_obj["ext"] = ext
-
-    sig_path = f"signatures/{layer_hex}.{fp}.sig.json"
-    validate_signature_structure(sig_obj)
-    sig_bytes = canonicalize_bytes(sig_obj)
+    layer_hex = sig_obj["target_layer_id"][7:]
+    sig_path = f"signatures/{layer_hex}.{sig_obj['key_fingerprint']}.sig.json"
     return sig_path, sig_obj, sig_bytes
 
 

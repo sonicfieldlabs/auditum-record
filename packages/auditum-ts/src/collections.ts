@@ -2,8 +2,15 @@
  * Tier 2 composable collections (auditum.collection/1): constellations, session weaves, and listening scores.
  */
 
-import { validateSignatureStructure } from "./crypto.ts";
+import {
+  computeEd25519KeyFingerprint,
+  encodeBase64Url,
+  validateSignatureStructure,
+  verifyEd25519DetachedSignature,
+  type SignLayerOptions,
+} from "./crypto.ts";
 import { AUDITUM_ERRORS as E, AuditumError } from "./errors.ts";
+import { canonicalizeJcsBytes, sha256BytesSync, sha256Hex, toOwnedBuffer } from "./jcs.ts";
 import { safeResolver } from "./manifest.ts";
 import { validate } from "./schema.ts";
 import type {
@@ -143,6 +150,88 @@ export interface ScoreEvaluation {
   coded_silence_cues: ActiveScoreCue[];
 }
 
+export function canonicalCollectionPayloadBytes(collection: AuditumCollection): Uint8Array {
+  const { signature: _sig, ...unsigned } = collection;
+  return canonicalizeJcsBytes(unsigned);
+}
+
+/**
+ * Sign an auditum.collection/1 document over the canonical JCS bytes of the document
+ * without its top-level `signature` field.
+ */
+export async function signCollectionEd25519(
+  collection: AuditumCollection,
+  privateKey: CryptoKey,
+  publicKey: CryptoKey | Uint8Array,
+  options?: SignLayerOptions,
+): Promise<{
+  collection: AuditumCollection;
+  signature: AuditumSignature;
+  digest: Sha256Hex;
+}> {
+  const { signature: _existing, ...unsigned } = collection;
+  validateCollection(unsigned);
+  const payloadBytes = canonicalizeJcsBytes(unsigned);
+  const digest = await sha256Hex(payloadBytes);
+  const rawPub =
+    publicKey instanceof Uint8Array
+      ? publicKey
+      : new Uint8Array(await crypto.subtle.exportKey("raw", publicKey));
+  if (rawPub.byteLength !== 32) {
+    throw new AuditumError(
+      E.INVALID_SIGNATURE,
+      `Ed25519 public key must be 32 bytes, got ${rawPub.byteLength}`,
+    );
+  }
+  const keyFingerprint = await computeEd25519KeyFingerprint(rawPub);
+  const sigBuf = await crypto.subtle.sign(
+    { name: "Ed25519" },
+    privateKey,
+    toOwnedBuffer(payloadBytes),
+  );
+  const sigBytes = new Uint8Array(sigBuf);
+  if (sigBytes.byteLength !== 64) {
+    throw new AuditumError(E.INVALID_SIGNATURE, `Unexpected Ed25519 signature length: ${sigBytes.byteLength}`);
+  }
+  const sigObj: AuditumSignature = {
+    schema: "auditum.signature/1",
+    alg: "Ed25519",
+    target_layer_id: `sha256:${digest}`,
+    public_key: encodeBase64Url(rawPub),
+    key_fingerprint: keyFingerprint,
+    signature: encodeBase64Url(sigBytes),
+    signed_at: options?.signedAt ?? new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
+    ...(options?.signerLabel !== undefined ? { signer_label: options.signerLabel } : {}),
+    ...(options?.signerUri !== undefined ? { signer_uri: options.signerUri } : {}),
+    ...(options?.purpose !== undefined ? { purpose: options.purpose } : {}),
+    ...(options?.timestamps !== undefined ? { timestamps: options.timestamps } : {}),
+    ...(options?.ext !== undefined ? { ext: options.ext } : {}),
+  };
+  const signed: AuditumCollection = { ...unsigned, signature: sigObj };
+  validateCollection(signed);
+  return { collection: signed, signature: sigObj, digest };
+}
+
+/**
+ * Cryptographically verify the detached Ed25519 signature bound to an auditum.collection/1
+ * document over the canonical RFC 8785 JCS bytes of the document without `signature`.
+ */
+export async function verifyCollectionSignature(doc: unknown): Promise<boolean> {
+  const col = validateCollection(doc);
+  if (col.signature === undefined) {
+    throw new AuditumError(E.INVALID_SIGNATURE, "Collection does not carry a detached signature");
+  }
+  const payloadBytes = canonicalCollectionPayloadBytes(col);
+  const ok = await verifyEd25519DetachedSignature(col.signature, payloadBytes);
+  if (!ok) {
+    throw new AuditumError(
+      E.INVALID_SIGNATURE,
+      "Invalid Ed25519 signature over canonical collection payload",
+    );
+  }
+  return true;
+}
+
 export function validateCollection(doc: unknown): AuditumCollection {
   validate(doc, "collection", E.INVALID_MANIFEST);
   const col = doc as AuditumCollection;
@@ -159,6 +248,13 @@ export function validateCollection(doc: unknown): AuditumCollection {
   }
   if (col.signature !== undefined) {
     validateSignatureStructure(col.signature);
+    const expectedTarget: Sha256Ref = `sha256:${sha256BytesSync(canonicalCollectionPayloadBytes(col))}`;
+    if (col.signature.target_layer_id !== expectedTarget) {
+      throw new AuditumError(
+        E.INVALID_SIGNATURE,
+        `Collection signature target_layer_id ${col.signature.target_layer_id} does not match canonical collection digest ${expectedTarget}`,
+      );
+    }
   }
   const memberIds = new Set<Sha256Ref>();
   const memberMeta = new Map<Sha256Ref, { status: CollectionMemberStatus; reason?: string }>();

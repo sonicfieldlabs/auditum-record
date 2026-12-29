@@ -3,6 +3,12 @@ import { validate } from "./schema.ts";
 import type { AuditumManifest, MediaEntry, ParserLimits, ZipEntryRecord } from "./types.ts";
 import { validateArchivePath, sortCanonicalArchivePaths, getCanonicalSectionRank } from "./zip.ts";
 
+export const SUPPORTED_PROFILES = [
+  "auditum.core/1",
+  "auditum.governance/1",
+  "auditum.acoulogy/1",
+] as const;
+
 export function requireValid(
   ok: unknown,
   code: AuditumErrorCode,
@@ -155,7 +161,7 @@ export function validateManifest(
   }
   validate(m, "manifest", bad);
   const profiles = new Set(m.profiles),
-    known = new Set(["auditum.core/1", "auditum.governance/1", ...(supported ?? [])]);
+    known = new Set<string>([...SUPPORTED_PROFILES, ...(supported ?? [])]);
   requireValid(
     m.required_profiles.every((x) => profiles.has(x)),
     bad,

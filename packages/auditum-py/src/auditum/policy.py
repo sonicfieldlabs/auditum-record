@@ -10,7 +10,6 @@ from typing import Any, Iterable, Mapping, Sequence
 from . import errors as E
 from .errors import AuditumError
 from .jcs import parse_json_strict, sha256_jcs_hex
-from .markdown import RULES as PROSE_SUPPRESSION_RULES
 from .schema import instant, validate
 from .tensors import effective_reconstructability
 
@@ -25,10 +24,29 @@ _CLAIM_PERMISSION_BASIS = (
     ("interpreted_allowed", "interpreted"),
     ("speculative_allowed", "speculative"),
 )
-_FENCE_OPEN_RE = re.compile(r"^```(auditum-policy-v1|listening-controls-v1)[ \t]*\r?$")
-_FENCE_CLOSE_RE = re.compile(r"^```[ \t]*\r?$")
-_COORD_RE = re.compile(r"(?:^|[^0-9.-])-?(?:[0-8]?[0-9]\.[0-9]{3,}|90\.0+)\s*,\s*-?(?:1?[0-7]?[0-9]\.[0-9]{3,}|180\.0+)")
+_FENCE_LINE_RE = re.compile(r"^([`~]{3,})([^\r\n]*)$")
+_COORD_RE = re.compile(
+    r"(?:^|[^0-9.-])-?(?:[0-8]?[0-9]\.[0-9]{3,}|90\.0+)\s*,\s*-?(?:1?[0-7]?[0-9]\.[0-9]{3,}|180\.0+)"
+)
 _ABSENT_VALUE_STATUSES = frozenset(("unknown", "withheld", "unavailable", "not_applicable"))
+_PRECISE_LOC_KEYS = frozenset(
+    ("lat", "lon", "lng", "latitude", "longitude", "latitude_deg", "longitude_deg", "gps", "coordinates", "exact_location")
+)
+_COARSEN_KEYS = ("coarsening_km", "grid_km", "radius_km", "precision_km", "uncertainty_km")
+_STRING_SCALAR_KEYS = frozenset(
+    (
+        "policy_id",
+        "id",
+        "profile_id",
+        "policy_version",
+        "version",
+        "source_grammar",
+        "source_document_sha256",
+        "coded_silence_default_outcome",
+        "max_reidentification_risk",
+    )
+)
+_SPEECH_RULE_TOKENS = ("require_speech_free", "speech_free", "speech_privacy")
 
 _EXTRACTION_KEYWORDS: dict[str, tuple[str, ...]] = {
     "speech_transcript": ("transcript", "speech_transcript", "verbatim_speech", "utterance", "asr_text"),
@@ -37,6 +55,131 @@ _EXTRACTION_KEYWORDS: dict[str, tuple[str, ...]] = {
     "affect": ("affect", "emotion", "sentiment", "mood"),
     "song_identity": ("song_id", "song_identity", "track_identity", "acoustid", "chromaprint", "music_fingerprint"),
     "exact_location": ("exact_location", "gps", "latitude", "longitude", "coordinates"),
+}
+
+_CANONICAL_CONSTRAINT_KEYS = frozenset(
+    (
+        "listening_modes",
+        "claim_permissions",
+        "forbidden_extractions",
+        "denied_tier_names",
+        "media_policy",
+        "feature_policy",
+        "redaction_policy",
+        "opacity_and_silence",
+        "custody_policy",
+    )
+)
+_CONTROLS_ALIAS_KEYS = frozenset(
+    (
+        "modes",
+        "allow_modes",
+        "allowed_modes",
+        "deny_modes",
+        "denied_modes",
+        "claims",
+        "forbid",
+        "forbidden",
+        "never_extract",
+        "denied_tiers",
+        "media",
+        "features",
+        "redaction",
+        "opacity",
+        "custody",
+    )
+)
+_TOP_KEYS_POLICY_V1 = frozenset(("policy_id", "policy_version", "constraints", "ext")) | _CANONICAL_CONSTRAINT_KEYS
+_TOP_KEYS_CONTROLS_V1 = (
+    frozenset(("policy_id", "id", "profile_id", "policy_version", "version", "constraints", "ext"))
+    | _CANONICAL_CONSTRAINT_KEYS
+    | _CONTROLS_ALIAS_KEYS
+)
+
+_ALLOWED_NESTED: dict[str, frozenset[str]] = {
+    "listening_modes": frozenset(("allow", "deny")),
+    "claim_permissions": frozenset(
+        (
+            "heard_allowed",
+            "measured_allowed",
+            "inferred_allowed",
+            "interpreted_allowed",
+            "speculative_allowed",
+            "must_include_undetermined",
+        )
+    ),
+    "media_policy": frozenset(
+        (
+            "allowed_statuses",
+            "max_window_ms",
+            "quiet_hours_utc",
+            "require_speech_free",
+            "require_media_binding",
+            "forbid_audio_previews",
+        )
+    ),
+    "media_policy_controls": frozenset(
+        (
+            "allowed_statuses",
+            "max_window_ms",
+            "quiet_hours_utc",
+            "require_speech_free",
+            "require_media_binding",
+            "forbid_audio_previews",
+            "retain_audio",
+            "speech_free",
+        )
+    ),
+    "quiet_hours_item": frozenset(("start_hour", "end_hour", "start_minute", "end_minute")),
+    "feature_policy": frozenset(
+        (
+            "max_reidentification_risk",
+            "denied_feature_kinds",
+            "max_embedding_dimensions",
+            "allowed_embedding_spaces_sha256",
+            "forbid_reconstructable_features",
+            "allow_low_res_spectral",
+        )
+    ),
+    "redaction_policy": frozenset(
+        (
+            "forbid_public_prose",
+            "isolate_categories",
+            "location_coarsening_km",
+            "allowed_projections",
+            "allowed_audiences",
+            "denied_audiences",
+        )
+    ),
+    "redaction_policy_controls": frozenset(
+        (
+            "forbid_public_prose",
+            "isolate_categories",
+            "location_coarsening_km",
+            "allowed_projections",
+            "allowed_audiences",
+            "denied_audiences",
+            "no_untyped_prose",
+        )
+    ),
+    "opacity_and_silence": frozenset(
+        (
+            "forbid_policy_prose_in_public_layers",
+            "coded_silence_default_outcome",
+            "require_attributed_refusal",
+            "require_coded_silence_on_violation",
+            "forbid_silent_omission",
+            "require_policy_layer_binding",
+        )
+    ),
+    "custody_policy": frozenset(
+        (
+            "require_signed_governance",
+            "require_signed_observations",
+            "require_snapshot_attestation",
+            "require_timestamps",
+        )
+    ),
 }
 
 
@@ -59,49 +202,6 @@ def _strip_yaml_comment(line: str) -> str:
             if idx == 0 or line[idx - 1] in (" ", "\t"):
                 return line[:idx].rstrip()
     return line.rstrip()
-
-
-def _parse_scalar(raw: str) -> Any:
-    s = raw.strip()
-    if s == "":
-        return ""
-    if (s.startswith('"') and s.endswith('"')) or (s.startswith("'") and s.endswith("'")):
-        if s.startswith('"'):
-            return parse_json_strict(s.encode("utf-8"))
-        return s[1:-1].replace("''", "'")
-    if s.startswith("[") and s.endswith("]"):
-        inner = s[1:-1].strip()
-        if not inner:
-            return []
-        try:
-            return parse_json_strict(s.encode("utf-8"))
-        except AuditumError:
-            return [_parse_scalar(part) for part in _split_inline_csv(inner)]
-    if s.startswith("{") and s.endswith("}"):
-        try:
-            return parse_json_strict(s.encode("utf-8"))
-        except AuditumError:
-            inner = s[1:-1].strip()
-            out: dict[str, Any] = {}
-            if inner:
-                for part in _split_inline_csv(inner):
-                    if ":" not in part:
-                        raise AuditumError(E.AUDITUM_E_POLICY_VIOLATION, f"Invalid inline mapping item: {part!r}")
-                    k, v = part.split(":", 1)
-                    out[str(_parse_scalar(k))] = _parse_scalar(v)
-            return out
-    low = s.lower()
-    if low == "true":
-        return True
-    if low == "false":
-        return False
-    if low in ("null", "~"):
-        return None
-    if re.fullmatch(r"-?(?:0|[1-9][0-9]*)", s):
-        return int(s)
-    if re.fullmatch(r"-?(?:0|[1-9][0-9]*)\.[0-9]+(?:[eE][+-]?[0-9]+)?", s):
-        return float(s)
-    return s
 
 
 def _split_inline_csv(text: str) -> list[str]:
@@ -129,14 +229,106 @@ def _split_inline_csv(text: str) -> list[str]:
                 depth += 1
             elif ch in "]}":
                 depth -= 1
+                if depth < 0:
+                    raise ValueError(f"Unbalanced closing delimiter in inline expression: {text!r}")
             elif ch == "," and depth == 0:
-                parts.append("".join(buf).strip())
+                part = "".join(buf).strip()
+                if not part:
+                    raise ValueError(f"Empty item in inline list/mapping: {text!r}")
+                parts.append(part)
                 buf = []
                 continue
         buf.append(ch)
-    if buf:
-        parts.append("".join(buf).strip())
+    if escaped or in_single or in_double or depth != 0:
+        raise ValueError(f"Unterminated inline expression: {text!r}")
+    tail = "".join(buf).strip()
+    if tail:
+        parts.append(tail)
+    elif parts:
+        raise ValueError(f"Trailing comma in inline expression: {text!r}")
     return parts
+
+
+def _parse_string_scalar(raw: str) -> str:
+    s = raw.strip()
+    if s.startswith('"'):
+        if len(s) < 2 or not s.endswith('"'):
+            raise ValueError(f"Unterminated double-quoted string: {raw!r}")
+        try:
+            val = parse_json_strict(s.encode("utf-8"))
+        except AuditumError as exc:
+            raise ValueError(f"Invalid double-quoted string: {raw!r}") from exc
+        if not isinstance(val, str):
+            raise ValueError(f"Expected string scalar: {raw!r}")
+        return val
+    if s.startswith("'"):
+        if len(s) < 2 or not s.endswith("'"):
+            raise ValueError(f"Unterminated single-quoted string: {raw!r}")
+        return s[1:-1].replace("''", "'")
+    if s.startswith("[") or s.startswith("{"):
+        raise ValueError(f"Expected string scalar, got collection syntax: {raw!r}")
+    return s
+
+
+def _parse_scalar(raw: str) -> Any:
+    s = raw.strip()
+    if s == "":
+        return ""
+    if s.startswith('"'):
+        if len(s) < 2 or not s.endswith('"'):
+            raise ValueError(f"Unterminated double-quoted string: {raw!r}")
+        try:
+            return parse_json_strict(s.encode("utf-8"))
+        except AuditumError as exc:
+            raise ValueError(f"Invalid double-quoted string: {raw!r}") from exc
+    if s.startswith("'"):
+        if len(s) < 2 or not s.endswith("'"):
+            raise ValueError(f"Unterminated single-quoted string: {raw!r}")
+        return s[1:-1].replace("''", "'")
+    if s.startswith("["):
+        if not s.endswith("]"):
+            raise ValueError(f"Unterminated inline list: {raw!r}")
+        inner = s[1:-1].strip()
+        if not inner:
+            return []
+        try:
+            return parse_json_strict(s.encode("utf-8"))
+        except AuditumError:
+            return [_parse_scalar(part) for part in _split_inline_csv(inner)]
+    if s.startswith("{"):
+        if not s.endswith("}"):
+            raise ValueError(f"Unterminated inline mapping: {raw!r}")
+        try:
+            return parse_json_strict(s.encode("utf-8"))
+        except AuditumError as exc:
+            if "Duplicate" in exc.message or "duplicate" in exc.message:
+                raise ValueError(exc.message) from exc
+            inner = s[1:-1].strip()
+            out: dict[str, Any] = {}
+            if inner:
+                for part in _split_inline_csv(inner):
+                    if ":" not in part:
+                        raise ValueError(f"Invalid inline mapping item: {part!r}")
+                    k_raw, v_raw = part.split(":", 1)
+                    k = _parse_string_scalar(k_raw)
+                    if not k:
+                        raise ValueError("Empty key in inline mapping")
+                    if k in out:
+                        raise ValueError(f"Duplicate key {k!r} in inline mapping")
+                    out[k] = _parse_string_scalar(v_raw) if k in _STRING_SCALAR_KEYS else _parse_scalar(v_raw)
+            return out
+    low = s.lower()
+    if low == "true":
+        return True
+    if low == "false":
+        return False
+    if low in ("null", "~"):
+        return None
+    if re.fullmatch(r"-?(?:0|[1-9][0-9]*)", s):
+        return int(s)
+    if re.fullmatch(r"-?(?:0|[1-9][0-9]*)\.[0-9]+(?:[eE][+-]?[0-9]+)?", s):
+        return float(s)
+    return s
 
 
 def _parse_yaml_block(lines: list[tuple[int, str]], start: int, min_indent: int) -> tuple[Any, int]:
@@ -154,7 +346,7 @@ def _parse_yaml_block(lines: list[tuple[int, str]], start: int, min_indent: int)
             if indent < first_indent:
                 break
             if indent > first_indent:
-                raise AuditumError(E.AUDITUM_E_POLICY_VIOLATION, f"Unexpected list indentation near {text!r}")
+                raise ValueError(f"Unexpected list indentation near {text!r}")
             if not (text.startswith("- ") or text == "-"):
                 break
             rest = text[2:].strip() if text.startswith("- ") else ""
@@ -171,7 +363,7 @@ def _parse_yaml_block(lines: list[tuple[int, str]], start: int, min_indent: int)
                 key = key.strip()
                 vraw = vraw.strip()
                 if vraw:
-                    item_obj[key] = _parse_scalar(vraw)
+                    item_obj[key] = _parse_string_scalar(vraw) if key in _STRING_SCALAR_KEYS else _parse_scalar(vraw)
                 elif idx < len(lines) and lines[idx][0] > indent + 2:
                     item_obj[key], idx = _parse_yaml_block(lines, idx, lines[idx][0])
                 else:
@@ -179,8 +371,11 @@ def _parse_yaml_block(lines: list[tuple[int, str]], start: int, min_indent: int)
                 if idx < len(lines) and lines[idx][0] > indent:
                     more, idx = _parse_yaml_block(lines, idx, lines[idx][0])
                     if not isinstance(more, dict):
-                        raise AuditumError(E.AUDITUM_E_POLICY_VIOLATION, "Expected mapping continuation in list item")
-                    item_obj.update(more)
+                        raise ValueError("Expected mapping continuation in list item")
+                    for mk, mv in more.items():
+                        if mk in item_obj:
+                            raise ValueError(f"Duplicate key {mk!r} in list item mapping")
+                        item_obj[mk] = mv
                 items.append(item_obj)
             else:
                 items.append(_parse_scalar(rest))
@@ -193,19 +388,19 @@ def _parse_yaml_block(lines: list[tuple[int, str]], start: int, min_indent: int)
         if indent < first_indent:
             break
         if indent > first_indent:
-            raise AuditumError(E.AUDITUM_E_POLICY_VIOLATION, f"Unexpected mapping indentation near {text!r}")
+            raise ValueError(f"Unexpected mapping indentation near {text!r}")
         if ":" not in text:
-            raise AuditumError(E.AUDITUM_E_POLICY_VIOLATION, f"Expected key: value line, got {text!r}")
+            raise ValueError(f"Expected key: value line, got {text!r}")
         key, _, vraw = text.partition(":")
         key = key.strip()
         if not key:
-            raise AuditumError(E.AUDITUM_E_POLICY_VIOLATION, "Empty key in policy control block")
+            raise ValueError("Empty key in policy control block")
         if key in mapping:
-            raise AuditumError(E.AUDITUM_E_POLICY_VIOLATION, f"Duplicate key {key!r} in policy control block")
+            raise ValueError(f"Duplicate key {key!r} in policy control block")
         vraw = vraw.strip()
         idx += 1
         if vraw:
-            mapping[key] = _parse_scalar(vraw)
+            mapping[key] = _parse_string_scalar(vraw) if key in _STRING_SCALAR_KEYS else _parse_scalar(vraw)
         elif idx < len(lines) and lines[idx][0] > indent:
             val, idx = _parse_yaml_block(lines, idx, lines[idx][0])
             mapping[key] = val
@@ -219,14 +414,17 @@ def _parse_control_block(block_text: str) -> dict[str, Any]:
     if not stripped:
         return {}
     if stripped.startswith("{"):
-        parsed = parse_json_strict(stripped.encode("utf-8"))
+        try:
+            parsed = parse_json_strict(stripped.encode("utf-8"))
+        except AuditumError as exc:
+            raise ValueError(f"Invalid JSON in policy control block: {exc.message}") from exc
         if not isinstance(parsed, dict):
-            raise AuditumError(E.AUDITUM_E_POLICY_VIOLATION, "Policy control JSON block must be an object")
+            raise ValueError("Policy control JSON block must be an object")
         return parsed
     tokenized: list[tuple[int, str]] = []
     for raw_line in block_text.splitlines():
         if "\t" in raw_line[: len(raw_line) - len(raw_line.lstrip(" \t"))]:
-            raise AuditumError(E.AUDITUM_E_POLICY_VIOLATION, "Tabs are not permitted for indentation in policy blocks")
+            raise ValueError("Tabs are not permitted for indentation in policy blocks")
         cleaned = _strip_yaml_comment(raw_line)
         if not cleaned.strip():
             continue
@@ -236,146 +434,220 @@ def _parse_control_block(block_text: str) -> dict[str, Any]:
         return {}
     result, next_idx = _parse_yaml_block(tokenized, 0, tokenized[0][0])
     if next_idx != len(tokenized) or not isinstance(result, dict):
-        raise AuditumError(E.AUDITUM_E_POLICY_VIOLATION, "Policy control block must parse to a top-level object")
+        raise ValueError("Policy control block must parse to a top-level object")
     return result
 
 
-def _normalize_constraints(raw_cfg: Mapping[str, Any], grammar: str) -> tuple[str | None, str | None, dict[str, Any]]:
-    pid = raw_cfg.get("policy_id") or raw_cfg.get("id") or raw_cfg.get("profile_id")
-    pver = raw_cfg.get("policy_version") or raw_cfg.get("version")
-    src = raw_cfg.get("constraints") if isinstance(raw_cfg.get("constraints"), Mapping) else raw_cfg
+def _require_list(val: Any, name: str) -> list[Any]:
+    if not isinstance(val, list):
+        raise ValueError(f"Policy field {name!r} must be a list/array, got {type(val).__name__}")
+    return list(val)
+
+
+def _require_dict(val: Any, name: str, allowed_keys: frozenset[str] | None = None) -> dict[str, Any]:
+    if not isinstance(val, Mapping):
+        raise ValueError(f"Policy field {name!r} must be an object/mapping, got {type(val).__name__}")
+    out = dict(val)
+    if allowed_keys is not None:
+        unknown = sorted(set(out.keys()) - allowed_keys)
+        if unknown:
+            raise ValueError(f"Unrecognized key(s) in policy section {name!r}: {unknown}")
+    return out
+
+
+def _normalize_constraints(raw_cfg: Mapping[str, Any], grammar: str) -> tuple[str | None, str | None, dict[str, Any], dict[str, Any] | None]:
+    is_controls = grammar == "listening-controls-v1"
+    allowed_top = _TOP_KEYS_CONTROLS_V1 if is_controls else _TOP_KEYS_POLICY_V1
+    unknown_top = sorted(set(raw_cfg.keys()) - allowed_top)
+    if unknown_top:
+        raise ValueError(f"Unrecognized top-level policy key(s): {unknown_top}")
+
+    pid = raw_cfg.get("policy_id")
+    if is_controls and pid is None:
+        pid = raw_cfg.get("id") if raw_cfg.get("id") is not None else raw_cfg.get("profile_id")
+    if pid is not None and not isinstance(pid, str):
+        raise ValueError(f"policy_id must be a string, got {type(pid).__name__}")
+
+    pver = raw_cfg.get("policy_version")
+    if is_controls and pver is None:
+        pver = raw_cfg.get("version")
+    if pver is not None and not isinstance(pver, str):
+        raise ValueError(f"policy_version must be a string, got {type(pver).__name__}")
+
+    ext_val = raw_cfg.get("ext")
+    if ext_val is not None:
+        if not isinstance(ext_val, Mapping):
+            raise ValueError("Policy ext must be an object")
+        ext_val = dict(ext_val)
+
+    if "constraints" in raw_cfg:
+        allowed_c = _CANONICAL_CONSTRAINT_KEYS | (_CONTROLS_ALIAS_KEYS if is_controls else frozenset())
+        src = _require_dict(raw_cfg["constraints"], "constraints", allowed_c)
+    else:
+        src = raw_cfg
+
     constraints: dict[str, Any] = {}
 
     # 1. listening_modes
     lm: dict[str, Any] = {}
-    raw_lm = src.get("listening_modes") if "listening_modes" in src else src.get("modes")
-    if isinstance(raw_lm, Mapping):
-        if "allow" in raw_lm:
-            lm["allow"] = list(raw_lm["allow"])
-        if "deny" in raw_lm:
-            lm["deny"] = list(raw_lm["deny"])
-    elif isinstance(raw_lm, list):
-        lm["allow"] = list(raw_lm)
-    for ak in ("allow_modes", "allowed_modes"):
-        if ak in src and isinstance(src[ak], list):
-            lm["allow"] = list(src[ak])
-    for dk in ("deny_modes", "denied_modes"):
-        if dk in src and isinstance(src[dk], list):
-            lm["deny"] = list(src[dk])
+    has_lm_key = "listening_modes" in src or (is_controls and "modes" in src)
+    if has_lm_key:
+        raw_lm = src["listening_modes"] if "listening_modes" in src else src["modes"]
+        if isinstance(raw_lm, Mapping):
+            lm_obj = _require_dict(raw_lm, "listening_modes", _ALLOWED_NESTED["listening_modes"])
+            if "allow" in lm_obj:
+                lm["allow"] = _require_list(lm_obj["allow"], "listening_modes.allow")
+            if "deny" in lm_obj:
+                lm["deny"] = _require_list(lm_obj["deny"], "listening_modes.deny")
+        elif is_controls and isinstance(raw_lm, list):
+            lm["allow"] = list(raw_lm)
+        else:
+            raise ValueError("listening_modes must be a mapping (or list of modes in listening-controls-v1)")
+    if is_controls:
+        for ak in ("allow_modes", "allowed_modes"):
+            if ak in src:
+                lm["allow"] = _require_list(src[ak], ak)
+        for dk in ("deny_modes", "denied_modes"):
+            if dk in src:
+                lm["deny"] = _require_list(src[dk], dk)
     if lm:
         constraints["listening_modes"] = lm
 
     # 2. claim_permissions
-    raw_cp = src.get("claim_permissions") if "claim_permissions" in src else src.get("claims")
-    if isinstance(raw_cp, Mapping):
-        constraints["claim_permissions"] = dict(raw_cp)
+    if "claim_permissions" in src or (is_controls and "claims" in src):
+        raw_cp = src["claim_permissions"] if "claim_permissions" in src else src["claims"]
+        cp_obj = _require_dict(raw_cp, "claim_permissions", _ALLOWED_NESTED["claim_permissions"])
+        for ck, cv in cp_obj.items():
+            if not isinstance(cv, bool):
+                raise ValueError(f"claim_permissions.{ck} must be boolean")
+        constraints["claim_permissions"] = cp_obj
 
     # 3. forbidden_extractions
-    for fk in ("forbidden_extractions", "forbid", "forbidden", "never_extract"):
-        if fk in src and isinstance(src[fk], list):
-            constraints["forbidden_extractions"] = list(src[fk])
+    for fk in ("forbidden_extractions", *(("forbid", "forbidden", "never_extract") if is_controls else ())):
+        if fk in src:
+            constraints["forbidden_extractions"] = _require_list(src[fk], fk)
             break
 
     # 4. denied_tier_names
-    for tk in ("denied_tier_names", "denied_tiers"):
-        if tk in src and isinstance(src[tk], list):
-            constraints["denied_tier_names"] = list(src[tk])
+    for tk in ("denied_tier_names", *(("denied_tiers",) if is_controls else ())):
+        if tk in src:
+            constraints["denied_tier_names"] = _require_list(src[tk], tk)
             break
 
     # 5. media_policy
-    raw_mp = src.get("media_policy") if "media_policy" in src else src.get("media")
-    if isinstance(raw_mp, Mapping):
+    if "media_policy" in src or (is_controls and "media" in src):
+        raw_mp = src["media_policy"] if "media_policy" in src else src["media"]
+        mp_obj = _require_dict(
+            raw_mp,
+            "media_policy",
+            _ALLOWED_NESTED["media_policy_controls" if is_controls else "media_policy"],
+        )
         mp: dict[str, Any] = {}
-        for k in (
-            "allowed_statuses",
-            "max_window_ms",
-            "quiet_hours_utc",
-            "require_speech_free",
-            "require_media_binding",
-            "forbid_audio_previews",
-        ):
-            if k in raw_mp:
-                mp[k] = raw_mp[k]
-        if raw_mp.get("retain_audio") is False and "allowed_statuses" not in mp:
-            mp["allowed_statuses"] = ["ephemeral_local", "withheld", "absent"]
-        if "speech_free" in raw_mp and "require_speech_free" not in mp:
-            mp["require_speech_free"] = bool(raw_mp["speech_free"])
+        if "allowed_statuses" in mp_obj:
+            mp["allowed_statuses"] = _require_list(mp_obj["allowed_statuses"], "media_policy.allowed_statuses")
+        if "max_window_ms" in mp_obj:
+            mp["max_window_ms"] = mp_obj["max_window_ms"]
+        if "quiet_hours_utc" in mp_obj:
+            qh_list = _require_list(mp_obj["quiet_hours_utc"], "media_policy.quiet_hours_utc")
+            mp["quiet_hours_utc"] = [
+                _require_dict(item, "media_policy.quiet_hours_utc[]", _ALLOWED_NESTED["quiet_hours_item"])
+                for item in qh_list
+            ]
+        for bk in ("require_speech_free", "require_media_binding", "forbid_audio_previews"):
+            if bk in mp_obj:
+                if not isinstance(mp_obj[bk], bool):
+                    raise ValueError(f"media_policy.{bk} must be boolean")
+                mp[bk] = mp_obj[bk]
+        if is_controls and "retain_audio" in mp_obj:
+            if not isinstance(mp_obj["retain_audio"], bool):
+                raise ValueError("media_policy.retain_audio must be boolean")
+            if mp_obj["retain_audio"] is False and "allowed_statuses" not in mp:
+                mp["allowed_statuses"] = ["ephemeral_local", "withheld", "absent"]
+        if is_controls and "speech_free" in mp_obj:
+            if not isinstance(mp_obj["speech_free"], bool):
+                raise ValueError("media_policy.speech_free must be boolean")
+            if "require_speech_free" not in mp:
+                mp["require_speech_free"] = mp_obj["speech_free"]
         if mp:
             constraints["media_policy"] = mp
 
     # 6. feature_policy
-    raw_fp = src.get("feature_policy") if "feature_policy" in src else src.get("features")
-    if isinstance(raw_fp, Mapping):
+    if "feature_policy" in src or (is_controls and "features" in src):
+        raw_fp = src["feature_policy"] if "feature_policy" in src else src["features"]
+        fp_obj = _require_dict(raw_fp, "feature_policy", _ALLOWED_NESTED["feature_policy"])
         fp: dict[str, Any] = {}
-        for k in (
-            "max_reidentification_risk",
-            "denied_feature_kinds",
-            "max_embedding_dimensions",
-            "allowed_embedding_spaces_sha256",
-            "forbid_reconstructable_features",
-            "allow_low_res_spectral",
-        ):
-            if k in raw_fp:
-                fp[k] = raw_fp[k]
+        if "max_reidentification_risk" in fp_obj:
+            fp["max_reidentification_risk"] = fp_obj["max_reidentification_risk"]
+        if "denied_feature_kinds" in fp_obj:
+            fp["denied_feature_kinds"] = _require_list(fp_obj["denied_feature_kinds"], "feature_policy.denied_feature_kinds")
+        if "max_embedding_dimensions" in fp_obj:
+            fp["max_embedding_dimensions"] = fp_obj["max_embedding_dimensions"]
+        if "allowed_embedding_spaces_sha256" in fp_obj:
+            fp["allowed_embedding_spaces_sha256"] = _require_list(
+                fp_obj["allowed_embedding_spaces_sha256"],
+                "feature_policy.allowed_embedding_spaces_sha256",
+            )
+        for bk in ("forbid_reconstructable_features", "allow_low_res_spectral"):
+            if bk in fp_obj:
+                if not isinstance(fp_obj[bk], bool):
+                    raise ValueError(f"feature_policy.{bk} must be boolean")
+                fp[bk] = fp_obj[bk]
         if fp:
             constraints["feature_policy"] = fp
 
     # 7. redaction_policy
-    raw_rp = src.get("redaction_policy") if "redaction_policy" in src else src.get("redaction")
-    if isinstance(raw_rp, Mapping):
+    if "redaction_policy" in src or (is_controls and "redaction" in src):
+        raw_rp = src["redaction_policy"] if "redaction_policy" in src else src["redaction"]
+        rp_obj = _require_dict(
+            raw_rp,
+            "redaction_policy",
+            _ALLOWED_NESTED["redaction_policy_controls" if is_controls else "redaction_policy"],
+        )
         rp: dict[str, Any] = {}
-        for k in (
-            "forbid_public_prose",
-            "isolate_categories",
-            "location_coarsening_km",
-            "allowed_projections",
-            "allowed_audiences",
-            "denied_audiences",
-        ):
-            if k in raw_rp:
-                rp[k] = raw_rp[k]
-        if raw_rp.get("no_untyped_prose") is True and "forbid_public_prose" not in rp:
-            rp["forbid_public_prose"] = True
+        if "forbid_public_prose" in rp_obj:
+            if not isinstance(rp_obj["forbid_public_prose"], bool):
+                raise ValueError("redaction_policy.forbid_public_prose must be boolean")
+            rp["forbid_public_prose"] = rp_obj["forbid_public_prose"]
+        if is_controls and "no_untyped_prose" in rp_obj:
+            if not isinstance(rp_obj["no_untyped_prose"], bool):
+                raise ValueError("redaction_policy.no_untyped_prose must be boolean")
+            if rp_obj["no_untyped_prose"] is True and "forbid_public_prose" not in rp:
+                rp["forbid_public_prose"] = True
+        for lk in ("isolate_categories", "allowed_projections", "allowed_audiences", "denied_audiences"):
+            if lk in rp_obj:
+                rp[lk] = _require_list(rp_obj[lk], f"redaction_policy.{lk}")
+        if "location_coarsening_km" in rp_obj:
+            rp["location_coarsening_km"] = rp_obj["location_coarsening_km"]
         if rp:
             constraints["redaction_policy"] = rp
 
     # 8. opacity_and_silence
-    raw_os = src.get("opacity_and_silence") if "opacity_and_silence" in src else src.get("opacity")
-    if isinstance(raw_os, Mapping):
-        os_obj: dict[str, Any] = {}
-        for k in (
+    if "opacity_and_silence" in src or (is_controls and "opacity" in src):
+        raw_os = src["opacity_and_silence"] if "opacity_and_silence" in src else src["opacity"]
+        os_obj = _require_dict(raw_os, "opacity_and_silence", _ALLOWED_NESTED["opacity_and_silence"])
+        for bk in (
             "forbid_policy_prose_in_public_layers",
-            "coded_silence_default_outcome",
             "require_attributed_refusal",
             "require_coded_silence_on_violation",
+            "forbid_silent_omission",
+            "require_policy_layer_binding",
         ):
-            if k in raw_os:
-                os_obj[k] = raw_os[k]
+            if bk in os_obj and not isinstance(os_obj[bk], bool):
+                raise ValueError(f"opacity_and_silence.{bk} must be boolean")
         if os_obj:
             constraints["opacity_and_silence"] = os_obj
 
     # 9. custody_policy
-    raw_cu = src.get("custody_policy") if "custody_policy" in src else src.get("custody")
-    if isinstance(raw_cu, Mapping):
-        cu: dict[str, Any] = {}
-        for k in (
-            "require_signed_governance",
-            "require_signed_observations",
-            "require_snapshot_attestation",
-            "require_timestamps",
-        ):
-            if k in raw_cu:
-                cu[k] = raw_cu[k]
-        if cu:
-            constraints["custody_policy"] = cu
+    if "custody_policy" in src or (is_controls and "custody" in src):
+        raw_cu = src["custody_policy"] if "custody_policy" in src else src["custody"]
+        cu_obj = _require_dict(raw_cu, "custody_policy", _ALLOWED_NESTED["custody_policy"])
+        for bk in cu_obj:
+            if not isinstance(cu_obj[bk], bool):
+                raise ValueError(f"custody_policy.{bk} must be boolean")
+        if cu_obj:
+            constraints["custody_policy"] = cu_obj
 
-    if grammar == "auditum-policy-v1" and isinstance(raw_cfg.get("constraints"), Mapping):
-        # Preserve unknown keys inside constraints so schema validation catches typos fail-closed.
-        for k, v in raw_cfg["constraints"].items():
-            if k not in constraints:
-                constraints[k] = v
-
-    return (str(pid) if pid is not None else None), (str(pver) if pver is not None else None), constraints
+    return pid, pver, constraints, ext_val
 
 
 def validate_policy(doc: Mapping[str, Any]) -> dict[str, Any]:
@@ -402,9 +674,9 @@ def compile_listening_markdown(
 ) -> dict[str, Any]:
     """Deterministically compile a listening Markdown document into auditum.policy/1 + profile hash.
 
-    Extracts exactly one top-level ```auditum-policy-v1 or ```listening-controls-v1 fence,
-    hashes the raw document bytes into source_document_sha256, hashes surrounding prose into
-    commitment_spans[] without ever copying personal prose into the compiled policy, and
+    Preserves exact raw UTF-8 bytes (including BOM if present) for source_document_sha256 and
+    commitment_spans[], tracks both backtick (```) and tilde (~~~) outer Markdown fences so
+    nested example fences are ignored, rejects unknown/malformed keys with ValueError, and
     returns {policy, policy_id, source_document_sha256, policy_profile_sha256}.
     """
     if isinstance(raw_markdown, bytes):
@@ -421,39 +693,46 @@ def compile_listening_markdown(
 
     source_sha = hashlib.sha256(raw_bytes).hexdigest()
 
-    # Track exact UTF-8 byte offsets of each line.
     lines = text.splitlines(keepends=True)
     matches: list[tuple[str, int, int, str]] = []
     pos = 0
-    in_other_fence = False
-    active_fence: tuple[str, int, list[str]] | None = None
+    outer_fence: tuple[str, int] | None = None  # (fence_char, fence_len)
+    active_fence: tuple[str, str, int, int, list[str]] | None = None  # (grammar, char, len, start_byte, body)
 
-    for line in lines:
+    for line_idx, line in enumerate(lines):
         line_bytes = line.encode("utf-8")
         line_start = pos
         line_end = pos + len(line_bytes)
         pos = line_end
         stripped_nl = line.rstrip("\r\n")
+        # Strip BOM only when checking whether line 0 opens a fence; preserve exact raw_bytes offsets!
+        match_line = stripped_nl[1:] if (line_idx == 0 and stripped_nl.startswith("\ufeff")) else stripped_nl
 
         if active_fence is not None:
-            if _FENCE_CLOSE_RE.fullmatch(stripped_nl):
-                grammar, open_start, body_lines = active_fence
+            grammar, fchar, flen, open_start, body_lines = active_fence
+            cm = _FENCE_LINE_RE.fullmatch(match_line)
+            if cm and cm.group(1)[0] == fchar and len(cm.group(1)) >= flen and cm.group(2).strip() == "":
                 matches.append((grammar, open_start, line_end, "".join(body_lines)))
                 active_fence = None
             else:
-                active_fence[2].append(line)
+                active_fence[4].append(line)
             continue
 
-        if in_other_fence:
-            if _FENCE_CLOSE_RE.fullmatch(stripped_nl):
-                in_other_fence = False
+        if outer_fence is not None:
+            ochar, olen = outer_fence
+            cm = _FENCE_LINE_RE.fullmatch(match_line)
+            if cm and cm.group(1)[0] == ochar and len(cm.group(1)) >= olen and cm.group(2).strip() == "":
+                outer_fence = None
             continue
 
-        m = _FENCE_OPEN_RE.fullmatch(stripped_nl)
-        if m:
-            active_fence = (m.group(1), line_start, [])
-        elif stripped_nl.startswith("```"):
-            in_other_fence = True
+        fm = _FENCE_LINE_RE.fullmatch(match_line)
+        if fm:
+            marker, info = fm.group(1), fm.group(2).strip()
+            fchar, flen = marker[0], len(marker)
+            if fchar == "`" and info in SUPPORTED_POLICY_FENCES:
+                active_fence = (info, fchar, flen, line_start, [])
+            else:
+                outer_fence = (fchar, flen)
 
     if active_fence is not None:
         raise AuditumError(E.AUDITUM_E_POLICY_VIOLATION, "Unterminated policy control fence")
@@ -470,7 +749,7 @@ def compile_listening_markdown(
 
     grammar, fence_start, fence_end, body_text = matches[0]
     parsed_cfg = _parse_control_block(body_text)
-    parsed_pid, parsed_ver, constraints = _normalize_constraints(parsed_cfg, grammar)
+    parsed_pid, parsed_ver, constraints, ext_val = _normalize_constraints(parsed_cfg, grammar)
     resolved_pid = policy_id or parsed_pid or f"policy:{source_sha[:16]}"
 
     commitment_spans: list[dict[str, Any]] = []
@@ -495,6 +774,8 @@ def compile_listening_markdown(
         policy_doc["policy_version"] = parsed_ver
     if commitment_spans:
         policy_doc["commitment_spans"] = commitment_spans
+    if ext_val is not None:
+        policy_doc["ext"] = ext_val
 
     validate_policy(policy_doc)
     profile_sha = sha256_jcs_hex(policy_doc)
@@ -525,7 +806,24 @@ def _coerce_policy(item: Any) -> tuple[dict[str, Any], str]:
     if isinstance(item, Mapping):
         if "policy" in item and isinstance(item["policy"], Mapping):
             pol = validate_policy(item["policy"])
-            return pol, sha256_jcs_hex(pol)
+            actual_profile_sha = sha256_jcs_hex(pol)
+            if "policy_profile_sha256" in item and item["policy_profile_sha256"] != actual_profile_sha:
+                raise ValueError(
+                    f"policy_profile_sha256 mismatch: wrapper has {item['policy_profile_sha256']!r}, "
+                    f"computed {actual_profile_sha!r}"
+                )
+            if "policy_id" in item and item["policy_id"] != pol["policy_id"]:
+                raise ValueError(
+                    f"policy_id mismatch: wrapper has {item['policy_id']!r}, policy has {pol['policy_id']!r}"
+                )
+            if (
+                "source_document_sha256" in item
+                and item["source_document_sha256"] != pol["source_document_sha256"]
+            ):
+                raise ValueError(
+                    "source_document_sha256 mismatch between wrapper and policy document"
+                )
+            return pol, actual_profile_sha
         pol = validate_policy(item)
         return pol, sha256_jcs_hex(pol)
     raise AuditumError(E.AUDITUM_E_POLICY_VIOLATION, f"Unsupported policy input type: {type(item).__name__}")
@@ -551,7 +849,6 @@ def _in_quiet_hours(ts: str, quiet_hours: Sequence[Mapping[str, Any]]) -> bool:
             if start_min <= cur_min < end_min:
                 return True
         else:
-            # Overnight wrap (e.g. 22:00 .. 06:00)
             if cur_min >= start_min or cur_min < end_min:
                 return True
     return False
@@ -568,6 +865,99 @@ def _event_is_absent_or_undetermined(event: Mapping[str, Any]) -> bool:
 def _matches_keywords(text: str, keywords: tuple[str, ...]) -> bool:
     low = text.lower()
     return any(kw in low for kw in keywords)
+
+
+def _is_speech_screening_rule(rule_id: str) -> bool:
+    norm = rule_id.strip().lower().replace("-", "_")
+    return any(tok in norm for tok in _SPEECH_RULE_TOKENS)
+
+
+def _decimal_places(val: int | float) -> int:
+    if isinstance(val, int):
+        return 0
+    s = f"{val:.10f}".rstrip("0")
+    if "." not in s:
+        return 0
+    return len(s.split(".", 1)[1])
+
+
+def _extract_coarsening_km(mapping: Mapping[str, Any]) -> float | None:
+    for ck in _COARSEN_KEYS:
+        v = mapping.get(ck)
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0:
+            return float(v)
+    return None
+
+
+def _has_precise_location(
+    obj: Any,
+    *,
+    allow_coarsened: bool = False,
+    min_coarsening_km: float | None = None,
+) -> bool:
+    """Detect precise un-coarsened geographic point coordinates anywhere in a dict/list/string."""
+    if isinstance(obj, str):
+        return bool(_COORD_RE.search(obj))
+    if isinstance(obj, list):
+        return any(
+            _has_precise_location(x, allow_coarsened=allow_coarsened, min_coarsening_km=min_coarsening_km)
+            for x in obj
+        )
+    if isinstance(obj, Mapping):
+        coarsened_km = _extract_coarsening_km(obj)
+        explicitly_coarsened = bool(obj.get("coarsened") is True) or (
+            coarsened_km is not None and coarsened_km > 0.0
+        )
+        meets_km = (
+            min_coarsening_km is None
+            or min_coarsening_km == 0
+            or (coarsened_km is not None and coarsened_km >= min_coarsening_km)
+        )
+        for k, v in obj.items():
+            kl = str(k).lower()
+            if kl in _PRECISE_LOC_KEYS:
+                if not allow_coarsened:
+                    return True
+                # Even when coarsening is allowed, reject un-coarsened or overly precise point coordinates
+                if not explicitly_coarsened or not meets_km:
+                    return True
+                if min_coarsening_km is not None and min_coarsening_km >= 1.0:
+                    if isinstance(v, (int, float)) and not isinstance(v, bool) and _decimal_places(v) >= 3:
+                        return True
+                    if isinstance(v, str) and _COORD_RE.search(v):
+                        return True
+            elif isinstance(v, (Mapping, list, str)):
+                if _has_precise_location(
+                    v, allow_coarsened=allow_coarsened, min_coarsening_km=min_coarsening_km
+                ):
+                    return True
+    return False
+
+
+def _resolve_sample_rate(
+    layer: Mapping[str, Any],
+    media_entries: Sequence[Mapping[str, Any]],
+    encounters: Sequence[Mapping[str, Any]],
+) -> float | None:
+    rend = layer.get("input_rendition")
+    if isinstance(rend, Mapping):
+        sr = rend.get("sample_rate_hz")
+        if isinstance(sr, (int, float)) and not isinstance(sr, bool) and sr > 0:
+            return float(sr)
+    mref = layer.get("media_ref")
+    if mref:
+        for m in media_entries:
+            if m.get("id") == mref:
+                sr = m.get("sample_rate_hz")
+                if isinstance(sr, (int, float)) and not isinstance(sr, bool) and sr > 0:
+                    return float(sr)
+    for enc in encounters:
+        app = enc.get("capture_apparatus")
+        if isinstance(app, Mapping):
+            sr = app.get("sample_rate_hz")
+            if isinstance(sr, (int, float)) and not isinstance(sr, bool) and sr > 0:
+                return float(sr)
+    return None
 
 
 class PolicyEnforcer:
@@ -587,7 +977,7 @@ class PolicyEnforcer:
         duration_ms: float | None = None,
         speech_detected: bool | None = None,
     ) -> dict[str, Any]:
-        """Gate 1 pre-capture check (quiet_hours_utc, max_window_ms, require_speech_free)."""
+        """Gate 1 pre-capture check (quiet_hours_utc, max_window_ms, require_speech_free fail-closed)."""
         violations: list[dict[str, Any]] = []
         recommended = "proceed"
         for pol, _ in self._entries:
@@ -614,16 +1004,27 @@ class PolicyEnforcer:
                     }
                 )
                 recommended = os_cfg.get("coded_silence_default_outcome", "refuse")
-            if mp.get("require_speech_free") is True and speech_detected is True:
-                violations.append(
-                    {
-                        "code": E.AUDITUM_E_POLICY_VIOLATION,
-                        "policy_id": pid,
-                        "rule": "media_policy.require_speech_free",
-                        "message": "Speech detected under require_speech_free policy",
-                    }
-                )
-                recommended = os_cfg.get("coded_silence_default_outcome", "refuse")
+            if mp.get("require_speech_free") is True:
+                if speech_detected is True:
+                    violations.append(
+                        {
+                            "code": E.AUDITUM_E_POLICY_VIOLATION,
+                            "policy_id": pid,
+                            "rule": "media_policy.require_speech_free",
+                            "message": "Speech detected under require_speech_free policy",
+                        }
+                    )
+                    recommended = os_cfg.get("coded_silence_default_outcome", "refuse")
+                elif speech_detected is None:
+                    violations.append(
+                        {
+                            "code": E.AUDITUM_E_POLICY_VIOLATION,
+                            "policy_id": pid,
+                            "rule": "media_policy.require_speech_free",
+                            "message": "Speech screening result (speech_detected=False) is required under require_speech_free policy",
+                        }
+                    )
+                    recommended = os_cfg.get("coded_silence_default_outcome", "refuse")
         return {
             "allowed": not violations,
             "violations": violations,
@@ -635,7 +1036,8 @@ class PolicyEnforcer:
         layer: Mapping[str, Any],
         *,
         layer_id: str | None = None,
-        prose_suppressed: bool = False,
+        media_entries: Sequence[Mapping[str, Any]] = (),
+        encounters: Sequence[Mapping[str, Any]] = (),
     ) -> list[dict[str, Any]]:
         """Check a single layer against all loaded policies."""
         violations: list[dict[str, Any]] = []
@@ -645,7 +1047,8 @@ class PolicyEnforcer:
                     layer,
                     pol,
                     layer_id=layer_id,
-                    prose_suppressed=prose_suppressed,
+                    media_entries=media_entries,
+                    encounters=encounters,
                 )
             )
         return violations
@@ -676,7 +1079,8 @@ def _check_layer_against_policy(
     pol: Mapping[str, Any],
     *,
     layer_id: str | None = None,
-    prose_suppressed: bool = False,
+    media_entries: Sequence[Mapping[str, Any]] = (),
+    encounters: Sequence[Mapping[str, Any]] = (),
 ) -> list[dict[str, Any]]:
     violations: list[dict[str, Any]] = []
     pid = pol["policy_id"]
@@ -694,8 +1098,30 @@ def _check_layer_against_policy(
             item["layer_id"] = layer_id
         violations.append(item)
 
+    forbid_ext = set(constraints.get("forbidden_extractions", []))
+    rp = constraints.get("redaction_policy", {})
+    isolate_cats = set(rp.get("isolate_categories", []))
+    forbid_prose = rp.get("forbid_public_prose") is True
+    coarsen_km = rp.get("location_coarsening_km")
+
+    # Public-layer exact_location / location_coarsening_km check
+    if "exact_location" in forbid_ext or "location" in isolate_cats:
+        if _has_precise_location(layer, allow_coarsened=False):
+            rule = (
+                "forbidden_extractions.exact_location"
+                if "exact_location" in forbid_ext
+                else "redaction_policy.isolate_categories.location"
+            )
+            add(rule, f"Public {kind} layer contains precise geographic coordinates")
+    elif coarsen_km is not None and coarsen_km > 0:
+        if _has_precise_location(layer, allow_coarsened=True, min_coarsening_km=float(coarsen_km)):
+            add(
+                "redaction_policy.location_coarsening_km",
+                f"Public {kind} layer carries coordinates finer than location_coarsening_km={coarsen_km}",
+            )
+
     if kind == "observation":
-        # listening_modes allow/deny
+        # listening_modes allow/deny (explicit [] allowlist denies ALL!)
         lm = constraints.get("listening_modes")
         if isinstance(lm, Mapping):
             mode_frame = layer.get("mode_frame") if isinstance(layer.get("mode_frame"), Mapping) else {}
@@ -709,11 +1135,11 @@ def _check_layer_against_policy(
                 if isinstance(x, str)
             ]
             deny_list = set(lm.get("deny", []))
-            allow_list = set(lm.get("allow", []))
             for mode_val in candidates:
                 if mode_val in deny_list:
                     add("listening_modes.deny", f"Listening mode {mode_val!r} is denied by policy {pid}")
-            if allow_list:
+            if "allow" in lm and lm["allow"] is not None:
+                allow_list = set(lm["allow"])
                 if not candidates or not any(c in allow_list for c in candidates):
                     add(
                         "listening_modes.allow",
@@ -757,14 +1183,12 @@ def _check_layer_against_policy(
                 if tier.get("name") in denied_tiers:
                     add("denied_tier_names", f"Tier name {tier.get('name')!r} is denied by policy")
 
-        # forbidden_extractions & isolate_categories
-        forbid_ext = set(constraints.get("forbidden_extractions", []))
-        isolate_cats = set(constraints.get("redaction_policy", {}).get("isolate_categories", []))
-
-        if "untyped_prose" in forbid_ext and layer.get("summary") and not prose_suppressed:
-            add("forbidden_extractions.untyped_prose", "Observation summary violates forbidden untyped_prose")
-        if constraints.get("redaction_policy", {}).get("forbid_public_prose") is True and layer.get("summary"):
-            add("redaction_policy.forbid_public_prose", "Public observation summary forbidden by redaction_policy")
+        # Prose prohibition (NEVER bypassed by Markdown no-untyped-prose!)
+        if layer.get("summary"):
+            if "untyped_prose" in forbid_ext:
+                add("forbidden_extractions.untyped_prose", "Observation summary violates forbidden untyped_prose")
+            if forbid_prose:
+                add("redaction_policy.forbid_public_prose", "Public observation summary forbidden by redaction_policy")
 
         if "raw_events" in forbid_ext:
             for tier in layer.get("tiers", []):
@@ -795,6 +1219,11 @@ def _check_layer_against_policy(
                 if any(not _event_is_absent_or_undetermined(ev) for ev in tier.get("events", [])):
                     add("forbidden_extractions.spectral_detail", f"Tier {tname!r} extracts forbidden spectral_detail")
             for ev in tier.get("events", []):
+                if ev.get("notes"):
+                    if "untyped_prose" in forbid_ext:
+                        add("forbidden_extractions.untyped_prose", f"Event {ev.get('label')!r} notes violate untyped_prose prohibition")
+                    if forbid_prose:
+                        add("redaction_policy.forbid_public_prose", f"Event {ev.get('label')!r} notes forbidden by redaction_policy")
                 if _event_is_absent_or_undetermined(ev):
                     continue
                 elabel = str(ev.get("label", ""))
@@ -805,32 +1234,66 @@ def _check_layer_against_policy(
                     add("redaction_policy.isolate_categories.biometric", f"Event {elabel!r} leaks biometric data into public tier")
                 if "identity" in isolate_cats and _matches_keywords(elabel, _EXTRACTION_KEYWORDS["speaker_identity"]):
                     add("redaction_policy.isolate_categories.identity", f"Event {elabel!r} leaks identity data into public tier")
-                if "location" in isolate_cats and (
-                    _matches_keywords(elabel, _EXTRACTION_KEYWORDS["exact_location"])
-                    or (isinstance(ev.get("value"), str) and _COORD_RE.search(ev["value"]))
-                ):
+                if "location" in isolate_cats and _matches_keywords(elabel, _EXTRACTION_KEYWORDS["exact_location"]):
                     add("redaction_policy.isolate_categories.location", f"Event {elabel!r} leaks exact location into public tier")
-                if "untyped_prose" in forbid_ext and ev.get("notes") and not prose_suppressed:
-                    add("forbidden_extractions.untyped_prose", f"Event {elabel!r} notes violate untyped_prose prohibition")
 
-        # media_policy.max_window_ms on input_rendition
+        # media_policy.max_window_ms on input_rendition (ms AND sample-based!) and media_sample events
         mp = constraints.get("media_policy", {})
-        rend = layer.get("input_rendition")
-        if isinstance(rend, Mapping) and "max_window_ms" in mp:
-            if "start_ms" in rend and "end_ms" in rend:
-                span = float(rend["end_ms"]) - float(rend["start_ms"])
-                if span > mp["max_window_ms"]:
-                    add(
-                        "media_policy.max_window_ms",
-                        f"input_rendition window {span}ms exceeds max_window_ms {mp['max_window_ms']}ms",
-                    )
+        if "max_window_ms" in mp:
+            max_win = float(mp["max_window_ms"])
+            rend = layer.get("input_rendition")
+            if isinstance(rend, Mapping):
+                if "start_ms" in rend and "end_ms" in rend:
+                    span = float(rend["end_ms"]) - float(rend["start_ms"])
+                    if span > max_win:
+                        add(
+                            "media_policy.max_window_ms",
+                            f"input_rendition window {span}ms exceeds max_window_ms {max_win}ms",
+                        )
+                if "start_sample" in rend and "end_sample" in rend:
+                    sr = _resolve_sample_rate(layer, media_entries, encounters)
+                    if sr is None:
+                        add(
+                            "media_policy.max_window_ms",
+                            "Cannot verify sample-based input_rendition against max_window_ms without sample_rate_hz",
+                        )
+                    else:
+                        span_ms = ((int(rend["end_sample"]) - int(rend["start_sample"])) / sr) * 1000.0
+                        if span_ms > max_win:
+                            add(
+                                "media_policy.max_window_ms",
+                                f"input_rendition sample window {span_ms:.3f}ms exceeds max_window_ms {max_win}ms",
+                            )
+            if layer.get("time_basis") == "media_sample":
+                sample_events = [
+                    ev
+                    for tier in layer.get("tiers", [])
+                    for ev in tier.get("events", [])
+                    if "start_sample" in ev and "end_sample" in ev
+                ]
+                if sample_events:
+                    sr = _resolve_sample_rate(layer, media_entries, encounters)
+                    if sr is None:
+                        add(
+                            "media_policy.max_window_ms",
+                            "Cannot verify media_sample event intervals against max_window_ms without sample_rate_hz",
+                        )
+                    else:
+                        for ev in sample_events:
+                            ev_ms = ((int(ev["end_sample"]) - int(ev["start_sample"])) / sr) * 1000.0
+                            if ev_ms > max_win:
+                                add(
+                                    "media_policy.max_window_ms",
+                                    f"Event {ev.get('label')!r} sample window {ev_ms:.3f}ms exceeds max_window_ms {max_win}ms",
+                                )
 
         # feature_policy + feature-level forbidden_extractions
         fp = constraints.get("feature_policy", {})
         max_reid = fp.get("max_reidentification_risk")
         denied_kinds = set(fp.get("denied_feature_kinds", []))
         max_dims = fp.get("max_embedding_dimensions")
-        allowed_spaces = set(fp.get("allowed_embedding_spaces_sha256", []))
+        has_allowed_spaces = "allowed_embedding_spaces_sha256" in fp and fp["allowed_embedding_spaces_sha256"] is not None
+        allowed_spaces = set(fp.get("allowed_embedding_spaces_sha256") or [])
         forbid_recon = fp.get("forbid_reconstructable_features") is True
         allow_low_res = fp.get("allow_low_res_spectral")
 
@@ -852,7 +1315,7 @@ def _check_layer_against_policy(
                         "feature_policy.max_embedding_dimensions",
                         f"Embedding dimensions {space['dimensions']} exceed max_embedding_dimensions {max_dims}",
                     )
-                if allowed_spaces:
+                if has_allowed_spaces:
                     space_sha = sha256_jcs_hex(dict(space))
                     if space_sha not in allowed_spaces:
                         add(
@@ -879,26 +1342,24 @@ def _check_layer_against_policy(
                     add(f"forbidden_extractions.{ext_key}", f"Feature kind {fkind!r} violates forbidden extraction {ext_key}")
 
     elif kind == "annotation":
-        forbid_ext = set(constraints.get("forbidden_extractions", []))
-        if "untyped_prose" in forbid_ext and layer.get("note") and not prose_suppressed:
-            add("forbidden_extractions.untyped_prose", "Annotation note violates untyped_prose prohibition")
-        if constraints.get("redaction_policy", {}).get("forbid_public_prose") is True and layer.get("note"):
-            add("redaction_policy.forbid_public_prose", "Public annotation note forbidden by redaction_policy")
-
-    elif kind == "encounter":
-        forbid_ext = set(constraints.get("forbidden_extractions", []))
-        env = layer.get("environment") if isinstance(layer.get("environment"), Mapping) else {}
-        if "exact_location" in forbid_ext or "location" in set(
-            constraints.get("redaction_policy", {}).get("isolate_categories", [])
-        ):
-            for field_val in env.values():
-                if isinstance(field_val, str) and _COORD_RE.search(field_val):
-                    add(
-                        "forbidden_extractions.exact_location",
-                        "Public encounter.environment contains exact coordinate pair",
-                    )
+        if layer.get("note"):
+            if "untyped_prose" in forbid_ext:
+                add("forbidden_extractions.untyped_prose", "Annotation note violates untyped_prose prohibition")
+            if forbid_prose:
+                add("redaction_policy.forbid_public_prose", "Public annotation note forbidden by redaction_policy")
 
     return violations
+
+
+def _ancestors_set(layers: Mapping[str, Mapping[str, Any]], start_id: str) -> set[str]:
+    seen: set[str] = set()
+    stack = list(layers[start_id].get("parent_ids", []))
+    while stack:
+        p = stack.pop()
+        if p not in seen and p in layers:
+            seen.add(p)
+            stack.extend(layers[p].get("parent_ids", []))
+    return seen
 
 
 def evaluate_policy_conformance(
@@ -913,41 +1374,178 @@ def evaluate_policy_conformance(
 ) -> dict[str, Any]:
     """Evaluate dual-mode policy conformance (Mode A external policies + Mode B policy_constraints disclosures).
 
-    Returns a structured dict:
-      {status, policy_count, checked_policies, violations, unverified_external_policies}.
+    Returns:
+      {
+        status: "conformant" | "partial" | "non_conformant" | "unverified_external_policy" | "none",
+        policy_count: int,
+        checked_policies: [...],
+        violations: [...],
+        unverified_external_policies: [...],
+      }
     """
     verified_set = set(verified_targets)
     sig_list = list(signatures)
-
-    # Index Mode A external policies and Mode B self-contained policy_constraints disclosures.
-    by_source_sha: dict[str, tuple[dict[str, Any], str, str]] = {}
-    by_profile_sha: dict[str, tuple[dict[str, Any], str, str]] = {}
-    active_policies: dict[str, tuple[dict[str, Any], str, str]] = {}
-
-    for item in policies:
-        pol, prof_sha = _coerce_policy(item)
-        entry = (pol, prof_sha, "external")
-        by_source_sha[pol["source_document_sha256"]] = entry
-        by_profile_sha[prof_sha] = entry
-        active_policies[prof_sha] = entry
-
-    for did, disc in sorted(disclosures.items()):
-        if disc.get("category") == "policy_constraints":
-            pol = validate_policy(disc["payload"])
-            prof_sha = sha256_jcs_hex(pol)
-            entry = (pol, prof_sha, "disclosure")
-            by_source_sha.setdefault(pol["source_document_sha256"], entry)
-            by_profile_sha.setdefault(prof_sha, entry)
-            active_policies[prof_sha] = entry
-
     violations: list[dict[str, Any]] = []
     unverified_external: list[dict[str, Any]] = []
 
-    # Check whether prose suppression rule is active in the archive.
-    prose_suppressed = False
-    has_screened_negative = False
-    has_refusal_or_route = False
+    ext_policies: list[tuple[dict[str, Any], str]] = [_coerce_policy(item) for item in policies]
+    matched_ext_indices: set[int] = set()
+
+    # Validate all policy_constraints disclosures upfront
+    disc_policies: dict[str, tuple[dict[str, Any], str]] = {}
+    for did, disc in sorted(disclosures.items()):
+        if disc.get("category") == "policy_constraints":
+            pol = validate_policy(disc["payload"])
+            disc_policies[did] = (pol, sha256_jcs_hex(pol))
+    bound_disc_ids: set[str] = set()
+
+    # Match each policy_ref layer P strictly against bound Mode B disclosures or external policies
+    # Key: (prof_sha, mode) -> (pol, prof_sha, mode, set_of_governing_policy_ref_lids)
+    matched_policies: dict[str, tuple[dict[str, Any], str, str, set[str]]] = {}
+    policy_ref_layers = [
+        (lid, layer)
+        for lid, layer in sorted(layers.items())
+        if layer.get("kind") == "governance" and layer.get("subtype") == "policy_ref"
+    ]
+
+    for lid, pl in policy_ref_layers:
+        p_id = pl["policy_id"]
+        p_sha = pl["policy_sha256"]
+        p_prof = pl.get("policy_profile_sha256")
+        matched_this = False
+
+        # 1. Check Mode B policy_constraints disclosures explicitly referenced by P.disclosures[]
+        for did in pl.get("disclosures", []):
+            if did not in disc_policies:
+                continue
+            pol, prof_sha = disc_policies[did]
+            bound_disc_ids.add(did)
+            ok_bind = True
+            if p_prof is None or prof_sha != p_prof:
+                ok_bind = False
+                violations.append(
+                    {
+                        "code": E.AUDITUM_E_POLICY_VIOLATION,
+                        "policy_id": p_id,
+                        "layer_id": lid,
+                        "rule": "policy_ref.disclosure_binding",
+                        "message": "Bound policy_constraints disclosure digest does not match policy_ref.policy_profile_sha256",
+                    }
+                )
+            if pol["source_document_sha256"] != p_sha:
+                ok_bind = False
+                violations.append(
+                    {
+                        "code": E.AUDITUM_E_POLICY_VIOLATION,
+                        "policy_id": p_id,
+                        "layer_id": lid,
+                        "rule": "policy_ref.disclosure_binding",
+                        "message": "Bound policy_constraints disclosure source_document_sha256 does not match policy_ref.policy_sha256",
+                    }
+                )
+            if pol["policy_id"] != p_id:
+                ok_bind = False
+                violations.append(
+                    {
+                        "code": E.AUDITUM_E_POLICY_VIOLATION,
+                        "policy_id": p_id,
+                        "layer_id": lid,
+                        "rule": "policy_ref.disclosure_binding",
+                        "message": "Bound policy_constraints disclosure policy_id does not match policy_ref.policy_id",
+                    }
+                )
+            if "commitment_count" in pl and pl["commitment_count"] != len(pol.get("commitment_spans", [])):
+                ok_bind = False
+                violations.append(
+                    {
+                        "code": E.AUDITUM_E_POLICY_VIOLATION,
+                        "policy_id": p_id,
+                        "layer_id": lid,
+                        "rule": "policy_ref.commitment_count",
+                        "message": "policy_ref.commitment_count does not match compiled commitment_spans length",
+                    }
+                )
+            if ok_bind:
+                matched_this = True
+                if prof_sha in matched_policies:
+                    matched_policies[prof_sha][3].add(lid)
+                else:
+                    matched_policies[prof_sha] = (pol, prof_sha, "disclosure", {lid})
+
+        # 2. Check caller-supplied external policies[] (exact policy_id + source_document_sha256 + optional policy_profile_sha256)
+        for idx, (pol, prof_sha) in enumerate(ext_policies):
+            if pol["policy_id"] == p_id and pol["source_document_sha256"] == p_sha:
+                if p_prof is not None and p_prof != prof_sha:
+                    violations.append(
+                        {
+                            "code": E.AUDITUM_E_POLICY_VIOLATION,
+                            "policy_id": p_id,
+                            "layer_id": lid,
+                            "rule": "policy_ref.policy_profile_sha256",
+                            "message": "policy_ref.policy_profile_sha256 does not match supplied external policy JCS hash",
+                        }
+                    )
+                    continue
+                if "commitment_count" in pl and pl["commitment_count"] != len(pol.get("commitment_spans", [])):
+                    violations.append(
+                        {
+                            "code": E.AUDITUM_E_POLICY_VIOLATION,
+                            "policy_id": p_id,
+                            "layer_id": lid,
+                            "rule": "policy_ref.commitment_count",
+                            "message": "policy_ref.commitment_count does not match supplied external policy commitment_spans length",
+                        }
+                    )
+                matched_ext_indices.add(idx)
+                matched_this = True
+                if prof_sha in matched_policies:
+                    matched_policies[prof_sha][3].add(lid)
+                else:
+                    matched_policies[prof_sha] = (pol, prof_sha, "external", {lid})
+
+        if not matched_this:
+            unverified_external.append(
+                {
+                    "layer_id": lid,
+                    "policy_id": p_id,
+                    "policy_sha256": p_sha,
+                }
+            )
+
+    # Reject any policy_constraints disclosure not bound to any policy_ref layer
+    for did in sorted(set(disc_policies.keys()) - bound_disc_ids):
+        pol, _ = disc_policies[did]
+        violations.append(
+            {
+                "code": E.AUDITUM_E_POLICY_VIOLATION,
+                "policy_id": pol["policy_id"],
+                "rule": "policy_ref.unbound_disclosure",
+                "message": f"policy_constraints disclosure {did} is not referenced by any policy_ref layer",
+            }
+        )
+
+    # Reject any caller-supplied external policy that matched NO policy_ref layer in the archive
+    eval_queue: list[tuple[dict[str, Any], str, str, set[str], bool]] = [
+        (pol, prof_sha, mode, gov_lids, True)
+        for prof_sha, (pol, _, mode, gov_lids) in sorted(matched_policies.items())
+    ]
+    for idx, (pol, prof_sha) in enumerate(ext_policies):
+        if idx not in matched_ext_indices:
+            violations.append(
+                {
+                    "code": E.AUDITUM_E_POLICY_VIOLATION,
+                    "policy_id": pol["policy_id"],
+                    "rule": "policy_ref.unmatched_supplied_policy",
+                    "message": f"Supplied external policy {pol['policy_id']!r} matches no policy_ref layer in archive",
+                }
+            )
+            eval_queue.append((pol, prof_sha, "external", set(), False))
+
+    # Precompute archive facts
     bound_media_ids: set[str] = set()
+    has_refusal_or_route = False
+    has_projection_receipt = False
+    has_forgetting = False
     for lid, layer in sorted(layers.items()):
         for b in layer.get("media_bindings", []):
             if isinstance(b, Mapping) and "media_id" in b:
@@ -956,90 +1554,53 @@ def evaluate_policy_conformance(
             sub = layer.get("subtype")
             if sub in ("refusal", "route_decision"):
                 has_refusal_or_route = True
-            for rule in layer.get("rules_applied", []):
-                if rule.strip(" \t\n\v\f\r").lower().replace("_", "-") in PROSE_SUPPRESSION_RULES:
-                    prose_suppressed = True
-            if sub == "policy_ref":
-                for ro in layer.get("rule_outcomes", []):
-                    if ro.get("outcome") == "screened_negative":
-                        has_screened_negative = True
-                psha = layer["policy_sha256"]
-                pprof = layer.get("policy_profile_sha256")
-                matched = by_profile_sha.get(pprof) if pprof else None
-                if matched is None:
-                    matched = by_source_sha.get(psha)
-                if matched is None:
-                    unverified_external.append(
-                        {
-                            "layer_id": lid,
-                            "policy_id": layer["policy_id"],
-                            "policy_sha256": psha,
-                        }
-                    )
-                else:
-                    pol, prof_sha, _mode = matched
-                    if psha != pol["source_document_sha256"]:
-                        violations.append(
-                            {
-                                "code": E.AUDITUM_E_POLICY_VIOLATION,
-                                "policy_id": pol["policy_id"],
-                                "layer_id": lid,
-                                "rule": "policy_ref.policy_sha256",
-                                "message": "policy_ref.policy_sha256 does not match compiled source_document_sha256",
-                            }
-                        )
-                    if pprof is not None and pprof != prof_sha:
-                        violations.append(
-                            {
-                                "code": E.AUDITUM_E_POLICY_VIOLATION,
-                                "policy_id": pol["policy_id"],
-                                "layer_id": lid,
-                                "rule": "policy_ref.policy_profile_sha256",
-                                "message": "policy_ref.policy_profile_sha256 does not match compiled policy JCS hash",
-                            }
-                        )
-                    if "commitment_count" in layer and layer["commitment_count"] != len(
-                        pol.get("commitment_spans", [])
-                    ):
-                        violations.append(
-                            {
-                                "code": E.AUDITUM_E_POLICY_VIOLATION,
-                                "policy_id": pol["policy_id"],
-                                "layer_id": lid,
-                                "rule": "policy_ref.commitment_count",
-                                "message": "policy_ref.commitment_count does not match compiled commitment_spans length",
-                            }
-                        )
+            elif sub == "projection_receipt":
+                has_projection_receipt = True
+        elif layer.get("kind") == "forgetting":
+            has_forgetting = True
 
     checked_policies: list[dict[str, Any]] = []
     encounters = [l for l in layers.values() if l.get("kind") == "encounter"]
     media_entries = manifest.get("media", [])
     entries = manifest.get("entries", {})
+    captured_media_ids = {m["id"] for m in media_entries if m.get("status") in ("embedded", "external")}
+    observation_layers = [(lid, l) for lid, l in sorted(layers.items()) if l.get("kind") == "observation"]
 
-    for prof_sha in sorted(active_policies):
-        pol, _, mode = active_policies[prof_sha]
+    for pol, prof_sha, mode, gov_lids, is_checked in eval_queue:
         pid = pol["policy_id"]
         constraints = pol.get("constraints", {})
-        checked_policies.append(
-            {
-                "policy_id": pid,
-                "source_document_sha256": pol["source_document_sha256"],
-                "policy_profile_sha256": prof_sha,
-                "mode": mode,
-            }
-        )
+        if is_checked:
+            checked_policies.append(
+                {
+                    "policy_id": pid,
+                    "source_document_sha256": pol["source_document_sha256"],
+                    "policy_profile_sha256": prof_sha,
+                    "mode": mode,
+                }
+            )
 
-        # Check every layer
+        # Linked governing policy_ref layers (matched + any linked descendant policy_ref sharing source hash)
+        linked_gov_lids = set(gov_lids)
+        for plid, player in policy_ref_layers:
+            if plid in linked_gov_lids:
+                continue
+            if player.get("policy_sha256") == pol["source_document_sha256"] and (
+                player.get("supersedes_policy_layer_id") in gov_lids
+                or bool(_ancestors_set(layers, plid) & gov_lids)
+            ):
+                linked_gov_lids.add(plid)
+
+        # Layer-level constraint checks
         for lid, layer in sorted(layers.items()):
             violations.extend(
                 _check_layer_against_policy(
                     layer,
                     pol,
                     layer_id=lid,
-                    prose_suppressed=prose_suppressed,
+                    media_entries=media_entries,
+                    encounters=encounters,
                 )
             )
-            # Check orientation_sha256 alignment if observation references a policy_ref matching this policy
             if layer.get("kind") == "observation" and "orientation_sha256" in layer:
                 for plid in layer.get("policy_layer_ids", []):
                     pl = layers.get(plid)
@@ -1055,8 +1616,11 @@ def evaluate_policy_conformance(
                                 }
                             )
 
-        # Forbidden extractions: inline_audio & song_identity soft bindings
+        # Forbidden extractions: inline_audio, song_identity soft bindings, location disclosures
         forbid_ext = set(constraints.get("forbidden_extractions", []))
+        rp = constraints.get("redaction_policy", {})
+        coarsen_km = rp.get("location_coarsening_km")
+
         if "inline_audio" in forbid_ext:
             for med in media_entries:
                 if med.get("status") == "embedded":
@@ -1081,10 +1645,10 @@ def evaluate_policy_conformance(
                             }
                         )
 
-        # media_policy checks
+        # media_policy checks (explicit [] allowlist denies ALL!)
         mp = constraints.get("media_policy", {})
-        allowed_statuses = set(mp.get("allowed_statuses", []))
-        if allowed_statuses:
+        if "allowed_statuses" in mp and mp["allowed_statuses"] is not None:
+            allowed_statuses = set(mp["allowed_statuses"])
             for med in media_entries:
                 if med.get("status") not in allowed_statuses:
                     violations.append(
@@ -1108,8 +1672,7 @@ def evaluate_policy_conformance(
                         }
                     )
         if mp.get("quiet_hours_utc"):
-            has_captured_media = any(m.get("status") in ("embedded", "external") for m in media_entries)
-            if has_captured_media:
+            if captured_media_ids:
                 for enc in encounters:
                     ts = enc.get("occurred_at") or enc.get("created_at")
                     if ts and _in_quiet_hours(ts, mp["quiet_hours_utc"]):
@@ -1121,19 +1684,63 @@ def evaluate_policy_conformance(
                                 "message": f"Captured media timestamp {ts} falls within quiet_hours_utc",
                             }
                         )
+        # Scoped speech screening (#5)
         if mp.get("require_speech_free") is True:
-            has_audio_or_obs = any(m.get("status") in ("embedded", "external") for m in media_entries) or any(
-                l.get("kind") == "observation" for l in layers.values()
-            )
-            if has_audio_or_obs and not has_screened_negative and not has_refusal_or_route:
-                violations.append(
-                    {
-                        "code": E.AUDITUM_E_POLICY_VIOLATION,
-                        "policy_id": pid,
-                        "rule": "media_policy.require_speech_free",
-                        "message": "require_speech_free requires a policy_ref rule_outcome 'screened_negative' or refusal/route_decision",
+            qualifying_outcomes = [
+                ro
+                for glid in linked_gov_lids
+                for ro in layers[glid].get("rule_outcomes", [])
+                if ro.get("outcome") == "screened_negative"
+                and ro.get("gate") == "input"
+                and _is_speech_screening_rule(str(ro.get("rule_id", "")))
+            ]
+            if captured_media_ids:
+                covered_ids = {
+                    mid
+                    for ro in qualifying_outcomes
+                    for mid in (ro.get("target_media_ids") or ())
+                }
+                missing_ids = sorted(captured_media_ids - covered_ids)
+                if missing_ids:
+                    violations.append(
+                        {
+                            "code": E.AUDITUM_E_POLICY_VIOLATION,
+                            "policy_id": pid,
+                            "rule": "media_policy.require_speech_free",
+                            "message": (
+                                "require_speech_free requires a governing policy_ref rule_outcome with "
+                                f"outcome='screened_negative', gate='input', speech rule_id, and target_media_ids covering {missing_ids}"
+                            ),
+                        }
+                    )
+            elif observation_layers:
+                obs_media_refs = {l["media_ref"] for _, l in observation_layers if "media_ref" in l}
+                if not qualifying_outcomes:
+                    violations.append(
+                        {
+                            "code": E.AUDITUM_E_POLICY_VIOLATION,
+                            "policy_id": pid,
+                            "rule": "media_policy.require_speech_free",
+                            "message": "require_speech_free requires a governing policy_ref screened_negative input rule_outcome",
+                        }
+                    )
+                elif obs_media_refs:
+                    covered_ids = {
+                        mid
+                        for ro in qualifying_outcomes
+                        for mid in (ro.get("target_media_ids") or ())
                     }
-                )
+                    missing_refs = sorted(obs_media_refs - covered_ids)
+                    if missing_refs:
+                        violations.append(
+                            {
+                                "code": E.AUDITUM_E_POLICY_VIOLATION,
+                                "policy_id": pid,
+                                "rule": "media_policy.require_speech_free",
+                                "message": f"require_speech_free target_media_ids missing observed media_refs {missing_refs}",
+                            }
+                        )
+
         if mp.get("require_media_binding") is True:
             for med in media_entries:
                 if med.get("status") in ("embedded", "external") and med["id"] not in bound_media_ids:
@@ -1157,20 +1764,21 @@ def evaluate_policy_conformance(
                         }
                     )
 
-        # redaction_policy checks
-        rp = constraints.get("redaction_policy", {})
-        allowed_proj = set(rp.get("allowed_projections", []))
-        if allowed_proj and manifest.get("projection") not in allowed_proj:
-            violations.append(
-                {
-                    "code": E.AUDITUM_E_POLICY_VIOLATION,
-                    "policy_id": pid,
-                    "rule": "redaction_policy.allowed_projections",
-                    "message": f"Projection {manifest.get('projection')!r} not in allowed_projections",
-                }
-            )
-        allowed_aud = set(rp.get("allowed_audiences", []))
-        denied_aud = set(rp.get("denied_audiences", []))
+        # redaction_policy checks (explicit [] allowlists deny ALL!)
+        if "allowed_projections" in rp and rp["allowed_projections"] is not None:
+            if manifest.get("projection") not in set(rp["allowed_projections"]):
+                violations.append(
+                    {
+                        "code": E.AUDITUM_E_POLICY_VIOLATION,
+                        "policy_id": pid,
+                        "rule": "redaction_policy.allowed_projections",
+                        "message": f"Projection {manifest.get('projection')!r} not in allowed_projections",
+                    }
+                )
+        has_allowed_aud = "allowed_audiences" in rp and rp["allowed_audiences"] is not None
+        allowed_aud = set(rp.get("allowed_audiences") or [])
+        denied_aud = set(rp.get("denied_audiences") or [])
+
         for did, disc in sorted(disclosures.items()):
             aud = disc.get("audience")
             if aud in denied_aud:
@@ -1182,7 +1790,7 @@ def evaluate_policy_conformance(
                         "message": f"Disclosure {did} targets denied audience {aud!r}",
                     }
                 )
-            if allowed_aud and aud not in allowed_aud:
+            if has_allowed_aud and aud not in allowed_aud:
                 violations.append(
                     {
                         "code": E.AUDITUM_E_POLICY_VIOLATION,
@@ -1209,6 +1817,34 @@ def evaluate_policy_conformance(
                         "message": f"Disclosure {did} stores forbidden transcript category",
                     }
                 )
+            if disc.get("category") == "location":
+                if "exact_location" in forbid_ext:
+                    if _has_precise_location(
+                        disc.get("payload"),
+                        allow_coarsened=True,
+                        min_coarsening_km=float(coarsen_km) if coarsen_km is not None else 0.001,
+                    ):
+                        violations.append(
+                            {
+                                "code": E.AUDITUM_E_POLICY_VIOLATION,
+                                "policy_id": pid,
+                                "rule": "forbidden_extractions.exact_location",
+                                "message": f"Location disclosure {did} carries un-coarsened precise coordinates",
+                            }
+                        )
+                elif coarsen_km is not None and coarsen_km > 0:
+                    if _has_precise_location(
+                        disc.get("payload"), allow_coarsened=True, min_coarsening_km=float(coarsen_km)
+                    ):
+                        violations.append(
+                            {
+                                "code": E.AUDITUM_E_POLICY_VIOLATION,
+                                "policy_id": pid,
+                                "rule": "redaction_policy.location_coarsening_km",
+                                "message": f"Location disclosure {did} exceeds location_coarsening_km={coarsen_km} precision",
+                            }
+                        )
+
         for lid, layer in sorted(layers.items()):
             if layer.get("kind") == "governance" and layer.get("subtype") == "media_release":
                 for rel in layer.get("media_releases", []):
@@ -1225,7 +1861,7 @@ def evaluate_policy_conformance(
                                 "message": f"media_release grants denied audience {aud!r}",
                             }
                         )
-                    if allowed_aud and aud not in allowed_aud:
+                    if has_allowed_aud and aud not in allowed_aud:
                         violations.append(
                             {
                                 "code": E.AUDITUM_E_POLICY_VIOLATION,
@@ -1236,18 +1872,83 @@ def evaluate_policy_conformance(
                             }
                         )
 
-        # opacity_and_silence checks
+        # opacity_and_silence checks (#7)
         os_cfg = constraints.get("opacity_and_silence", {})
         if os_cfg.get("require_attributed_refusal") is True:
-            if any(m.get("absence_kind") == "refused" for m in media_entries) and not has_refusal_or_route:
+            needs_refusal = (
+                any(
+                    m.get("status") in ("withheld", "absent") and m.get("absence_kind") != "non_audio"
+                    for m in media_entries
+                )
+                or any(
+                    isinstance(enc.get("media_absence"), Mapping)
+                    and enc["media_absence"].get("absence_kind") == "refused"
+                    for enc in encounters
+                )
+                or any(
+                    ev.get("value_status") == "withheld"
+                    for _, obs in observation_layers
+                    for tier in obs.get("tiers", [])
+                    for ev in tier.get("events", [])
+                )
+            )
+            if needs_refusal and not has_refusal_or_route:
                 violations.append(
                     {
                         "code": E.AUDITUM_E_POLICY_VIOLATION,
                         "policy_id": pid,
                         "rule": "opacity_and_silence.require_attributed_refusal",
-                        "message": "Refused media requires a governance refusal or route_decision layer",
+                        "message": "Withheld/absent media or withheld event requires an attributed governance refusal or route_decision layer",
                     }
                 )
+
+        if os_cfg.get("forbid_silent_omission") is True:
+            for lid, obs in observation_layers:
+                for tier in obs.get("tiers", []):
+                    for ev in tier.get("events", []):
+                        vs = ev.get("value_status")
+                        if vs is not None and vs != "known" and not ev.get("absence_reason"):
+                            violations.append(
+                                {
+                                    "code": E.AUDITUM_E_POLICY_VIOLATION,
+                                    "policy_id": pid,
+                                    "layer_id": lid,
+                                    "rule": "opacity_and_silence.forbid_silent_omission",
+                                    "message": f"Event {ev.get('label')!r} with value_status={vs!r} lacks absence_reason",
+                                }
+                            )
+            has_unaccounted_omission = (
+                manifest.get("projection") in ("redacted", "thin", "absent")
+                and any(
+                    m.get("status") == "withheld" or m.get("absence_kind") == "unavailable"
+                    for m in media_entries
+                )
+                and not (has_projection_receipt or has_forgetting or has_refusal_or_route)
+            )
+            if has_unaccounted_omission:
+                violations.append(
+                    {
+                        "code": E.AUDITUM_E_POLICY_VIOLATION,
+                        "policy_id": pid,
+                        "rule": "opacity_and_silence.forbid_silent_omission",
+                        "message": "Projected archive omits media/artifacts without a projection_receipt, forgetting, or refusal layer",
+                    }
+                )
+
+        if os_cfg.get("require_policy_layer_binding") is True:
+            for lid, layer in sorted(layers.items()):
+                if layer.get("kind") in ("observation", "derivation", "annotation"):
+                    plids = set(layer.get("policy_layer_ids") or ())
+                    if not (plids & linked_gov_lids):
+                        violations.append(
+                            {
+                                "code": E.AUDITUM_E_POLICY_VIOLATION,
+                                "policy_id": pid,
+                                "layer_id": lid,
+                                "rule": "opacity_and_silence.require_policy_layer_binding",
+                                "message": f"{layer['kind']} layer {lid} must declare policy_layer_ids referencing governing policy_ref",
+                            }
+                        )
 
         # custody_policy checks
         cu = constraints.get("custody_policy", {})
@@ -1296,11 +1997,15 @@ def evaluate_policy_conformance(
                 )
 
     if violations:
-        status = "violated"
-    elif checked_policies:
+        status = "non_conformant"
+    elif checked_policies and not unverified_external:
         status = "conformant"
+    elif checked_policies and unverified_external:
+        status = "partial"
+    elif not checked_policies and unverified_external:
+        status = "unverified_external_policy"
     else:
-        status = "unverified"
+        status = "none"
 
     return {
         "status": status,

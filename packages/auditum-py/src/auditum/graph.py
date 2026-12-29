@@ -243,18 +243,31 @@ def _validate_acoulogy_ext(acoulogy_obj, layers, pl, known_feature_shas, pf):
             src = edge["from_layer_id"]
             dst = edge["to_layer_id"]
             require(src != dst, BAD, "acoulogy influence_edge cannot self-reference")
-            require(
-                (src in layers or src in pl) and (dst in layers or dst in pl),
-                BAD,
-                "acoulogy influence_edge references unknown layer",
-            )
-            if src in layers and dst in layers:
+            if ens["kind"] == "ear_swarm":
+                require(
+                    src in layers and dst in layers,
+                    BAD,
+                    "acoulogy ear_swarm influence_edge endpoints must both be present layers",
+                )
                 require(
                     src in ancestors(layers, dst),
                     BAD,
                     "acoulogy ear_swarm influence_edge must follow causal DAG ancestry",
                 )
-            verified_edges += 1
+                verified_edges += 1
+            else:
+                require(
+                    (src in layers or src in pl) and (dst in layers or dst in pl),
+                    BAD,
+                    "acoulogy influence_edge references unknown layer",
+                )
+                if src in layers and dst in layers:
+                    require(
+                        src in ancestors(layers, dst),
+                        BAD,
+                        "acoulogy influence_edge must follow causal DAG ancestry",
+                    )
+                    verified_edges += 1
         if ens["kind"] == "ear_swarm":
             require(
                 verified_edges >= 1,
@@ -395,6 +408,7 @@ def check_graph(
         plids = l.get("policy_layer_ids", [])
         if plids:
             past = get_ancestors(lid)
+            present_cited_policies = []
             for pid in plids:
                 require(pid != lid, POL, "policy_layer_ids cannot self-reference")
                 if pid in layers:
@@ -410,15 +424,16 @@ def check_graph(
                         POL,
                         "policy_layer_ids must reference a governance policy_ref layer",
                     )
-                    if kind == "observation" and "orientation_sha256" in l:
-                        require(
-                            l["orientation_sha256"] == target_pol["policy_sha256"],
-                            POL,
-                            "observation.orientation_sha256 must match ancestor policy_ref.policy_sha256",
-                        )
+                    present_cited_policies.append(target_pol)
                 else:
                     require(pid in pl, POL, "policy_layer_ids references missing policy layer")
                     dependent |= pid in ledger_layers
+            if kind == "observation" and "orientation_sha256" in l and present_cited_policies:
+                require(
+                    all(l["orientation_sha256"] == tp["policy_sha256"] for tp in present_cited_policies),
+                    POL,
+                    "observation.orientation_sha256 must match every present cited ancestor policy_ref.policy_sha256",
+                )
         elif kind == "observation" and "orientation_sha256" in l:
             past = get_ancestors(lid)
             anc_policy_refs = [
@@ -829,6 +844,12 @@ def check_context(ctx):
                 DENY,
                 "Invalid host list",
             )
+    if "policies" in ctx:
+        require(
+            isinstance(ctx["policies"], (list, tuple)),
+            DENY,
+            "ExportContext.policies must be a list of policies",
+        )
     require(
         not set(ctx.get("approved_receipts", [])).intersection(ctx.get("rejected_receipts", [])),
         DENY,
@@ -870,7 +891,11 @@ def active(layers, genesis, digest, ctx):
     )
 
 
-def authorize(m, layers, objects, state, ctx):
+def authorize(
+    m, layers, objects, state, ctx, *, verified_targets=(), current_snapshot=False
+):
+    from .policy import _coerce_policy, evaluate_policy_conformance
+
     check_context(ctx)
     require(
         state == "intact"
@@ -882,6 +907,77 @@ def authorize(m, layers, objects, state, ctx):
     media_map = {d["id"]: d for d in m["media"]}
     bindings = _all_media_bindings(layers)
     feat_refs = _feature_refs_by_path(m, layers)
+    restricted_media_ids = {
+        mid
+        for mid, d in media_map.items()
+        if d["status"] in ("withheld", "ephemeral_local", "absent")
+        and d.get("absence_kind") != "non_audio"
+    }
+    restricted_media_shas = set()
+    for mid in restricted_media_ids:
+        if media_map[mid].get("sha256"):
+            restricted_media_shas.add(media_map[mid]["sha256"])
+        if mid in bindings:
+            restricted_media_shas.add(bindings[mid]["sha256"])
+
+    # Enforce governing policies (Mode B policy_constraints disclosures + ExportContext.policies)
+    disclosures_map = {
+        "sha256:" + p.split("/")[-1][:-5]: obj
+        for p, obj in objects.items()
+        if p.startswith("disclosures/") and p.endswith(".json")
+    }
+    signatures_list = [obj for p, obj in objects.items() if p.startswith("signatures/")]
+    ctx_policies = list(ctx.get("policies") or ())
+    has_mode_b = any(d.get("category") == "policy_constraints" for d in disclosures_map.values())
+    if ctx_policies or has_mode_b:
+        pol_report = evaluate_policy_conformance(
+            m,
+            layers,
+            disclosures_map,
+            signatures_list,
+            policies=ctx_policies,
+            verified_targets=verified_targets,
+            current_snapshot=current_snapshot,
+        )
+        if pol_report["violations"]:
+            first_v = pol_report["violations"][0]
+            raise E.AuditumError(POL, first_v["message"], path=first_v.get("layer_id"))
+
+        # Check destination_audience and manifest.projection against every governing policy
+        governing_docs = []
+        seen_profs = set()
+        for item in ctx_policies:
+            pol_doc, prof_sha = _coerce_policy(item)
+            if prof_sha not in seen_profs:
+                seen_profs.add(prof_sha)
+                governing_docs.append(pol_doc)
+        for disc in disclosures_map.values():
+            if disc.get("category") == "policy_constraints":
+                pol_doc, prof_sha = _coerce_policy(disc["payload"])
+                if prof_sha not in seen_profs:
+                    seen_profs.add(prof_sha)
+                    governing_docs.append(pol_doc)
+        dest_aud = ctx["destination_audience"]
+        for pol_doc in governing_docs:
+            rp = pol_doc.get("constraints", {}).get("redaction_policy", {})
+            if "denied_audiences" in rp and dest_aud in set(rp["denied_audiences"] or ()):
+                raise E.AuditumError(
+                    POL,
+                    f"Destination audience {dest_aud!r} denied by policy {pol_doc['policy_id']!r}",
+                )
+            if "allowed_audiences" in rp and rp["allowed_audiences"] is not None:
+                if dest_aud not in set(rp["allowed_audiences"]):
+                    raise E.AuditumError(
+                        POL,
+                        f"Destination audience {dest_aud!r} excluded by policy {pol_doc['policy_id']!r} allowed_audiences",
+                    )
+            if "allowed_projections" in rp and rp["allowed_projections"] is not None:
+                if m["projection"] not in set(rp["allowed_projections"]):
+                    raise E.AuditumError(
+                        POL,
+                        f"Projection {m['projection']!r} excluded by policy {pol_doc['policy_id']!r} allowed_projections",
+                    )
+
     for d in m["media"]:
         if d["status"] == "embedded":
             require(active(layers, m["genesis_id"], d["sha256"], ctx), DENY, "No active grant")
@@ -897,7 +993,7 @@ def authorize(m, layers, objects, state, ctx):
                 )
             require(d.keys() <= allowed, DENY, "Unsanitized absence")
     require(
-        set(m["profiles"]) - {GOV, "auditum.core/1"} <= set(ctx.get("reviewed_profiles", ())),
+        set(m["profiles"]) - {GOV, "auditum.core/1", ACOULOGY} <= set(ctx.get("reviewed_profiles", ())),
         DENY,
         "Profile review required",
     )
@@ -942,13 +1038,13 @@ def authorize(m, layers, objects, state, ctx):
                             DENY,
                             "low_res_spectral feature requires allow_low_res_spectral",
                         )
-                        if m["projection"] == "absent" and any(
-                            mid in media_map and media_map[mid]["status"] == "withheld"
-                            for mid in bound_mids
-                        ):
+                        from_restricted = bool(bound_mids & restricted_media_ids) or bool(
+                            bound_mshas & restricted_media_shas
+                        )
+                        if m["projection"] == "absent" and from_restricted:
                             require(
                                 ctx.get("waive_withheld_low_res_spectral") is True,
                                 DENY,
-                                "low_res_spectral from withheld media forbidden in absent projection",
+                                "low_res_spectral from withheld/restricted media forbidden in absent projection",
                             )
     return True

@@ -565,15 +565,20 @@ export function mountAuditumPlayer(): void {
     }
 
     const pc = session.policyConformance;
-    if (!pc) {
+    if (!pc || pc.status === "none") {
       setPolicyBadge(null);
     } else if (pc.status === "conformant") {
-      setPolicyBadge(`POLICY: CONFORMANT (${pc.checked_policies.length})`, "signed");
-    } else if (pc.status === "violated") {
-      setPolicyBadge(`POLICY: VIOLATED (${pc.violations.length})`, "error");
+      setPolicyBadge(`POLICY CONFORMANT (${pc.checked_policies.length})`, "signed");
+    } else if (pc.status === "partial") {
+      setPolicyBadge(
+        `POLICY PARTIAL (${pc.checked_policies.length} CHECKED · ${pc.unverified_external_policies.length} UNVERIFIED)`,
+        "warn",
+      );
+    } else if (pc.status === "non_conformant") {
+      setPolicyBadge(`POLICY VIOLATION (${pc.violations.length})`, "error");
     } else {
       setPolicyBadge(
-        `POLICY: EXTERNAL (${pc.unverified_external_policies.length} UNVERIFIED)`,
+        `POLICY UNVERIFIED (${pc.unverified_external_policies.length} EXTERNAL)`,
         "warn",
       );
     }
@@ -1369,17 +1374,18 @@ export function mountAuditumPlayer(): void {
 
     const right = el("aside", "panel");
 
-    if (s.policyConformance) {
+    if (s.policyConformance && s.policyConformance.status !== "none") {
       const pc = s.policyConformance;
-      right.appendChild(el("h3", "sub-title", `Policy Conformance (${pc.status.toUpperCase()})`));
+      const statusLabel = pc.status.replace(/_/g, " ").toUpperCase();
+      right.appendChild(el("h3", "sub-title", `Policy Conformance (${statusLabel})`));
       const pcCard = el("div", `policy-card status-${pc.status}`);
       const pcHead = el("div", "absence-card-head");
-      pcHead.appendChild(el("strong", undefined, `auditum.policy/1 · ${pc.status.toUpperCase()}`));
+      pcHead.appendChild(el("strong", undefined, `auditum.policy/1 · ${statusLabel}`));
       pcHead.appendChild(
         el(
           "span",
           "cue-badge",
-          `${pc.checked_policies.length} checked · ${pc.violations.length} violations`,
+          `${pc.checked_policies.length} checked · ${pc.unverified_external_policies.length} unverified · ${pc.violations.length} violations`,
         ),
       );
       pcCard.appendChild(pcHead);

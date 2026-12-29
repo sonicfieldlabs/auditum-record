@@ -22,11 +22,15 @@ import type {
   CheckedPolicySummary,
   CompiledPolicy,
   CompiledPolicyResult,
+  GovernanceLayer,
+  MediaEntry,
   PolicyCommitmentSpan,
   PolicyConformanceReport,
+  PolicyConformanceStatus,
   PolicyViolation,
   QuietHoursWindow,
   RouteDecisionOutcome,
+  RuleOutcome,
   Sha256Hex,
   Sha256Ref,
   TierEvent,
@@ -57,6 +61,8 @@ export interface InputWindowCheckResult {
 export interface CheckLayerOptions {
   layerId?: Sha256Ref;
   proseSuppressed?: boolean;
+  mediaById?: ReadonlyMap<string, MediaEntry>;
+  encounterSampleRateHz?: number;
 }
 
 export interface EvaluatePolicyOptions {
@@ -66,14 +72,8 @@ export interface EvaluatePolicyOptions {
 }
 
 const UTF8_ENCODER = new TextEncoder();
-const UTF8_DECODER_FATAL = new TextDecoder("utf-8", { fatal: true });
-
-const PROSE_SUPPRESSION_RULES = new Set([
-  "no-untyped-prose",
-  "suppress-free-text",
-  "no-free-text",
-  "structured-headers-only",
-]);
+// Preserve UTF-8 BOM verbatim so byte offsets & source_document_sha256 match Python byte-for-byte.
+const UTF8_DECODER_EXACT = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 const REID_RANK: Readonly<Record<string, number>> = {
   low: 0,
@@ -90,11 +90,158 @@ const CLAIM_PERMISSION_BASIS: ReadonlyArray<readonly [string, string]> = [
   ["speculative_allowed", "speculative"],
 ];
 
-const FENCE_OPEN_RE = /^```(auditum-policy-v1|listening-controls-v1)[ \t]*\r?$/;
-const FENCE_CLOSE_RE = /^```[ \t]*\r?$/;
-const COORD_RE =
+const FENCE_LINE_RE = /^([`~]{3,})([^\r\n]*)$/;
+const PRECISE_COORD_RE =
   /(?:^|[^0-9.-])-?(?:[0-8]?[0-9]\.[0-9]{3,}|90\.0+)\s*,\s*-?(?:1?[0-7]?[0-9]\.[0-9]{3,}|180\.0+)/;
+const PRECISE_LOC_KEYS = new Set([
+  "lat",
+  "lon",
+  "lng",
+  "latitude",
+  "longitude",
+  "latitude_deg",
+  "longitude_deg",
+  "gps",
+  "coordinates",
+  "exact_location",
+]);
+const COARSEN_KEYS = ["coarsening_km", "grid_km", "radius_km", "precision_km", "uncertainty_km"] as const;
+const POLICY_FENCE_MARKER_RE = /```(?:auditum-policy-v1|listening-controls-v1)\b/;
 const ABSENT_VALUE_STATUSES = new Set(["unknown", "withheld", "unavailable", "not_applicable"]);
+
+const SPEECH_RULE_TOKENS = ["require_speech_free", "speech_free", "speech_privacy"] as const;
+
+const STRING_TYPED_YAML_KEYS = new Set([
+  "policy_id",
+  "id",
+  "profile_id",
+  "policy_version",
+  "version",
+  "source_grammar",
+  "source_document_sha256",
+  "coded_silence_default_outcome",
+  "max_reidentification_risk",
+]);
+
+const CANONICAL_CONSTRAINT_SECTIONS = new Set([
+  "listening_modes",
+  "claim_permissions",
+  "forbidden_extractions",
+  "denied_tier_names",
+  "media_policy",
+  "feature_policy",
+  "redaction_policy",
+  "opacity_and_silence",
+  "custody_policy",
+]);
+
+const SHORTHAND_CONSTRAINT_KEYS = new Set([
+  ...CANONICAL_CONSTRAINT_SECTIONS,
+  "modes",
+  "allow_modes",
+  "allowed_modes",
+  "deny_modes",
+  "denied_modes",
+  "claims",
+  "forbid",
+  "forbidden",
+  "never_extract",
+  "denied_tiers",
+  "media",
+  "features",
+  "redaction",
+  "opacity",
+  "custody",
+]);
+
+const ALLOWED_TOP_LEVEL_AUDITUM_POLICY = new Set([
+  "policy_id",
+  "policy_version",
+  "constraints",
+  "ext",
+  ...CANONICAL_CONSTRAINT_SECTIONS,
+]);
+
+const ALLOWED_TOP_LEVEL_LISTENING_CONTROLS = new Set([
+  "policy_id",
+  "id",
+  "profile_id",
+  "policy_version",
+  "version",
+  "constraints",
+  "ext",
+  ...SHORTHAND_CONSTRAINT_KEYS,
+]);
+
+const ALLOWED_SECTION_KEYS: Readonly<Record<string, ReadonlySet<string>>> = {
+  listening_modes: new Set(["allow", "deny"]),
+  claim_permissions: new Set([
+    "heard_allowed",
+    "measured_allowed",
+    "inferred_allowed",
+    "interpreted_allowed",
+    "speculative_allowed",
+    "must_include_undetermined",
+  ]),
+  media_policy: new Set([
+    "allowed_statuses",
+    "max_window_ms",
+    "quiet_hours_utc",
+    "require_speech_free",
+    "require_media_binding",
+    "forbid_audio_previews",
+  ]),
+  media_policy_shorthand: new Set([
+    "allowed_statuses",
+    "max_window_ms",
+    "quiet_hours_utc",
+    "require_speech_free",
+    "require_media_binding",
+    "forbid_audio_previews",
+    "retain_audio",
+    "speech_free",
+  ]),
+  quiet_hours_item: new Set(["start_hour", "end_hour", "start_minute", "end_minute"]),
+  feature_policy: new Set([
+    "max_reidentification_risk",
+    "denied_feature_kinds",
+    "max_embedding_dimensions",
+    "allowed_embedding_spaces_sha256",
+    "forbid_reconstructable_features",
+    "allow_low_res_spectral",
+  ]),
+  redaction_policy: new Set([
+    "forbid_public_prose",
+    "isolate_categories",
+    "location_coarsening_km",
+    "allowed_projections",
+    "allowed_audiences",
+    "denied_audiences",
+  ]),
+  redaction_policy_shorthand: new Set([
+    "forbid_public_prose",
+    "isolate_categories",
+    "location_coarsening_km",
+    "allowed_projections",
+    "allowed_audiences",
+    "denied_audiences",
+    "no_untyped_prose",
+  ]),
+  opacity_and_silence: new Set([
+    "forbid_policy_prose_in_public_layers",
+    "coded_silence_default_outcome",
+    "require_attributed_refusal",
+    "require_coded_silence_on_violation",
+    "forbid_silent_omission",
+    "require_policy_layer_binding",
+  ]),
+  custody_policy: new Set([
+    "require_signed_governance",
+    "require_signed_observations",
+    "require_snapshot_attestation",
+    "require_timestamps",
+  ]),
+};
 
 const EXTRACTION_KEYWORDS: Readonly<Record<string, readonly string[]>> = {
   speech_transcript: [
@@ -169,7 +316,7 @@ function stripYamlComment(line: string): string {
 function splitInlineCsv(text: string): string[] {
   const parts: string[] = [];
   let buf = "";
-  let depth = 0;
+  const stack: string[] = [];
   let inSingle = false;
   let inDouble = false;
   let escaped = false;
@@ -191,45 +338,113 @@ function splitInlineCsv(text: string): string[] {
       inDouble = !inDouble;
     } else if (!inSingle && !inDouble) {
       if (ch === "[" || ch === "{") {
-        depth++;
-      } else if (ch === "]" || ch === "}") {
-        depth--;
-      } else if (ch === "," && depth === 0) {
-        parts.push(buf.trim());
+        stack.push(ch);
+      } else if (ch === "]") {
+        if (stack.pop() !== "[") {
+          throw new AuditumError(E.POLICY_VIOLATION, "Unmatched ']' in inline policy collection");
+        }
+      } else if (ch === "}") {
+        if (stack.pop() !== "{") {
+          throw new AuditumError(E.POLICY_VIOLATION, "Unmatched '}' in inline policy collection");
+        }
+      } else if (ch === "," && stack.length === 0) {
+        const trimmed = buf.trim();
+        if (!trimmed) {
+          throw new AuditumError(E.POLICY_VIOLATION, "Empty item in inline policy collection");
+        }
+        parts.push(trimmed);
         buf = "";
         continue;
       }
     }
     buf += ch;
   }
-  if (buf.length > 0) {
-    parts.push(buf.trim());
+  if (inSingle || inDouble || escaped || stack.length !== 0) {
+    throw new AuditumError(E.POLICY_VIOLATION, "Unterminated inline policy collection or quote");
+  }
+  const trailing = buf.trim();
+  if (trailing.length > 0) {
+    parts.push(trailing);
+  } else if (parts.length > 0) {
+    throw new AuditumError(E.POLICY_VIOLATION, "Trailing comma in inline policy collection");
   }
   return parts;
+}
+
+function parseStringScalar(raw: string, key: string): string {
+  const s = raw.trim();
+  if (s === "") {
+    throw new AuditumError(E.POLICY_VIOLATION, `Policy string field ${key} must not be empty`);
+  }
+  if (s.startsWith('"')) {
+    if (!s.endsWith('"') || s.length < 2) {
+      throw new AuditumError(E.POLICY_VIOLATION, `Unterminated double-quoted string for ${key}`);
+    }
+    const parsed = parseJsonStrictBytes(UTF8_ENCODER.encode(s));
+    if (typeof parsed !== "string") {
+      throw new AuditumError(E.POLICY_VIOLATION, `Expected string for ${key}`);
+    }
+    return parsed;
+  }
+  if (s.startsWith("'")) {
+    if (!s.endsWith("'") || s.length < 2) {
+      throw new AuditumError(E.POLICY_VIOLATION, `Unterminated single-quoted string for ${key}`);
+    }
+    return s.slice(1, -1).replace(/''/g, "'");
+  }
+  if (s.startsWith("[") || s.startsWith("{")) {
+    throw new AuditumError(E.POLICY_VIOLATION, `Policy string field ${key} must be a string scalar`);
+  }
+  const low = s.toLowerCase();
+  if (low === "null" || low === "~") {
+    throw new AuditumError(E.POLICY_VIOLATION, `Policy string field ${key} cannot be null`);
+  }
+  // Preserve exact unquoted source text (e.g., policy_version: 1.0 -> "1.0", never "1").
+  return s;
 }
 
 function parseScalar(raw: string): unknown {
   const s = raw.trim();
   if (s === "") return "";
-  if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) {
-    if (s.startsWith('"')) {
+  if (s.startsWith('"')) {
+    if (!s.endsWith('"') || s.length < 2) {
+      throw new AuditumError(E.POLICY_VIOLATION, `Unterminated double-quoted string: ${s}`);
+    }
+    try {
       return parseJsonStrictBytes(UTF8_ENCODER.encode(s));
+    } catch (cause) {
+      throw new AuditumError(E.POLICY_VIOLATION, `Invalid quoted string: ${s}`, { cause });
+    }
+  }
+  if (s.startsWith("'")) {
+    if (!s.endsWith("'") || s.length < 2) {
+      throw new AuditumError(E.POLICY_VIOLATION, `Unterminated single-quoted string: ${s}`);
     }
     return s.slice(1, -1).replace(/''/g, "'");
   }
-  if (s.startsWith("[") && s.endsWith("]")) {
+  if (s.startsWith("[")) {
+    if (!s.endsWith("]")) {
+      throw new AuditumError(E.POLICY_VIOLATION, `Unterminated inline list: ${s}`);
+    }
     const inner = s.slice(1, -1).trim();
     if (!inner) return [];
+    // Validate JSON strictly if it looks like JSON, otherwise split strictly via splitInlineCsv
     try {
       return parseJsonStrictBytes(UTF8_ENCODER.encode(s));
     } catch {
       return splitInlineCsv(inner).map((part) => parseScalar(part));
     }
   }
-  if (s.startsWith("{") && s.endsWith("}")) {
+  if (s.startsWith("{")) {
+    if (!s.endsWith("}")) {
+      throw new AuditumError(E.POLICY_VIOLATION, `Unterminated inline mapping: ${s}`);
+    }
     try {
       return parseJsonStrictBytes(UTF8_ENCODER.encode(s));
-    } catch {
+    } catch (err) {
+      if (err instanceof Error && /duplicate/i.test(err.message)) {
+        throw new AuditumError(E.POLICY_VIOLATION, err.message, { cause: err });
+      }
       const inner = s.slice(1, -1).trim();
       const out: Record<string, unknown> = {};
       if (inner) {
@@ -238,9 +453,12 @@ function parseScalar(raw: string): unknown {
           if (colon < 0) {
             throw new AuditumError(E.POLICY_VIOLATION, `Invalid inline mapping item: ${part}`);
           }
-          const k = String(parseScalar(part.slice(0, colon)));
-          const v = parseScalar(part.slice(colon + 1));
-          out[k] = v;
+          const k = parseStringScalar(part.slice(0, colon), "key");
+          if (Object.hasOwn(out, k)) {
+            throw new AuditumError(E.POLICY_VIOLATION, `Duplicate key ${k} in inline mapping`);
+          }
+          const vRaw = part.slice(colon + 1);
+          out[k] = STRING_TYPED_YAML_KEYS.has(k) ? parseStringScalar(vRaw, k) : parseScalar(vRaw);
         }
       }
       return out;
@@ -296,7 +514,9 @@ function parseYamlBlock(
         const vraw = rest.slice(colon + 1).trim();
         const itemObj: Record<string, unknown> = {};
         if (vraw) {
-          itemObj[key] = parseScalar(vraw);
+          itemObj[key] = STRING_TYPED_YAML_KEYS.has(key)
+            ? parseStringScalar(vraw, key)
+            : parseScalar(vraw);
         } else if (idx < lines.length && lines[idx]![0] > indent + 2) {
           const [val, nextIdx] = parseYamlBlock(lines, idx, lines[idx]![0]);
           itemObj[key] = val;
@@ -313,7 +533,12 @@ function parseYamlBlock(
               "Expected mapping continuation in list item",
             );
           }
-          Object.assign(itemObj, more);
+          for (const [mk, mv] of Object.entries(more)) {
+            if (Object.hasOwn(itemObj, mk)) {
+              throw new AuditumError(E.POLICY_VIOLATION, `Duplicate key ${mk} in list item mapping`);
+            }
+            itemObj[mk] = mv;
+          }
         }
         items.push(itemObj);
       } else {
@@ -345,7 +570,9 @@ function parseYamlBlock(
     const vraw = text.slice(colon + 1).trim();
     idx++;
     if (vraw) {
-      mapping[key] = parseScalar(vraw);
+      mapping[key] = STRING_TYPED_YAML_KEYS.has(key)
+        ? parseStringScalar(vraw, key)
+        : parseScalar(vraw);
     } else if (idx < lines.length && lines[idx]![0] > indent) {
       const [val, nextIdx] = parseYamlBlock(lines, idx, lines[idx]![0]);
       mapping[key] = val;
@@ -399,55 +626,223 @@ function parseControlBlock(blockText: string): Record<string, unknown> {
   return result;
 }
 
+function assertAllowedKeys(
+  obj: Record<string, unknown>,
+  allowed: ReadonlySet<string>,
+  context: string,
+): void {
+  for (const k of Object.keys(obj)) {
+    if (!allowed.has(k)) {
+      throw new AuditumError(E.POLICY_VIOLATION, `Unknown key "${k}" in ${context}`);
+    }
+  }
+}
+
+function requireArrayField(val: unknown, field: string): unknown[] {
+  if (!Array.isArray(val)) {
+    throw new AuditumError(E.POLICY_VIOLATION, `Policy field "${field}" must be an array`);
+  }
+  return [...val];
+}
+
+function requireObjectField(val: unknown, field: string): Record<string, unknown> {
+  if (!isRecord(val)) {
+    throw new AuditumError(E.POLICY_VIOLATION, `Policy field "${field}" must be an object`);
+  }
+  return val;
+}
+
+function pickUniqueAlias(
+  src: Record<string, unknown>,
+  keys: readonly string[],
+  label: string,
+): { found: boolean; key?: string; value?: unknown } {
+  const present = keys.filter((k) => Object.hasOwn(src, k));
+  if (present.length > 1) {
+    throw new AuditumError(
+      E.POLICY_VIOLATION,
+      `Conflicting alias keys for ${label}: ${present.join(", ")}`,
+    );
+  }
+  if (present.length === 0) return { found: false };
+  const k = present[0]!;
+  return { found: true, key: k, value: src[k] };
+}
+
 function normalizeConstraints(
   rawCfg: Record<string, unknown>,
   grammar: string,
-): { policyId?: string; policyVersion?: string; constraints: Record<string, unknown> } {
-  const pid = rawCfg.policy_id ?? rawCfg.id ?? rawCfg.profile_id;
-  const pver = rawCfg.policy_version ?? rawCfg.version;
-  const src = isRecord(rawCfg.constraints) ? rawCfg.constraints : rawCfg;
+): {
+  policyId?: string;
+  policyVersion?: string;
+  constraints: Record<string, unknown>;
+  ext?: Record<string, unknown>;
+} {
+  const isStrictGrammar = grammar === "auditum-policy-v1";
+  const allowedTop = isStrictGrammar
+    ? ALLOWED_TOP_LEVEL_AUDITUM_POLICY
+    : ALLOWED_TOP_LEVEL_LISTENING_CONTROLS;
+  assertAllowedKeys(rawCfg, allowedTop, `policy control block (${grammar})`);
+
+  let extVal: Record<string, unknown> | undefined;
+  if (Object.hasOwn(rawCfg, "ext") && rawCfg.ext !== undefined) {
+    extVal = { ...requireObjectField(rawCfg.ext, "ext") };
+  }
+
+  const pidPick = pickUniqueAlias(
+    rawCfg,
+    isStrictGrammar ? ["policy_id"] : ["policy_id", "id", "profile_id"],
+    "policy_id",
+  );
+  let policyId: string | undefined;
+  if (pidPick.found) {
+    if (typeof pidPick.value !== "string" || pidPick.value.length === 0) {
+      throw new AuditumError(E.POLICY_VIOLATION, `Field "${pidPick.key}" must be a non-empty string`);
+    }
+    policyId = pidPick.value;
+  }
+
+  const pverPick = pickUniqueAlias(
+    rawCfg,
+    isStrictGrammar ? ["policy_version"] : ["policy_version", "version"],
+    "policy_version",
+  );
+  let policyVersion: string | undefined;
+  if (pverPick.found) {
+    if (typeof pverPick.value !== "string" || pverPick.value.length === 0) {
+      throw new AuditumError(
+        E.POLICY_VIOLATION,
+        `Field "${pverPick.key}" must be a non-empty string`,
+      );
+    }
+    policyVersion = pverPick.value;
+  }
+
+  let src: Record<string, unknown>;
+  if (Object.hasOwn(rawCfg, "constraints")) {
+    src = requireObjectField(rawCfg.constraints, "constraints");
+    // Disallow mixing top-level constraint keys with explicit constraints: {}
+    for (const k of Object.keys(rawCfg)) {
+      if (SHORTHAND_CONSTRAINT_KEYS.has(k)) {
+        throw new AuditumError(
+          E.POLICY_VIOLATION,
+          `Constraint key "${k}" cannot be combined with top-level "constraints" object`,
+        );
+      }
+    }
+    assertAllowedKeys(
+      src,
+      isStrictGrammar ? CANONICAL_CONSTRAINT_SECTIONS : SHORTHAND_CONSTRAINT_KEYS,
+      "constraints",
+    );
+  } else {
+    src = rawCfg;
+  }
+
   const constraints: Record<string, unknown> = {};
 
   // 1. listening_modes
+  const lmPick = pickUniqueAlias(
+    src,
+    isStrictGrammar ? ["listening_modes"] : ["listening_modes", "modes"],
+    "listening_modes",
+  );
+  const allowPick = isStrictGrammar
+    ? { found: false }
+    : pickUniqueAlias(src, ["allow_modes", "allowed_modes"], "listening_modes.allow");
+  const denyPick = isStrictGrammar
+    ? { found: false }
+    : pickUniqueAlias(src, ["deny_modes", "denied_modes"], "listening_modes.deny");
+
   const lm: Record<string, unknown> = {};
-  const rawLm = Object.hasOwn(src, "listening_modes") ? src.listening_modes : src.modes;
-  if (isRecord(rawLm)) {
-    if (Object.hasOwn(rawLm, "allow") && Array.isArray(rawLm.allow)) lm.allow = [...rawLm.allow];
-    if (Object.hasOwn(rawLm, "deny") && Array.isArray(rawLm.deny)) lm.deny = [...rawLm.deny];
-  } else if (Array.isArray(rawLm)) {
-    lm.allow = [...rawLm];
+  if (lmPick.found) {
+    if (Array.isArray(lmPick.value)) {
+      if (isStrictGrammar) {
+        throw new AuditumError(
+          E.POLICY_VIOLATION,
+          'In auditum-policy-v1, "listening_modes" must be an object with allow/deny arrays',
+        );
+      }
+      lm.allow = requireArrayField(lmPick.value, lmPick.key!);
+    } else {
+      const lmObj = requireObjectField(lmPick.value, lmPick.key!);
+      assertAllowedKeys(lmObj, ALLOWED_SECTION_KEYS.listening_modes!, "listening_modes");
+      if (Object.hasOwn(lmObj, "allow")) {
+        lm.allow = requireArrayField(lmObj.allow, "listening_modes.allow");
+      }
+      if (Object.hasOwn(lmObj, "deny")) {
+        lm.deny = requireArrayField(lmObj.deny, "listening_modes.deny");
+      }
+    }
   }
-  for (const ak of ["allow_modes", "allowed_modes"]) {
-    if (Array.isArray(src[ak])) lm.allow = [...(src[ak] as unknown[])];
+  if (allowPick.found) {
+    if (Object.hasOwn(lm, "allow")) {
+      throw new AuditumError(E.POLICY_VIOLATION, "Duplicate listening_modes.allow specification");
+    }
+    lm.allow = requireArrayField(allowPick.value, allowPick.key!);
   }
-  for (const dk of ["deny_modes", "denied_modes"]) {
-    if (Array.isArray(src[dk])) lm.deny = [...(src[dk] as unknown[])];
+  if (denyPick.found) {
+    if (Object.hasOwn(lm, "deny")) {
+      throw new AuditumError(E.POLICY_VIOLATION, "Duplicate listening_modes.deny specification");
+    }
+    lm.deny = requireArrayField(denyPick.value, denyPick.key!);
   }
   if (Object.keys(lm).length > 0) constraints.listening_modes = lm;
 
   // 2. claim_permissions
-  const rawCp = Object.hasOwn(src, "claim_permissions") ? src.claim_permissions : src.claims;
-  if (isRecord(rawCp)) constraints.claim_permissions = { ...rawCp };
+  const cpPick = pickUniqueAlias(
+    src,
+    isStrictGrammar ? ["claim_permissions"] : ["claim_permissions", "claims"],
+    "claim_permissions",
+  );
+  if (cpPick.found) {
+    const cpObj = requireObjectField(cpPick.value, cpPick.key!);
+    assertAllowedKeys(cpObj, ALLOWED_SECTION_KEYS.claim_permissions!, "claim_permissions");
+    for (const [ck, cv] of Object.entries(cpObj)) {
+      if (typeof cv !== "boolean") {
+        throw new AuditumError(E.POLICY_VIOLATION, `claim_permissions.${ck} must be boolean`);
+      }
+    }
+    constraints.claim_permissions = { ...cpObj };
+  }
 
   // 3. forbidden_extractions
-  for (const fk of ["forbidden_extractions", "forbid", "forbidden", "never_extract"]) {
-    if (Array.isArray(src[fk])) {
-      constraints.forbidden_extractions = [...(src[fk] as unknown[])];
-      break;
-    }
+  const fePick = pickUniqueAlias(
+    src,
+    isStrictGrammar
+      ? ["forbidden_extractions"]
+      : ["forbidden_extractions", "forbid", "forbidden", "never_extract"],
+    "forbidden_extractions",
+  );
+  if (fePick.found) {
+    constraints.forbidden_extractions = requireArrayField(fePick.value, fePick.key!);
   }
 
   // 4. denied_tier_names
-  for (const tk of ["denied_tier_names", "denied_tiers"]) {
-    if (Array.isArray(src[tk])) {
-      constraints.denied_tier_names = [...(src[tk] as unknown[])];
-      break;
-    }
+  const dtPick = pickUniqueAlias(
+    src,
+    isStrictGrammar ? ["denied_tier_names"] : ["denied_tier_names", "denied_tiers"],
+    "denied_tier_names",
+  );
+  if (dtPick.found) {
+    constraints.denied_tier_names = requireArrayField(dtPick.value, dtPick.key!);
   }
 
   // 5. media_policy
-  const rawMp = Object.hasOwn(src, "media_policy") ? src.media_policy : src.media;
-  if (isRecord(rawMp)) {
+  const mpPick = pickUniqueAlias(
+    src,
+    isStrictGrammar ? ["media_policy"] : ["media_policy", "media"],
+    "media_policy",
+  );
+  if (mpPick.found) {
+    const rawMp = requireObjectField(mpPick.value, mpPick.key!);
+    assertAllowedKeys(
+      rawMp,
+      isStrictGrammar
+        ? ALLOWED_SECTION_KEYS.media_policy!
+        : ALLOWED_SECTION_KEYS.media_policy_shorthand!,
+      "media_policy",
+    );
     const mp: Record<string, unknown> = {};
     for (const k of [
       "allowed_statuses",
@@ -457,20 +852,58 @@ function normalizeConstraints(
       "require_media_binding",
       "forbid_audio_previews",
     ]) {
-      if (Object.hasOwn(rawMp, k)) mp[k] = rawMp[k];
+      if (Object.hasOwn(rawMp, k)) {
+        if (k === "allowed_statuses") {
+          mp[k] = requireArrayField(rawMp[k], `media_policy.${k}`);
+        } else if (k === "quiet_hours_utc") {
+          const items = requireArrayField(rawMp[k], "media_policy.quiet_hours_utc");
+          mp[k] = items.map((item) => {
+            const obj = requireObjectField(item, "media_policy.quiet_hours_utc[]");
+            assertAllowedKeys(obj, ALLOWED_SECTION_KEYS.quiet_hours_item!, "media_policy.quiet_hours_utc[]");
+            return { ...obj };
+          });
+        } else if (
+          k === "require_speech_free" ||
+          k === "require_media_binding" ||
+          k === "forbid_audio_previews"
+        ) {
+          if (typeof rawMp[k] !== "boolean") {
+            throw new AuditumError(E.POLICY_VIOLATION, `media_policy.${k} must be boolean`);
+          }
+          mp[k] = rawMp[k];
+        } else {
+          mp[k] = rawMp[k];
+        }
+      }
     }
-    if (rawMp.retain_audio === false && !Object.hasOwn(mp, "allowed_statuses")) {
-      mp.allowed_statuses = ["ephemeral_local", "withheld", "absent"];
+    if (Object.hasOwn(rawMp, "retain_audio")) {
+      if (typeof rawMp.retain_audio !== "boolean") {
+        throw new AuditumError(E.POLICY_VIOLATION, "media_policy.retain_audio must be boolean");
+      }
+      if (rawMp.retain_audio === false && !Object.hasOwn(mp, "allowed_statuses")) {
+        mp.allowed_statuses = ["ephemeral_local", "withheld", "absent"];
+      }
     }
-    if (Object.hasOwn(rawMp, "speech_free") && !Object.hasOwn(mp, "require_speech_free")) {
-      mp.require_speech_free = Boolean(rawMp.speech_free);
+    if (Object.hasOwn(rawMp, "speech_free")) {
+      if (typeof rawMp.speech_free !== "boolean") {
+        throw new AuditumError(E.POLICY_VIOLATION, "media_policy.speech_free must be boolean");
+      }
+      if (!Object.hasOwn(mp, "require_speech_free")) {
+        mp.require_speech_free = rawMp.speech_free;
+      }
     }
     if (Object.keys(mp).length > 0) constraints.media_policy = mp;
   }
 
   // 6. feature_policy
-  const rawFp = Object.hasOwn(src, "feature_policy") ? src.feature_policy : src.features;
-  if (isRecord(rawFp)) {
+  const fpPick = pickUniqueAlias(
+    src,
+    isStrictGrammar ? ["feature_policy"] : ["feature_policy", "features"],
+    "feature_policy",
+  );
+  if (fpPick.found) {
+    const rawFp = requireObjectField(fpPick.value, fpPick.key!);
+    assertAllowedKeys(rawFp, ALLOWED_SECTION_KEYS.feature_policy!, "feature_policy");
     const fp: Record<string, unknown> = {};
     for (const k of [
       "max_reidentification_risk",
@@ -480,14 +913,37 @@ function normalizeConstraints(
       "forbid_reconstructable_features",
       "allow_low_res_spectral",
     ]) {
-      if (Object.hasOwn(rawFp, k)) fp[k] = rawFp[k];
+      if (Object.hasOwn(rawFp, k)) {
+        if (k === "denied_feature_kinds" || k === "allowed_embedding_spaces_sha256") {
+          fp[k] = requireArrayField(rawFp[k], `feature_policy.${k}`);
+        } else if (k === "forbid_reconstructable_features" || k === "allow_low_res_spectral") {
+          if (typeof rawFp[k] !== "boolean") {
+            throw new AuditumError(E.POLICY_VIOLATION, `feature_policy.${k} must be boolean`);
+          }
+          fp[k] = rawFp[k];
+        } else {
+          fp[k] = rawFp[k];
+        }
+      }
     }
     if (Object.keys(fp).length > 0) constraints.feature_policy = fp;
   }
 
   // 7. redaction_policy
-  const rawRp = Object.hasOwn(src, "redaction_policy") ? src.redaction_policy : src.redaction;
-  if (isRecord(rawRp)) {
+  const rpPick = pickUniqueAlias(
+    src,
+    isStrictGrammar ? ["redaction_policy"] : ["redaction_policy", "redaction"],
+    "redaction_policy",
+  );
+  if (rpPick.found) {
+    const rawRp = requireObjectField(rpPick.value, rpPick.key!);
+    assertAllowedKeys(
+      rawRp,
+      isStrictGrammar
+        ? ALLOWED_SECTION_KEYS.redaction_policy!
+        : ALLOWED_SECTION_KEYS.redaction_policy_shorthand!,
+      "redaction_policy",
+    );
     const rp: Record<string, unknown> = {};
     for (const k of [
       "forbid_public_prose",
@@ -497,58 +953,85 @@ function normalizeConstraints(
       "allowed_audiences",
       "denied_audiences",
     ]) {
-      if (Object.hasOwn(rawRp, k)) rp[k] = rawRp[k];
+      if (Object.hasOwn(rawRp, k)) {
+        if (
+          k === "isolate_categories" ||
+          k === "allowed_projections" ||
+          k === "allowed_audiences" ||
+          k === "denied_audiences"
+        ) {
+          rp[k] = requireArrayField(rawRp[k], `redaction_policy.${k}`);
+        } else if (k === "forbid_public_prose") {
+          if (typeof rawRp[k] !== "boolean") {
+            throw new AuditumError(E.POLICY_VIOLATION, "redaction_policy.forbid_public_prose must be boolean");
+          }
+          rp[k] = rawRp[k];
+        } else {
+          rp[k] = rawRp[k];
+        }
+      }
     }
-    if (rawRp.no_untyped_prose === true && !Object.hasOwn(rp, "forbid_public_prose")) {
-      rp.forbid_public_prose = true;
+    if (Object.hasOwn(rawRp, "no_untyped_prose")) {
+      if (typeof rawRp.no_untyped_prose !== "boolean") {
+        throw new AuditumError(
+          E.POLICY_VIOLATION,
+          "redaction_policy.no_untyped_prose must be boolean",
+        );
+      }
+      if (rawRp.no_untyped_prose === true && !Object.hasOwn(rp, "forbid_public_prose")) {
+        rp.forbid_public_prose = true;
+      }
     }
     if (Object.keys(rp).length > 0) constraints.redaction_policy = rp;
   }
 
   // 8. opacity_and_silence
-  const rawOs = Object.hasOwn(src, "opacity_and_silence")
-    ? src.opacity_and_silence
-    : src.opacity;
-  if (isRecord(rawOs)) {
+  const osPick = pickUniqueAlias(
+    src,
+    isStrictGrammar ? ["opacity_and_silence"] : ["opacity_and_silence", "opacity"],
+    "opacity_and_silence",
+  );
+  if (osPick.found) {
+    const rawOs = requireObjectField(osPick.value, osPick.key!);
+    assertAllowedKeys(rawOs, ALLOWED_SECTION_KEYS.opacity_and_silence!, "opacity_and_silence");
     const osObj: Record<string, unknown> = {};
-    for (const k of [
-      "forbid_policy_prose_in_public_layers",
-      "coded_silence_default_outcome",
-      "require_attributed_refusal",
-      "require_coded_silence_on_violation",
-    ]) {
-      if (Object.hasOwn(rawOs, k)) osObj[k] = rawOs[k];
+    for (const k of ALLOWED_SECTION_KEYS.opacity_and_silence!) {
+      if (Object.hasOwn(rawOs, k)) {
+        if (k !== "coded_silence_default_outcome" && typeof rawOs[k] !== "boolean") {
+          throw new AuditumError(E.POLICY_VIOLATION, `opacity_and_silence.${k} must be boolean`);
+        }
+        osObj[k] = rawOs[k];
+      }
     }
     if (Object.keys(osObj).length > 0) constraints.opacity_and_silence = osObj;
   }
 
   // 9. custody_policy
-  const rawCu = Object.hasOwn(src, "custody_policy") ? src.custody_policy : src.custody;
-  if (isRecord(rawCu)) {
+  const cuPick = pickUniqueAlias(
+    src,
+    isStrictGrammar ? ["custody_policy"] : ["custody_policy", "custody"],
+    "custody_policy",
+  );
+  if (cuPick.found) {
+    const rawCu = requireObjectField(cuPick.value, cuPick.key!);
+    assertAllowedKeys(rawCu, ALLOWED_SECTION_KEYS.custody_policy!, "custody_policy");
     const cu: Record<string, unknown> = {};
-    for (const k of [
-      "require_signed_governance",
-      "require_signed_observations",
-      "require_snapshot_attestation",
-      "require_timestamps",
-    ]) {
-      if (Object.hasOwn(rawCu, k)) cu[k] = rawCu[k];
+    for (const k of ALLOWED_SECTION_KEYS.custody_policy!) {
+      if (Object.hasOwn(rawCu, k)) {
+        if (typeof rawCu[k] !== "boolean") {
+          throw new AuditumError(E.POLICY_VIOLATION, `custody_policy.${k} must be boolean`);
+        }
+        cu[k] = rawCu[k];
+      }
     }
     if (Object.keys(cu).length > 0) constraints.custody_policy = cu;
   }
 
-  if (grammar === "auditum-policy-v1" && isRecord(rawCfg.constraints)) {
-    for (const [k, v] of Object.entries(rawCfg.constraints)) {
-      if (!Object.hasOwn(constraints, k)) {
-        constraints[k] = v;
-      }
-    }
-  }
-
   return {
-    ...(pid !== undefined && pid !== null ? { policyId: String(pid) } : {}),
-    ...(pver !== undefined && pver !== null ? { policyVersion: String(pver) } : {}),
+    ...(policyId !== undefined ? { policyId } : {}),
+    ...(policyVersion !== undefined ? { policyVersion } : {}),
     constraints,
+    ...(extVal !== undefined ? { ext: extVal } : {}),
   };
 }
 
@@ -600,13 +1083,14 @@ function parseListeningMarkdownStructure(
   parsedPid?: string;
   parsedVer?: string;
   constraints: Record<string, unknown>;
+  ext?: Record<string, unknown>;
 } {
   let rawBytes: Uint8Array;
   let text: string;
   if (rawMarkdown instanceof Uint8Array) {
     rawBytes = rawMarkdown;
     try {
-      text = UTF8_DECODER_FATAL.decode(rawBytes);
+      text = UTF8_DECODER_EXACT.decode(rawBytes);
     } catch (cause) {
       throw new AuditumError(E.POLICY_VIOLATION, "Policy Markdown must be valid UTF-8", { cause });
     }
@@ -620,18 +1104,34 @@ function parseListeningMarkdownStructure(
   const lines = splitLinesKeepEnds(text);
   const matches: Array<{ grammar: string; openStart: number; closeEnd: number; body: string }> = [];
   let pos = 0;
-  let inOtherFence = false;
-  let activeFence: { grammar: string; openStart: number; bodyLines: string[] } | null = null;
+  let outerFence: { char: string; len: number } | null = null;
+  let activeFence: {
+    grammar: string;
+    char: string;
+    len: number;
+    openStart: number;
+    bodyLines: string[];
+  } | null = null;
 
-  for (const line of lines) {
+  for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
+    const line = lines[lineIdx]!;
     const lineBytes = UTF8_ENCODER.encode(line);
     const lineStart = pos;
     const lineEnd = pos + lineBytes.byteLength;
     pos = lineEnd;
     const strippedNl = line.replace(/\r?\n$/, "").replace(/\r$/, "");
+    // Strip BOM only when checking whether line 0 opens a fence; preserve exact rawBytes offsets!
+    const matchLine =
+      lineIdx === 0 && strippedNl.startsWith("\ufeff") ? strippedNl.slice(1) : strippedNl;
 
     if (activeFence !== null) {
-      if (FENCE_CLOSE_RE.test(strippedNl)) {
+      const cm = FENCE_LINE_RE.exec(matchLine);
+      if (
+        cm &&
+        cm[1]![0] === activeFence.char &&
+        cm[1]!.length >= activeFence.len &&
+        cm[2]!.trim() === ""
+      ) {
         matches.push({
           grammar: activeFence.grammar,
           openStart: activeFence.openStart,
@@ -645,18 +1145,33 @@ function parseListeningMarkdownStructure(
       continue;
     }
 
-    if (inOtherFence) {
-      if (FENCE_CLOSE_RE.test(strippedNl)) {
-        inOtherFence = false;
+    if (outerFence !== null) {
+      const cm = FENCE_LINE_RE.exec(matchLine);
+      if (
+        cm &&
+        cm[1]![0] === outerFence.char &&
+        cm[1]!.length >= outerFence.len &&
+        cm[2]!.trim() === ""
+      ) {
+        outerFence = null;
       }
       continue;
     }
 
-    const openMatch = FENCE_OPEN_RE.exec(strippedNl);
-    if (openMatch) {
-      activeFence = { grammar: openMatch[1]!, openStart: lineStart, bodyLines: [] };
-    } else if (strippedNl.startsWith("```")) {
-      inOtherFence = true;
+    const fm = FENCE_LINE_RE.exec(matchLine);
+    if (fm) {
+      const marker = fm[1]!;
+      const info = fm[2]!.trim();
+      const fchar = marker[0]!;
+      const flen = marker.length;
+      if (
+        fchar === "`" &&
+        (SUPPORTED_POLICY_FENCES as readonly string[]).includes(info)
+      ) {
+        activeFence = { grammar: info, char: fchar, len: flen, openStart: lineStart, bodyLines: [] };
+      } else {
+        outerFence = { char: fchar, len: flen };
+      }
     }
   }
 
@@ -678,7 +1193,7 @@ function parseListeningMarkdownStructure(
 
   const found = matches[0]!;
   const parsedCfg = parseControlBlock(found.body);
-  const { policyId, policyVersion, constraints } = normalizeConstraints(parsedCfg, found.grammar);
+  const { policyId, policyVersion, constraints, ext } = normalizeConstraints(parsedCfg, found.grammar);
   return {
     rawBytes,
     grammar: found.grammar,
@@ -687,6 +1202,7 @@ function parseListeningMarkdownStructure(
     parsedPid: options?.policyId ?? policyId,
     parsedVer: policyVersion,
     constraints,
+    ...(ext !== undefined ? { ext } : {}),
   };
 }
 
@@ -724,6 +1240,7 @@ function compileListeningMarkdownSync(
   };
   if (s.parsedVer !== undefined) policyDoc.policy_version = s.parsedVer;
   if (commitmentSpans.length > 0) policyDoc.commitment_spans = commitmentSpans;
+  if (s.ext !== undefined) policyDoc.ext = s.ext;
 
   const validated = validatePolicy(policyDoc);
   const profileSha = sha256BytesSync(UTF8_ENCODER.encode(canonicalizeJcs(validated)));
@@ -739,9 +1256,9 @@ function compileListeningMarkdownSync(
  * Deterministically compile a listening Markdown document into auditum.policy/1 + profile hash.
  *
  * Extracts exactly one top-level ```auditum-policy-v1 or ```listening-controls-v1 fence,
- * hashes the raw document bytes into source_document_sha256, hashes surrounding prose into
- * commitment_spans[] without ever copying personal prose into the compiled policy, and
- * returns { policy, policy_id, source_document_sha256, policy_profile_sha256 }.
+ * hashes the exact raw document bytes (including any UTF-8 BOM) into source_document_sha256,
+ * hashes surrounding prose into commitment_spans[] without ever copying personal prose into
+ * the compiled policy, and returns { policy, policy_id, source_document_sha256, policy_profile_sha256 }.
  */
 export async function compileListeningMarkdown(
   rawMarkdown: string | Uint8Array,
@@ -777,6 +1294,7 @@ export async function compileListeningMarkdown(
   };
   if (s.parsedVer !== undefined) policyDoc.policy_version = s.parsedVer;
   if (commitmentSpans.length > 0) policyDoc.commitment_spans = commitmentSpans;
+  if (s.ext !== undefined) policyDoc.ext = s.ext;
 
   const validated = validatePolicy(policyDoc);
   const profileSha = (await sha256Jcs(validated)).sha256;
@@ -788,11 +1306,30 @@ export async function compileListeningMarkdown(
   };
 }
 
-function coercePolicySync(item: PolicyInput): [CompiledPolicy, Sha256Hex] {
+interface CoercedPolicy {
+  pol: CompiledPolicy;
+  profSha: Sha256Hex;
+  rawProseSpans: string[];
+}
+
+function extractRawProseSpans(rawMarkdown: string | Uint8Array, pol: CompiledPolicy): string[] {
+  const rawBytes =
+    rawMarkdown instanceof Uint8Array ? rawMarkdown : UTF8_ENCODER.encode(rawMarkdown);
+  const out: string[] = [];
+  for (const span of pol.commitment_spans ?? []) {
+    if (span.end_byte <= rawBytes.byteLength && span.end_byte > span.start_byte) {
+      const txt = UTF8_DECODER_EXACT.decode(rawBytes.subarray(span.start_byte, span.end_byte)).trim();
+      if (txt.length >= 16) out.push(txt);
+    }
+  }
+  return out;
+}
+
+function coercePolicySync(item: PolicyInput): CoercedPolicy {
   if (item instanceof Uint8Array) {
     let text: string;
     try {
-      text = UTF8_DECODER_FATAL.decode(item);
+      text = UTF8_DECODER_EXACT.decode(item);
     } catch (cause) {
       throw new AuditumError(E.POLICY_VIOLATION, "Policy bytes must be valid UTF-8", { cause });
     }
@@ -801,7 +1338,11 @@ function coercePolicySync(item: PolicyInput): [CompiledPolicy, Sha256Hex] {
       return coercePolicySync(parsed as PolicyInput);
     }
     const compiled = compileListeningMarkdownSync(item);
-    return [compiled.policy, compiled.policy_profile_sha256];
+    return {
+      pol: compiled.policy,
+      profSha: compiled.policy_profile_sha256,
+      rawProseSpans: extractRawProseSpans(item, compiled.policy),
+    };
   }
   if (typeof item === "string") {
     if (item.trimStart().startsWith("{")) {
@@ -809,49 +1350,77 @@ function coercePolicySync(item: PolicyInput): [CompiledPolicy, Sha256Hex] {
       return coercePolicySync(parsed as PolicyInput);
     }
     const compiled = compileListeningMarkdownSync(item);
-    return [compiled.policy, compiled.policy_profile_sha256];
+    return {
+      pol: compiled.policy,
+      profSha: compiled.policy_profile_sha256,
+      rawProseSpans: extractRawProseSpans(item, compiled.policy),
+    };
   }
   if (isRecord(item)) {
     if (isRecord(item.policy)) {
       const pol = validatePolicy(item.policy);
-      return [pol, sha256BytesSync(UTF8_ENCODER.encode(canonicalizeJcs(pol)))];
+      return {
+        pol,
+        profSha: sha256BytesSync(UTF8_ENCODER.encode(canonicalizeJcs(pol))),
+        rawProseSpans: [],
+      };
     }
     const pol = validatePolicy(item);
-    return [pol, sha256BytesSync(UTF8_ENCODER.encode(canonicalizeJcs(pol)))];
+    return {
+      pol,
+      profSha: sha256BytesSync(UTF8_ENCODER.encode(canonicalizeJcs(pol))),
+      rawProseSpans: [],
+    };
   }
   throw new AuditumError(E.POLICY_VIOLATION, `Unsupported policy input type: ${typeof item}`);
 }
 
-async function coercePolicy(item: PolicyInput): Promise<[CompiledPolicy, Sha256Hex]> {
+export async function coercePolicyInput(item: PolicyInput): Promise<CoercedPolicy> {
   if (item instanceof Uint8Array) {
     let text: string;
     try {
-      text = UTF8_DECODER_FATAL.decode(item);
+      text = UTF8_DECODER_EXACT.decode(item);
     } catch (cause) {
       throw new AuditumError(E.POLICY_VIOLATION, "Policy bytes must be valid UTF-8", { cause });
     }
     if (text.trimStart().startsWith("{")) {
       const parsed = parseJsonStrictBytes(item);
-      return coercePolicy(parsed as PolicyInput);
+      return coercePolicyInput(parsed as PolicyInput);
     }
     const compiled = await compileListeningMarkdown(item);
-    return [compiled.policy, compiled.policy_profile_sha256];
+    return {
+      pol: compiled.policy,
+      profSha: compiled.policy_profile_sha256,
+      rawProseSpans: extractRawProseSpans(item, compiled.policy),
+    };
   }
   if (typeof item === "string") {
     if (item.trimStart().startsWith("{")) {
       const parsed = parseJsonStrictBytes(UTF8_ENCODER.encode(item));
-      return coercePolicy(parsed as PolicyInput);
+      return coercePolicyInput(parsed as PolicyInput);
     }
     const compiled = await compileListeningMarkdown(item);
-    return [compiled.policy, compiled.policy_profile_sha256];
+    return {
+      pol: compiled.policy,
+      profSha: compiled.policy_profile_sha256,
+      rawProseSpans: extractRawProseSpans(item, compiled.policy),
+    };
   }
   if (isRecord(item)) {
     if (isRecord(item.policy)) {
       const pol = validatePolicy(item.policy);
-      return [pol, (await sha256Jcs(pol)).sha256];
+      return {
+        pol,
+        profSha: (await sha256Jcs(pol)).sha256,
+        rawProseSpans: [],
+      };
     }
     const pol = validatePolicy(item);
-    return [pol, (await sha256Jcs(pol)).sha256];
+    return {
+      pol,
+      profSha: (await sha256Jcs(pol)).sha256,
+      rawProseSpans: [],
+    };
   }
   throw new AuditumError(E.POLICY_VIOLATION, `Unsupported policy input type: ${typeof item}`);
 }
@@ -891,6 +1460,96 @@ function matchesKeywords(text: string, keywords: readonly string[]): boolean {
   return keywords.some((kw) => low.includes(kw));
 }
 
+function isSpeechScreeningRuleId(ruleId: string): boolean {
+  const norm = ruleId.trim().toLowerCase().replace(/-/g, "_");
+  return SPEECH_RULE_TOKENS.some((tok) => norm.includes(tok));
+}
+
+function decimalPlacesOfNumber(val: number): number {
+  if (Number.isInteger(val)) return 0;
+  const s = val.toFixed(10).replace(/0+$/, "");
+  const dot = s.indexOf(".");
+  return dot < 0 ? 0 : s.length - dot - 1;
+}
+
+function extractCoarseningKm(obj: Record<string, unknown>): number | undefined {
+  for (const ck of COARSEN_KEYS) {
+    const v = obj[ck];
+    if (typeof v === "number" && Number.isFinite(v) && v >= 0) {
+      return v;
+    }
+  }
+  return undefined;
+}
+
+function hasPreciseLocation(
+  obj: unknown,
+  options: { allowCoarsened?: boolean; minCoarseningKm?: number } = {},
+): boolean {
+  const allowCoarsened = options.allowCoarsened ?? false;
+  const minCoarseningKm = options.minCoarseningKm;
+  if (typeof obj === "string") {
+    return PRECISE_COORD_RE.test(obj);
+  }
+  if (Array.isArray(obj)) {
+    return obj.some((x) => hasPreciseLocation(x, options));
+  }
+  if (isRecord(obj)) {
+    const coarsenedKm = extractCoarseningKm(obj);
+    const explicitlyCoarsened =
+      obj.coarsened === true || (coarsenedKm !== undefined && coarsenedKm > 0.0);
+    const meetsKm =
+      minCoarseningKm === undefined ||
+      minCoarseningKm === 0 ||
+      (coarsenedKm !== undefined && coarsenedKm >= minCoarseningKm);
+    for (const [k, v] of Object.entries(obj)) {
+      const kl = k.toLowerCase();
+      if (PRECISE_LOC_KEYS.has(kl)) {
+        if (!allowCoarsened) return true;
+        if (!explicitlyCoarsened || !meetsKm) return true;
+        if (minCoarseningKm !== undefined && minCoarseningKm >= 1.0) {
+          if (typeof v === "number" && Number.isFinite(v) && decimalPlacesOfNumber(v) >= 3) {
+            return true;
+          }
+          if (typeof v === "string" && PRECISE_COORD_RE.test(v)) {
+            return true;
+          }
+        }
+      } else if (typeof v === "string" || Array.isArray(v) || isRecord(v)) {
+        if (hasPreciseLocation(v, options)) return true;
+      }
+    }
+  }
+  return false;
+}
+
+function collectPublicTextStrings(layer: AuditumLayer): string[] {
+  const out: string[] = [];
+  if (layer.kind === "observation") {
+    if (layer.summary) out.push(layer.summary);
+    for (const t of layer.tiers) {
+      for (const e of t.events) {
+        if (e.notes) out.push(e.notes);
+      }
+    }
+  } else if (layer.kind === "annotation") {
+    if (layer.title) out.push(layer.title);
+    if (layer.note) out.push(layer.note);
+  } else if (layer.kind === "governance") {
+    if (layer.note) out.push(layer.note);
+    if (layer.reason) out.push(layer.reason);
+  } else if (layer.kind === "dispute") {
+    if (layer.note) out.push(layer.note);
+    if (layer.resolution_note) out.push(layer.resolution_note);
+  } else if (layer.kind === "derivation") {
+    if (layer.note) out.push(layer.note);
+  } else if (layer.kind === "encounter") {
+    if (layer.subject) out.push(layer.subject);
+    if (layer.environment?.notes) out.push(layer.environment.notes);
+  }
+  return out;
+}
+
 function checkLayerAgainstPolicy(
   layer: AuditumLayer,
   pol: CompiledPolicy,
@@ -900,7 +1559,6 @@ function checkLayerAgainstPolicy(
   const pid = pol.policy_id;
   const constraints = pol.constraints ?? {};
   const layerId = options?.layerId;
-  const proseSuppressed = options?.proseSuppressed ?? false;
 
   const add = (rule: string, message: string): void => {
     const item: PolicyViolation = {
@@ -913,8 +1571,33 @@ function checkLayerAgainstPolicy(
     violations.push(item);
   };
 
+  const forbidExt = new Set<string>(constraints.forbidden_extractions ?? []);
+  const rp = constraints.redaction_policy;
+  const isolateCats = new Set<string>(rp?.isolate_categories ?? []);
+  const forbidProse = rp?.forbid_public_prose === true;
+  const coarseningKm = rp?.location_coarsening_km;
+
+  // Public-layer exact_location / isolate_categories.location / location_coarsening_km across ALL layers
+  if (forbidExt.has("exact_location") || isolateCats.has("location")) {
+    if (hasPreciseLocation(layer, { allowCoarsened: false })) {
+      add(
+        forbidExt.has("exact_location")
+          ? "forbidden_extractions.exact_location"
+          : "redaction_policy.isolate_categories.location",
+        `Public ${layer.kind} layer contains precise geographic coordinates`,
+      );
+    }
+  } else if (coarseningKm !== undefined && coarseningKm > 0) {
+    if (hasPreciseLocation(layer, { allowCoarsened: true, minCoarseningKm: coarseningKm })) {
+      add(
+        "redaction_policy.location_coarsening_km",
+        `Public ${layer.kind} layer carries coordinates finer than location_coarsening_km=${coarseningKm}`,
+      );
+    }
+  }
+
   if (layer.kind === "observation") {
-    // listening_modes allow/deny
+    // listening_modes allow/deny (explicit empty allow: [] denies ALL!)
     const lm = constraints.listening_modes;
     if (lm) {
       const candidates = [
@@ -923,13 +1606,13 @@ function checkLayerAgainstPolicy(
         layer.mode_frame?.family,
       ].filter((x): x is string => typeof x === "string");
       const denySet = new Set(lm.deny ?? []);
-      const allowSet = new Set(lm.allow ?? []);
       for (const modeVal of candidates) {
         if (denySet.has(modeVal)) {
           add("listening_modes.deny", `Listening mode ${modeVal} is denied by policy ${pid}`);
         }
       }
-      if (allowSet.size > 0) {
+      if (lm.allow !== undefined) {
+        const allowSet = new Set(lm.allow);
         if (candidates.length === 0 || !candidates.some((c) => allowSet.has(c))) {
           add(
             "listening_modes.allow",
@@ -989,18 +1672,14 @@ function checkLayerAgainstPolicy(
       }
     }
 
-    // forbidden_extractions & isolate_categories
-    const forbidExt = new Set<string>(constraints.forbidden_extractions ?? []);
-    const isolateCats = new Set<string>(constraints.redaction_policy?.isolate_categories ?? []);
-
-    if (forbidExt.has("untyped_prose") && layer.summary && !proseSuppressed) {
-      add("forbidden_extractions.untyped_prose", "Observation summary violates forbidden untyped_prose");
-    }
-    if (constraints.redaction_policy?.forbid_public_prose === true && layer.summary) {
-      add(
-        "redaction_policy.forbid_public_prose",
-        "Public observation summary forbidden by redaction_policy",
-      );
+    // forbid_public_prose & untyped_prose (never bypassed by Markdown no-untyped-prose!)
+    if (layer.summary && layer.summary.trim().length > 0) {
+      if (forbidExt.has("untyped_prose")) {
+        add("forbidden_extractions.untyped_prose", "Observation summary violates forbidden untyped_prose");
+      }
+      if (forbidProse) {
+        add("redaction_policy.forbid_public_prose", "Public observation summary forbidden by redaction_policy");
+      }
     }
 
     if (forbidExt.has("raw_events")) {
@@ -1049,6 +1728,31 @@ function checkLayerAgainstPolicy(
         }
       }
       for (const ev of tier.events) {
+        if (
+          constraints.opacity_and_silence?.forbid_silent_omission === true &&
+          ev.value_status !== undefined &&
+          ev.value_status !== "known" &&
+          (!ev.absence_reason || ev.absence_reason.trim().length === 0)
+        ) {
+          add(
+            "opacity_and_silence.forbid_silent_omission",
+            `Event ${ev.label} with value_status=${ev.value_status} lacks absence_reason`,
+          );
+        }
+        if (ev.notes && ev.notes.trim().length > 0) {
+          if (forbidExt.has("untyped_prose")) {
+            add(
+              "forbidden_extractions.untyped_prose",
+              `Event ${ev.label} notes violate untyped_prose prohibition`,
+            );
+          }
+          if (forbidProse) {
+            add(
+              "redaction_policy.forbid_public_prose",
+              `Event ${ev.label} notes forbidden by redaction_policy`,
+            );
+          }
+        }
         if (eventIsAbsentOrUndetermined(ev)) continue;
         const elabel = ev.label;
         for (const extKey of [
@@ -1086,38 +1790,83 @@ function checkLayerAgainstPolicy(
         }
         if (
           isolateCats.has("location") &&
-          (matchesKeywords(elabel, EXTRACTION_KEYWORDS.exact_location!) ||
-            (typeof ev.value === "string" && COORD_RE.test(ev.value)))
+          matchesKeywords(elabel, EXTRACTION_KEYWORDS.exact_location!)
         ) {
           add(
             "redaction_policy.isolate_categories.location",
             `Event ${elabel} leaks exact location into public tier`,
           );
         }
-        if (forbidExt.has("untyped_prose") && ev.notes && !proseSuppressed) {
-          add(
-            "forbidden_extractions.untyped_prose",
-            `Event ${elabel} notes violate untyped_prose prohibition`,
-          );
-        }
       }
     }
 
-    // media_policy.max_window_ms on input_rendition
+    // media_policy.max_window_ms on input_rendition (ms + sample) AND media_sample event intervals!
     const mp = constraints.media_policy;
     const rend = layer.input_rendition;
-    if (
-      mp?.max_window_ms !== undefined &&
-      rend &&
-      rend.start_ms !== undefined &&
-      rend.end_ms !== undefined
-    ) {
-      const span = rend.end_ms - rend.start_ms;
-      if (span > mp.max_window_ms) {
-        add(
-          "media_policy.max_window_ms",
-          `input_rendition window ${span}ms exceeds max_window_ms ${mp.max_window_ms}ms`,
+    const resolveSr = (): number | undefined => {
+      const rendSr = rend?.sample_rate_hz;
+      if (typeof rendSr === "number" && Number.isFinite(rendSr) && rendSr > 0) return rendSr;
+      const mediaSr =
+        layer.media_ref !== undefined
+          ? options?.mediaById?.get(layer.media_ref)?.sample_rate_hz
+          : undefined;
+      if (typeof mediaSr === "number" && Number.isFinite(mediaSr) && mediaSr > 0) return mediaSr;
+      const encSr = options?.encounterSampleRateHz;
+      if (typeof encSr === "number" && Number.isFinite(encSr) && encSr > 0) return encSr;
+      return undefined;
+    };
+    if (mp?.max_window_ms !== undefined) {
+      if (rend) {
+        if (rend.start_ms !== undefined && rend.end_ms !== undefined) {
+          const span = rend.end_ms - rend.start_ms;
+          if (span > mp.max_window_ms) {
+            add(
+              "media_policy.max_window_ms",
+              `input_rendition window ${span}ms exceeds max_window_ms ${mp.max_window_ms}ms`,
+            );
+          }
+        }
+        if (rend.start_sample !== undefined && rend.end_sample !== undefined) {
+          const sr = resolveSr();
+          if (sr === undefined) {
+            add(
+              "media_policy.max_window_ms",
+              "Sample-bounded input_rendition cannot be checked against max_window_ms without sample_rate_hz",
+            );
+          } else {
+            const spanMs = ((rend.end_sample - rend.start_sample) / sr) * 1000.0;
+            if (spanMs > mp.max_window_ms) {
+              add(
+                "media_policy.max_window_ms",
+                `input_rendition sample window ${spanMs.toFixed(3)}ms exceeds max_window_ms ${mp.max_window_ms}ms`,
+              );
+            }
+          }
+        }
+      }
+      if (layer.time_basis === "media_sample") {
+        const sampleEvents = layer.tiers.flatMap((t) =>
+          t.events.filter((ev) => ev.start_sample !== undefined && ev.end_sample !== undefined),
         );
+        if (sampleEvents.length > 0) {
+          const sr = resolveSr();
+          if (sr === undefined) {
+            add(
+              "media_policy.max_window_ms",
+              "Cannot verify media_sample event intervals against max_window_ms without sample_rate_hz",
+            );
+          } else {
+            for (const ev of sampleEvents) {
+              const evMs = ((ev.end_sample! - ev.start_sample!) / sr) * 1000.0;
+              if (evMs > mp.max_window_ms) {
+                add(
+                  "media_policy.max_window_ms",
+                  `Event ${ev.label} sample window ${evMs.toFixed(3)}ms exceeds max_window_ms ${mp.max_window_ms}ms`,
+                );
+              }
+            }
+          }
+        }
       }
     }
 
@@ -1126,6 +1875,7 @@ function checkLayerAgainstPolicy(
     const maxReid = fp?.max_reidentification_risk;
     const deniedKinds = new Set(fp?.denied_feature_kinds ?? []);
     const maxDims = fp?.max_embedding_dimensions;
+    const hasAllowedSpaces = fp?.allowed_embedding_spaces_sha256 !== undefined;
     const allowedSpaces = new Set(fp?.allowed_embedding_spaces_sha256 ?? []);
     const forbidRecon = fp?.forbid_reconstructable_features === true;
     const allowLowRes = fp?.allow_low_res_spectral;
@@ -1151,7 +1901,7 @@ function checkLayerAgainstPolicy(
             `Embedding dimensions ${fref.embedding_space.dimensions} exceed max_embedding_dimensions ${maxDims}`,
           );
         }
-        if (allowedSpaces.size > 0) {
+        if (hasAllowedSpaces) {
           const spaceSha = sha256BytesSync(
             UTF8_ENCODER.encode(canonicalizeJcs(fref.embedding_space)),
           );
@@ -1206,25 +1956,12 @@ function checkLayerAgainstPolicy(
       }
     }
   } else if (layer.kind === "annotation") {
-    const forbidExt = new Set<string>(constraints.forbidden_extractions ?? []);
-    if (forbidExt.has("untyped_prose") && layer.note && !proseSuppressed) {
-      add("forbidden_extractions.untyped_prose", "Annotation note violates untyped_prose prohibition");
-    }
-    if (constraints.redaction_policy?.forbid_public_prose === true && layer.note) {
-      add("redaction_policy.forbid_public_prose", "Public annotation note forbidden by redaction_policy");
-    }
-  } else if (layer.kind === "encounter") {
-    const forbidExt = new Set<string>(constraints.forbidden_extractions ?? []);
-    const isolateCats = new Set<string>(constraints.redaction_policy?.isolate_categories ?? []);
-    const env = layer.environment;
-    if (env && (forbidExt.has("exact_location") || isolateCats.has("location"))) {
-      for (const fieldVal of Object.values(env)) {
-        if (typeof fieldVal === "string" && COORD_RE.test(fieldVal)) {
-          add(
-            "forbidden_extractions.exact_location",
-            "Public encounter.environment contains exact coordinate pair",
-          );
-        }
+    if (layer.note && layer.note.trim().length > 0) {
+      if (forbidExt.has("untyped_prose")) {
+        add("forbidden_extractions.untyped_prose", "Annotation note violates untyped_prose prohibition");
+      }
+      if (forbidProse) {
+        add("redaction_policy.forbid_public_prose", "Public annotation note forbidden by redaction_policy");
       }
     }
   }
@@ -1236,14 +1973,14 @@ function checkLayerAgainstPolicy(
  * Enforce one or more compiled auditum.policy/1 policies on input windows, layers, and archives.
  */
 export class PolicyEnforcer {
-  private readonly entries: ReadonlyArray<readonly [CompiledPolicy, Sha256Hex]>;
+  private readonly entries: readonly CoercedPolicy[];
 
   constructor(policies: readonly PolicyInput[]) {
     this.entries = policies.map((p) => coercePolicySync(p));
   }
 
   get policies(): CompiledPolicy[] {
-    return this.entries.map(([p]) => p);
+    return this.entries.map((e) => e.pol);
   }
 
   /**
@@ -1252,7 +1989,7 @@ export class PolicyEnforcer {
   checkInputWindow(options: InputWindowCheckOptions): InputWindowCheckResult {
     const violations: PolicyViolation[] = [];
     let recommended: RouteDecisionOutcome = "proceed";
-    for (const [pol] of this.entries) {
+    for (const { pol } of this.entries) {
       const pid = pol.policy_id;
       const mp = pol.constraints.media_policy;
       const osCfg = pol.constraints.opacity_and_silence;
@@ -1282,14 +2019,25 @@ export class PolicyEnforcer {
         });
         recommended = osCfg?.coded_silence_default_outcome ?? "refuse";
       }
-      if (mp?.require_speech_free === true && options.speechDetected === true) {
-        violations.push({
-          code: E.POLICY_VIOLATION,
-          policy_id: pid,
-          rule: "media_policy.require_speech_free",
-          message: "Speech detected under require_speech_free policy",
-        });
-        recommended = osCfg?.coded_silence_default_outcome ?? "refuse";
+      if (mp?.require_speech_free === true) {
+        if (options.speechDetected === true) {
+          violations.push({
+            code: E.POLICY_VIOLATION,
+            policy_id: pid,
+            rule: "media_policy.require_speech_free",
+            message: "Speech detected under require_speech_free policy",
+          });
+          recommended = osCfg?.coded_silence_default_outcome ?? "refuse";
+        } else if (options.speechDetected === undefined) {
+          violations.push({
+            code: E.POLICY_VIOLATION,
+            policy_id: pid,
+            rule: "media_policy.require_speech_free",
+            message:
+              "Speech screening result (speechDetected=false) is required under require_speech_free policy",
+          });
+          recommended = osCfg?.coded_silence_default_outcome ?? "refuse";
+        }
       }
     }
     return {
@@ -1304,7 +2052,7 @@ export class PolicyEnforcer {
    */
   checkLayer(layer: AuditumLayer, options?: CheckLayerOptions): PolicyViolation[] {
     const violations: PolicyViolation[] = [];
-    for (const [pol] of this.entries) {
+    for (const { pol } of this.entries) {
       violations.push(...checkLayerAgainstPolicy(layer, pol, options));
     }
     return violations;
@@ -1329,6 +2077,60 @@ export class PolicyEnforcer {
 }
 
 /**
+ * Collect all Mode B bound `policy_constraints` policies plus any caller-supplied policies.
+ * Used by export authorization and projection to preserve governing constraints even when
+ * disclosures are stripped during projection.
+ */
+export async function collectGoverningPolicies(
+  layers: ReadonlyMap<Sha256Ref, AuditumLayer>,
+  disclosures: ReadonlyMap<Sha256Ref, AuditumDisclosure>,
+  suppliedPolicies: readonly PolicyInput[] = [],
+): Promise<CompiledPolicy[]> {
+  const byProfile = new Map<Sha256Hex, CompiledPolicy>();
+  for (const item of suppliedPolicies) {
+    const coerced = await coercePolicyInput(item);
+    byProfile.set(coerced.profSha, coerced.pol);
+  }
+  for (const layer of layers.values()) {
+    if (layer.kind !== "governance" || layer.subtype !== "policy_ref") continue;
+    for (const did of layer.disclosures ?? []) {
+      const disc = disclosures.get(did);
+      if (disc && disc.category === "policy_constraints") {
+        const pol = validatePolicy(disc.payload);
+        const profSha = (await sha256Jcs(pol)).sha256;
+        if (
+          pol.policy_id === layer.policy_id &&
+          pol.source_document_sha256 === layer.policy_sha256 &&
+          layer.policy_profile_sha256 !== undefined &&
+          profSha === layer.policy_profile_sha256
+        ) {
+          byProfile.set(profSha, pol);
+        }
+      }
+    }
+  }
+  return [...byProfile.values()];
+}
+
+function getLayerAncestors(
+  layers: ReadonlyMap<Sha256Ref, AuditumLayer>,
+  lid: Sha256Ref,
+): Set<Sha256Ref> {
+  const seen = new Set<Sha256Ref>();
+  const start = layers.get(lid);
+  if (!start) return seen;
+  const stack = [...start.parent_ids];
+  while (stack.length > 0) {
+    const p = stack.pop()!;
+    if (!seen.has(p) && layers.has(p)) {
+      seen.add(p);
+      for (const pp of layers.get(p)!.parent_ids) stack.push(pp);
+    }
+  }
+  return seen;
+}
+
+/**
  * Evaluate dual-mode policy conformance (Mode A external policies + Mode B policy_constraints disclosures).
  */
 export async function evaluatePolicyConformance(
@@ -1342,45 +2144,75 @@ export async function evaluatePolicyConformance(
   const currentSnapshot = options?.currentSnapshot ?? false;
   const sigList = [...signatures];
 
-  type PolicyEntry = { pol: CompiledPolicy; profSha: Sha256Hex; mode: "external" | "disclosure" };
-  const bySourceSha = new Map<Sha256Hex, PolicyEntry>();
-  const byProfileSha = new Map<Sha256Hex, PolicyEntry>();
-  const activePolicies = new Map<Sha256Hex, PolicyEntry>();
+  const violations: PolicyViolation[] = [];
+  const unverifiedExternal: UnverifiedExternalPolicy[] = [];
 
-  for (const item of options?.policies ?? []) {
-    const [pol, profSha] = await coercePolicy(item);
-    const entry: PolicyEntry = { pol, profSha, mode: "external" };
-    bySourceSha.set(pol.source_document_sha256, entry);
-    byProfileSha.set(profSha, entry);
-    activePolicies.set(profSha, entry);
-  }
-
+  // 1. Validate all Mode B policy_constraints disclosures upfront (keyed strictly by disclosure ID).
+  const policyDisclosures = new Map<Sha256Ref, { pol: CompiledPolicy; profSha: Sha256Hex; bound: boolean }>();
+  const policyProseSnippets: string[] = [];
   const sortedDiscIds = [...disclosures.keys()].sort();
   for (const did of sortedDiscIds) {
     const disc = disclosures.get(did)!;
     if (disc.category === "policy_constraints") {
       const pol = validatePolicy(disc.payload);
       const profSha = (await sha256Jcs(pol)).sha256;
-      const entry: PolicyEntry = { pol, profSha, mode: "disclosure" };
-      if (!bySourceSha.has(pol.source_document_sha256)) {
-        bySourceSha.set(pol.source_document_sha256, entry);
+      policyDisclosures.set(did, { pol, profSha, bound: false });
+    } else if (disc.category === "policy_prose") {
+      for (const v of Object.values(disc.payload)) {
+        if (typeof v === "string" && v.trim().length >= 16) {
+          policyProseSnippets.push(v.trim());
+        }
       }
-      if (!byProfileSha.has(profSha)) {
-        byProfileSha.set(profSha, entry);
-      }
-      activePolicies.set(profSha, entry);
     }
   }
 
-  const violations: PolicyViolation[] = [];
-  const unverifiedExternal: UnverifiedExternalPolicy[] = [];
+  // 2. Coerce all caller-supplied Mode A external policies.
+  const externalEntries: Array<CoercedPolicy & { matched: boolean }> = [];
+  for (const item of options?.policies ?? []) {
+    const coerced = await coercePolicyInput(item);
+    externalEntries.push({ ...coerced, matched: false });
+  }
 
-  let proseSuppressed = false;
-  let hasScreenedNegative = false;
-  let hasRefusalOrRoute = false;
+  // 3. Match every policy_ref layer against bound Mode B disclosures and supplied Mode A policies.
+  type ActivePolicyEntry = {
+    pol: CompiledPolicy;
+    profSha: Sha256Hex;
+    mode: "external" | "disclosure";
+    rawProseSpans: string[];
+    governingRefIds: Set<Sha256Ref>;
+  };
+  const activePolicies = new Map<Sha256Hex, ActivePolicyEntry>();
+
+  const registerActive = (
+    pol: CompiledPolicy,
+    profSha: Sha256Hex,
+    mode: "external" | "disclosure",
+    refId: Sha256Ref | null,
+    rawProseSpans: string[],
+  ): void => {
+    let existing = activePolicies.get(profSha);
+    if (!existing) {
+      existing = {
+        pol,
+        profSha,
+        mode,
+        rawProseSpans: [...rawProseSpans],
+        governingRefIds: new Set<Sha256Ref>(),
+      };
+      activePolicies.set(profSha, existing);
+    } else {
+      if (mode === "external") existing.mode = "external";
+      for (const sp of rawProseSpans) {
+        if (!existing.rawProseSpans.includes(sp)) existing.rawProseSpans.push(sp);
+      }
+    }
+    if (refId !== null) existing.governingRefIds.add(refId);
+  };
+
   const boundMediaIds = new Set<string>();
-
+  const policyRefLayers = new Map<Sha256Ref, GovernanceLayer>();
   const sortedLayerIds = [...layers.keys()].sort();
+
   for (const lid of sortedLayerIds) {
     const layer = layers.get(lid)!;
     if (layer.kind === "encounter" || layer.kind === "governance") {
@@ -1388,67 +2220,165 @@ export async function evaluatePolicyConformance(
         boundMediaIds.add(b.media_id);
       }
     }
-    if (layer.kind === "governance") {
-      if (layer.subtype === "refusal" || layer.subtype === "route_decision") {
-        hasRefusalOrRoute = true;
+    if (layer.kind === "governance" && layer.subtype === "policy_ref") {
+      policyRefLayers.set(lid, layer);
+    }
+  }
+
+  for (const [lid, layer] of policyRefLayers) {
+    const pId = layer.policy_id!;
+    const pSha = layer.policy_sha256!;
+    const pProf = layer.policy_profile_sha256;
+    let matchedRef = false;
+
+    // 3a. Mode B: ONLY disclosures explicitly listed in P.disclosures[] can bind to P!
+    for (const did of layer.disclosures ?? []) {
+      const discEntry = policyDisclosures.get(did);
+      if (!discEntry) continue;
+      discEntry.bound = true;
+      const { pol, profSha } = discEntry;
+      let bindingOk = true;
+      if (pol.policy_id !== pId) {
+        bindingOk = false;
+        violations.push({
+          code: E.POLICY_VIOLATION,
+          policy_id: pId,
+          layer_id: lid,
+          rule: "policy_ref.policy_id",
+          message: `Bound policy_constraints disclosure policy_id ${pol.policy_id} does not match policy_ref.policy_id ${pId}`,
+        });
       }
-      for (const rule of layer.rules_applied ?? []) {
-        const norm = rule
-          .replace(/^[\x09-\x0d ]+|[\x09-\x0d ]+$/g, "")
-          .toLowerCase()
-          .replaceAll("_", "-");
-        if (PROSE_SUPPRESSION_RULES.has(norm)) {
-          proseSuppressed = true;
-        }
+      if (pol.source_document_sha256 !== pSha) {
+        bindingOk = false;
+        violations.push({
+          code: E.POLICY_VIOLATION,
+          policy_id: pId,
+          layer_id: lid,
+          rule: "policy_ref.policy_sha256",
+          message: "Bound policy_constraints disclosure source_document_sha256 does not match policy_ref.policy_sha256",
+        });
       }
-      if (layer.subtype === "policy_ref") {
-        for (const ro of layer.rule_outcomes ?? []) {
-          if (ro.outcome === "screened_negative") hasScreenedNegative = true;
-        }
-        const psha = layer.policy_sha256!;
-        const pprof = layer.policy_profile_sha256;
-        const matched = (pprof ? byProfileSha.get(pprof) : undefined) ?? bySourceSha.get(psha);
-        if (!matched) {
-          unverifiedExternal.push({
+      if (pProf === undefined || profSha !== pProf) {
+        bindingOk = false;
+        violations.push({
+          code: E.POLICY_VIOLATION,
+          policy_id: pId,
+          layer_id: lid,
+          rule: "policy_ref.policy_profile_sha256",
+          message:
+            pProf === undefined
+              ? "policy_ref referencing a policy_constraints disclosure must pin policy_profile_sha256"
+              : "Bound policy_constraints disclosure JCS hash does not match policy_ref.policy_profile_sha256",
+        });
+      }
+      if (
+        layer.commitment_count !== undefined &&
+        layer.commitment_count !== (pol.commitment_spans?.length ?? 0)
+      ) {
+        violations.push({
+          code: E.POLICY_VIOLATION,
+          policy_id: pId,
+          layer_id: lid,
+          rule: "policy_ref.commitment_count",
+          message: "policy_ref.commitment_count does not match compiled commitment_spans length",
+        });
+      }
+      if (bindingOk) {
+        matchedRef = true;
+        registerActive(pol, profSha, "disclosure", lid, []);
+      }
+    }
+
+    // 3b. Mode A: external policies supplied in options.policies[]
+    for (const ext of externalEntries) {
+      const idMatch = ext.pol.policy_id === pId;
+      const srcMatch = ext.pol.source_document_sha256 === pSha;
+      const profMatch = pProf === undefined || ext.profSha === pProf;
+
+      if (idMatch && srcMatch && profMatch) {
+        ext.matched = true;
+        matchedRef = true;
+        if (
+          layer.commitment_count !== undefined &&
+          layer.commitment_count !== (ext.pol.commitment_spans?.length ?? 0)
+        ) {
+          violations.push({
+            code: E.POLICY_VIOLATION,
+            policy_id: pId,
             layer_id: lid,
-            policy_id: layer.policy_id!,
-            policy_sha256: psha,
+            rule: "policy_ref.commitment_count",
+            message: "policy_ref.commitment_count does not match compiled commitment_spans length",
           });
-        } else {
-          const { pol, profSha } = matched;
-          if (psha !== pol.source_document_sha256) {
-            violations.push({
-              code: E.POLICY_VIOLATION,
-              policy_id: pol.policy_id,
-              layer_id: lid,
-              rule: "policy_ref.policy_sha256",
-              message: "policy_ref.policy_sha256 does not match compiled source_document_sha256",
-            });
-          }
-          if (pprof !== undefined && pprof !== profSha) {
-            violations.push({
-              code: E.POLICY_VIOLATION,
-              policy_id: pol.policy_id,
-              layer_id: lid,
-              rule: "policy_ref.policy_profile_sha256",
-              message: "policy_ref.policy_profile_sha256 does not match compiled policy JCS hash",
-            });
-          }
-          if (
-            layer.commitment_count !== undefined &&
-            layer.commitment_count !== (pol.commitment_spans?.length ?? 0)
-          ) {
-            violations.push({
-              code: E.POLICY_VIOLATION,
-              policy_id: pol.policy_id,
-              layer_id: lid,
-              rule: "policy_ref.commitment_count",
-              message:
-                "policy_ref.commitment_count does not match compiled commitment_spans length",
-            });
-          }
         }
+        registerActive(ext.pol, ext.profSha, "external", lid, ext.rawProseSpans);
+      } else if (
+        (idMatch && srcMatch && !profMatch) ||
+        (pProf !== undefined && ext.profSha === pProf && (!idMatch || !srcMatch))
+      ) {
+        ext.matched = true;
+        matchedRef = true;
+        if (!idMatch) {
+          violations.push({
+            code: E.POLICY_VIOLATION,
+            policy_id: ext.pol.policy_id,
+            layer_id: lid,
+            rule: "policy_ref.policy_id",
+            message: `policy_ref.policy_id ${pId} does not match supplied policy_id ${ext.pol.policy_id}`,
+          });
+        }
+        if (!srcMatch) {
+          violations.push({
+            code: E.POLICY_VIOLATION,
+            policy_id: ext.pol.policy_id,
+            layer_id: lid,
+            rule: "policy_ref.policy_sha256",
+            message: "policy_ref.policy_sha256 does not match compiled source_document_sha256",
+          });
+        }
+        if (!profMatch) {
+          violations.push({
+            code: E.POLICY_VIOLATION,
+            policy_id: ext.pol.policy_id,
+            layer_id: lid,
+            rule: "policy_ref.policy_profile_sha256",
+            message: "policy_ref.policy_profile_sha256 does not match compiled policy JCS hash",
+          });
+        }
+        registerActive(ext.pol, ext.profSha, "external", lid, ext.rawProseSpans);
       }
+    }
+
+    if (!matchedRef) {
+      unverifiedExternal.push({
+        layer_id: lid,
+        policy_id: pId,
+        policy_sha256: pSha,
+      });
+    }
+  }
+
+  // 4. Reject any unbound policy_constraints disclosure (attached to non-policy_ref layer or orphaned).
+  for (const [did, discEntry] of policyDisclosures) {
+    if (!discEntry.bound) {
+      violations.push({
+        code: E.POLICY_VIOLATION,
+        policy_id: discEntry.pol.policy_id,
+        rule: "policy_disclosure.unbound",
+        message: `policy_constraints disclosure ${did} is not referenced by any governance policy_ref layer`,
+      });
+    }
+  }
+
+  // 5. Reject any caller-supplied external policy that matched NO policy_ref layer!
+  for (const ext of externalEntries) {
+    if (!ext.matched) {
+      violations.push({
+        code: E.POLICY_VIOLATION,
+        policy_id: ext.pol.policy_id,
+        rule: "policy.unmatched_external",
+        message: `Supplied external policy ${ext.pol.policy_id} matches no policy_ref layer in archive`,
+      });
+      registerActive(ext.pol, ext.profSha, "external", null, ext.rawProseSpans);
     }
   }
 
@@ -1456,25 +2386,87 @@ export async function evaluatePolicyConformance(
   const encounters = sortedLayerIds
     .map((id) => layers.get(id)!)
     .filter((l) => l.kind === "encounter");
+  const encounterSampleRateHz = encounters.find(
+    (e) => e.capture_apparatus?.sample_rate_hz !== undefined,
+  )?.capture_apparatus?.sample_rate_hz;
   const mediaEntries = manifest.media;
+  const mediaById = new Map(mediaEntries.map((m) => [m.id, m]));
   const entries = manifest.entries;
 
+  const observationLayers = sortedLayerIds
+    .map((id) => [id, layers.get(id)!] as const)
+    .filter((entry): entry is readonly [Sha256Ref, Extract<AuditumLayer, { kind: "observation" }>] =>
+      entry[1].kind === "observation",
+    );
+
+  const hasRefusalOrRoute = sortedLayerIds.some((id) => {
+    const l = layers.get(id)!;
+    return l.kind === "governance" && (l.subtype === "refusal" || l.subtype === "route_decision");
+  });
+
+  const hasAttributedRefusalOrNonProceedRoute = sortedLayerIds.some((id) => {
+    const l = layers.get(id)!;
+    if (l.kind !== "governance") return false;
+    if (l.subtype === "refusal") return Boolean(l.attributed_to && l.reason);
+    if (l.subtype === "route_decision") return l.outcome !== undefined && l.outcome !== "proceed";
+    return false;
+  });
+
+  const hasGovernanceAbsenceAccounting = sortedLayerIds.some((id) => {
+    const l = layers.get(id)!;
+    if (l.kind === "forgetting") return true;
+    return (
+      l.kind === "governance" &&
+      (l.subtype === "refusal" ||
+        l.subtype === "route_decision" ||
+        l.subtype === "projection_receipt")
+    );
+  });
+
+  // 6. Evaluate every active policy against the archive.
   for (const profSha of [...activePolicies.keys()].sort()) {
-    const { pol, mode } = activePolicies.get(profSha)!;
+    const activeEntry = activePolicies.get(profSha)!;
+    const { pol, mode, rawProseSpans, governingRefIds } = activeEntry;
     const pid = pol.policy_id;
     const constraints = pol.constraints ?? {};
-    checkedPolicies.push({
-      policy_id: pid,
-      source_document_sha256: pol.source_document_sha256,
-      policy_profile_sha256: profSha,
-      mode,
-    });
+    if (governingRefIds.size > 0) {
+      checkedPolicies.push({
+        policy_id: pid,
+        source_document_sha256: pol.source_document_sha256,
+        policy_profile_sha256: profSha,
+        mode,
+      });
+    }
+
+    // Include linked descendant policy_ref layers sharing this policy's source_document_sha256
+    const scopedPolicyRefIds = new Set<Sha256Ref>(governingRefIds);
+    for (const [prId, prLayer] of policyRefLayers) {
+      if (scopedPolicyRefIds.has(prId)) continue;
+      if (prLayer.policy_sha256 !== pol.source_document_sha256) continue;
+      if (prLayer.supersedes_policy_layer_id && governingRefIds.has(prLayer.supersedes_policy_layer_id)) {
+        scopedPolicyRefIds.add(prId);
+        continue;
+      }
+      const anc = getLayerAncestors(layers, prId);
+      for (const gid of governingRefIds) {
+        if (anc.has(gid)) {
+          scopedPolicyRefIds.add(prId);
+          break;
+        }
+      }
+    }
+
+    const violationCountBefore = violations.length;
 
     // Check every layer
     for (const lid of sortedLayerIds) {
       const layer = layers.get(lid)!;
       violations.push(
-        ...checkLayerAgainstPolicy(layer, pol, { layerId: lid, proseSuppressed }),
+        ...checkLayerAgainstPolicy(layer, pol, {
+          layerId: lid,
+          mediaById,
+          encounterSampleRateHz,
+        }),
       );
       if (layer.kind === "observation" && layer.orientation_sha256 !== undefined) {
         for (const plid of layer.policy_layer_ids ?? []) {
@@ -1529,8 +2521,9 @@ export async function evaluatePolicyConformance(
     // media_policy checks
     const mp = constraints.media_policy;
     if (mp) {
-      const allowedStatuses = new Set<string>(mp.allowed_statuses ?? []);
-      if (allowedStatuses.size > 0) {
+      // Explicit empty allowed_statuses: [] denies ALL media entries!
+      if (mp.allowed_statuses !== undefined) {
+        const allowedStatuses = new Set<string>(mp.allowed_statuses);
         for (const med of mediaEntries) {
           if (!allowedStatuses.has(med.status)) {
             violations.push({
@@ -1572,20 +2565,76 @@ export async function evaluatePolicyConformance(
           }
         }
       }
+
+      // Scoped speech screening (#5): ONLY affirmative rule_outcomes on governing/linked policy_ref
+      // with outcome === "screened_negative", gate === "input", speech rule_id, and target_media_ids
+      // covering every captured media ID!
       if (mp.require_speech_free === true) {
-        const hasAudioOrObs =
-          mediaEntries.some((m) => m.status === "embedded" || m.status === "external") ||
-          sortedLayerIds.some((id) => layers.get(id)!.kind === "observation");
-        if (hasAudioOrObs && !hasScreenedNegative && !hasRefusalOrRoute) {
-          violations.push({
-            code: E.POLICY_VIOLATION,
-            policy_id: pid,
-            rule: "media_policy.require_speech_free",
-            message:
-              "require_speech_free requires a policy_ref rule_outcome 'screened_negative' or refusal/route_decision",
-          });
+        const capturedMediaIds = mediaEntries
+          .filter((m) => m.status === "embedded" || m.status === "external")
+          .map((m) => m.id);
+        const qualifyingOutcomes: RuleOutcome[] = [];
+        for (const prId of scopedPolicyRefIds) {
+          const prLayer = policyRefLayers.get(prId);
+          if (!prLayer) continue;
+          for (const ro of (prLayer.rule_outcomes ?? []) as RuleOutcome[]) {
+            if (
+              ro.outcome === "screened_negative" &&
+              ro.gate === "input" &&
+              isSpeechScreeningRuleId(ro.rule_id)
+            ) {
+              qualifyingOutcomes.push(ro);
+            }
+          }
+        }
+        if (capturedMediaIds.length > 0) {
+          const coveredIds = new Set<string>();
+          for (const ro of qualifyingOutcomes) {
+            for (const mid of ro.target_media_ids ?? []) coveredIds.add(mid);
+          }
+          const missingIds = capturedMediaIds.filter((mid) => !coveredIds.has(mid)).sort();
+          if (missingIds.length > 0) {
+            violations.push({
+              code: E.POLICY_VIOLATION,
+              policy_id: pid,
+              rule: "media_policy.require_speech_free",
+              message: `require_speech_free requires a governing policy_ref rule_outcome with outcome='screened_negative', gate='input', speech rule_id, and target_media_ids covering [${missingIds.join(", ")}]`,
+            });
+          }
+        } else if (observationLayers.length > 0) {
+          const obsMediaRefs = [
+            ...new Set(
+              observationLayers
+                .map(([, obs]) => obs.media_ref)
+                .filter((m): m is string => m !== undefined),
+            ),
+          ];
+          if (qualifyingOutcomes.length === 0) {
+            violations.push({
+              code: E.POLICY_VIOLATION,
+              policy_id: pid,
+              rule: "media_policy.require_speech_free",
+              message:
+                "require_speech_free requires a governing policy_ref screened_negative input rule_outcome",
+            });
+          } else if (obsMediaRefs.length > 0) {
+            const coveredIds = new Set<string>();
+            for (const ro of qualifyingOutcomes) {
+              for (const mid of ro.target_media_ids ?? []) coveredIds.add(mid);
+            }
+            const missingRefs = obsMediaRefs.filter((mid) => !coveredIds.has(mid)).sort();
+            if (missingRefs.length > 0) {
+              violations.push({
+                code: E.POLICY_VIOLATION,
+                policy_id: pid,
+                rule: "media_policy.require_speech_free",
+                message: `require_speech_free target_media_ids missing observed media_refs [${missingRefs.join(", ")}]`,
+              });
+            }
+          }
         }
       }
+
       if (mp.require_media_binding === true) {
         for (const med of mediaEntries) {
           if (
@@ -1615,19 +2664,24 @@ export async function evaluatePolicyConformance(
       }
     }
 
-    // redaction_policy checks
+    // redaction_policy checks (explicit empty allowlists deny ALL!)
     const rp = constraints.redaction_policy;
-    const allowedProj = new Set<string>(rp?.allowed_projections ?? []);
-    if (allowedProj.size > 0 && !allowedProj.has(manifest.projection)) {
-      violations.push({
-        code: E.POLICY_VIOLATION,
-        policy_id: pid,
-        rule: "redaction_policy.allowed_projections",
-        message: `Projection ${manifest.projection} not in allowed_projections`,
-      });
+    if (rp?.allowed_projections !== undefined) {
+      const allowedProj = new Set<string>(rp.allowed_projections);
+      if (!allowedProj.has(manifest.projection)) {
+        violations.push({
+          code: E.POLICY_VIOLATION,
+          policy_id: pid,
+          rule: "redaction_policy.allowed_projections",
+          message: `Projection ${manifest.projection} not in allowed_projections`,
+        });
+      }
     }
+    const hasAllowedAud = rp?.allowed_audiences !== undefined;
     const allowedAud = new Set<string>(rp?.allowed_audiences ?? []);
     const deniedAud = new Set<string>(rp?.denied_audiences ?? []);
+    const coarseningKm = rp?.location_coarsening_km;
+
     for (const did of sortedDiscIds) {
       const disc = disclosures.get(did)!;
       const aud = disc.audience;
@@ -1639,7 +2693,7 @@ export async function evaluatePolicyConformance(
           message: `Disclosure ${did} targets denied audience ${aud}`,
         });
       }
-      if (allowedAud.size > 0 && !allowedAud.has(aud)) {
+      if (hasAllowedAud && !allowedAud.has(aud)) {
         violations.push({
           code: E.POLICY_VIOLATION,
           policy_id: pid,
@@ -1663,6 +2717,37 @@ export async function evaluatePolicyConformance(
           message: `Disclosure ${did} stores forbidden transcript category`,
         });
       }
+      if (disc.category === "location") {
+        if (forbidExt.has("exact_location")) {
+          if (
+            hasPreciseLocation(disc.payload, {
+              allowCoarsened: true,
+              minCoarseningKm: coarseningKm ?? 0.001,
+            })
+          ) {
+            violations.push({
+              code: E.POLICY_VIOLATION,
+              policy_id: pid,
+              rule: "forbidden_extractions.exact_location",
+              message: `Location disclosure ${did} carries un-coarsened precise coordinates`,
+            });
+          }
+        } else if (coarseningKm !== undefined && coarseningKm > 0) {
+          if (
+            hasPreciseLocation(disc.payload, {
+              allowCoarsened: true,
+              minCoarseningKm: coarseningKm,
+            })
+          ) {
+            violations.push({
+              code: E.POLICY_VIOLATION,
+              policy_id: pid,
+              rule: "redaction_policy.location_coarsening_km",
+              message: `Location disclosure ${did} exceeds location_coarsening_km=${coarseningKm} precision`,
+            });
+          }
+        }
+      }
     }
     for (const lid of sortedLayerIds) {
       const layer = layers.get(lid)!;
@@ -1678,7 +2763,7 @@ export async function evaluatePolicyConformance(
               message: `media_release grants denied audience ${rel.audience}`,
             });
           }
-          if (allowedAud.size > 0 && !allowedAud.has(rel.audience)) {
+          if (hasAllowedAud && !allowedAud.has(rel.audience)) {
             violations.push({
               code: E.POLICY_VIOLATION,
               policy_id: pid,
@@ -1691,19 +2776,136 @@ export async function evaluatePolicyConformance(
       }
     }
 
-    // opacity_and_silence checks
+    // opacity_and_silence checks (1-to-1 parity with Python!)
     const osCfg = constraints.opacity_and_silence;
-    if (osCfg?.require_attributed_refusal === true) {
-      if (
-        mediaEntries.some((m) => "absence_kind" in m && m.absence_kind === "refused") &&
-        !hasRefusalOrRoute
-      ) {
-        violations.push({
-          code: E.POLICY_VIOLATION,
-          policy_id: pid,
-          rule: "opacity_and_silence.require_attributed_refusal",
-          message: "Refused media requires a governance refusal or route_decision layer",
+    if (osCfg) {
+      if (osCfg.require_attributed_refusal === true) {
+        const needsRefusal =
+          mediaEntries.some(
+            (m) =>
+              (m.status === "withheld" || m.status === "absent") &&
+              m.absence_kind !== "non_audio",
+          ) ||
+          encounters.some((e) => e.media_absence?.absence_kind === "refused") ||
+          observationLayers.some(([, obs]) =>
+            obs.tiers.some((t) => t.events.some((ev) => ev.value_status === "withheld")),
+          );
+        if (needsRefusal && !hasRefusalOrRoute) {
+          violations.push({
+            code: E.POLICY_VIOLATION,
+            policy_id: pid,
+            rule: "opacity_and_silence.require_attributed_refusal",
+            message:
+              "Withheld/absent media or withheld event requires an attributed governance refusal or route_decision layer",
+          });
+        }
+      }
+
+      if (osCfg.forbid_policy_prose_in_public_layers === true) {
+        const forbiddenSnippets = [...rawProseSpans, ...policyProseSnippets];
+        for (const lid of sortedLayerIds) {
+          const layer = layers.get(lid)!;
+          if (
+            layer.kind === "governance" &&
+            layer.subtype === "policy_ref" &&
+            layer.note &&
+            layer.note.trim().length > 0
+          ) {
+            violations.push({
+              code: E.POLICY_VIOLATION,
+              policy_id: pid,
+              layer_id: lid,
+              rule: "opacity_and_silence.forbid_policy_prose_in_public_layers",
+              message:
+                "policy_ref.note must not carry policy prose under forbid_policy_prose_in_public_layers",
+            });
+          }
+          for (const txt of collectPublicTextStrings(layer)) {
+            if (
+              POLICY_FENCE_MARKER_RE.test(txt) ||
+              forbiddenSnippets.some((snip) => txt.includes(snip))
+            ) {
+              violations.push({
+                code: E.POLICY_VIOLATION,
+                policy_id: pid,
+                layer_id: lid,
+                rule: "opacity_and_silence.forbid_policy_prose_in_public_layers",
+                message: "Public layer embeds policy prose or control block text",
+              });
+              break;
+            }
+          }
+        }
+      }
+
+      if (osCfg.forbid_silent_omission === true) {
+        const hasUnaccountedOmission =
+          (manifest.projection === "redacted" ||
+            manifest.projection === "thin" ||
+            manifest.projection === "absent") &&
+          mediaEntries.some(
+            (m) =>
+              m.status === "withheld" ||
+              ("absence_kind" in m && m.absence_kind === "unavailable"),
+          ) &&
+          !hasGovernanceAbsenceAccounting;
+        if (hasUnaccountedOmission) {
+          violations.push({
+            code: E.POLICY_VIOLATION,
+            policy_id: pid,
+            rule: "opacity_and_silence.forbid_silent_omission",
+            message:
+              "Projected archive omits media/artifacts without a projection_receipt, forgetting, or refusal layer",
+          });
+        }
+      }
+
+      if (osCfg.require_policy_layer_binding === true) {
+        for (const lid of sortedLayerIds) {
+          const layer = layers.get(lid)!;
+          if (
+            layer.kind === "observation" ||
+            layer.kind === "derivation" ||
+            layer.kind === "annotation"
+          ) {
+            const plids = layer.policy_layer_ids ?? [];
+            const boundToPolicy = plids.some((id) => scopedPolicyRefIds.has(id));
+            if (!boundToPolicy) {
+              violations.push({
+                code: E.POLICY_VIOLATION,
+                policy_id: pid,
+                layer_id: lid,
+                rule: "opacity_and_silence.require_policy_layer_binding",
+                message: `${layer.kind} layer ${lid} must declare policy_layer_ids referencing governing policy_ref`,
+              });
+            }
+          }
+        }
+      }
+
+      if (osCfg.require_coded_silence_on_violation === true) {
+        const hasBlockingOutcome = [...scopedPolicyRefIds].some((prId) => {
+          const pr = policyRefLayers.get(prId);
+          return (pr?.rule_outcomes ?? []).some(
+            (ro) => ro.outcome === "refused" || ro.outcome === "withheld",
+          );
         });
+        const hadViolations = violations.length > violationCountBefore;
+        if (hasBlockingOutcome || hadViolations) {
+          const hasCodedSilence = hasAttributedRefusalOrNonProceedRoute;
+          const hasCapturedMedia = mediaEntries.some(
+            (m) => m.status === "embedded" || m.status === "external",
+          );
+          if (!hasCodedSilence || hasCapturedMedia) {
+            violations.push({
+              code: E.POLICY_VIOLATION,
+              policy_id: pid,
+              rule: "opacity_and_silence.require_coded_silence_on_violation",
+              message:
+                "Policy violation or blocking rule outcome requires coded silence (refusal/non-proceed route_decision) with no captured audio",
+            });
+          }
+        }
       }
     }
 
@@ -1745,7 +2947,10 @@ export async function evaluatePolicyConformance(
         });
       }
       if (cu.require_timestamps === true) {
-        if (sigList.length === 0 || sigList.some((sig) => !sig.timestamps || sig.timestamps.length === 0)) {
+        if (
+          sigList.length === 0 ||
+          sigList.some((sig) => !sig.timestamps || sig.timestamps.length === 0)
+        ) {
           violations.push({
             code: E.POLICY_VIOLATION,
             policy_id: pid,
@@ -1757,8 +2962,18 @@ export async function evaluatePolicyConformance(
     }
   }
 
-  const status: PolicyConformanceReport["status"] =
-    violations.length > 0 ? "violated" : checkedPolicies.length > 0 ? "conformant" : "unverified";
+  let status: PolicyConformanceStatus;
+  if (violations.length > 0) {
+    status = "non_conformant";
+  } else if (checkedPolicies.length > 0 && unverifiedExternal.length === 0) {
+    status = "conformant";
+  } else if (checkedPolicies.length > 0 && unverifiedExternal.length > 0) {
+    status = "partial";
+  } else if (unverifiedExternal.length > 0) {
+    status = "unverified_external_policy";
+  } else {
+    status = "none";
+  }
 
   return {
     status,

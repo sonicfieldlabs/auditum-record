@@ -7,6 +7,7 @@ export const AUDITUM_VERSION = "0.3.0" as const;
 
 export { AUDITUM_ERRORS, AuditumError } from "./errors.ts";
 export type { AuditumErrorCode, VerificationDiagnostic } from "./errors.ts";
+export { SUPPORTED_PROFILES } from "./manifest.ts";
 
 export {
   bytesEqual,
@@ -97,6 +98,7 @@ export {
   POLICY_SCHEMA,
   PolicyEnforcer,
   SUPPORTED_POLICY_FENCES,
+  collectGoverningPolicies,
   compileListeningMarkdown,
   evaluatePolicyConformance,
   policyProfileSha256,
@@ -153,9 +155,12 @@ export {
 export type { BuiltEmbeddingFeature, ExtractedEmbedding } from "./embeddings.ts";
 
 export {
+  canonicalCollectionPayloadBytes,
   evaluateScoreAtTime,
   scoreDurationMs,
+  signCollectionEd25519,
   validateCollection,
+  verifyCollectionSignature,
 } from "./collections.ts";
 export type {
   AbsentScoreCue,
@@ -294,6 +299,7 @@ export type {
   PassTelemetry,
   PolicyCommitmentSpan,
   PolicyConformanceReport,
+  PolicyConformanceStatus,
   PolicyConstraints,
   PolicyViolation,
   ProfileId,

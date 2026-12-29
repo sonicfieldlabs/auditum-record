@@ -262,7 +262,12 @@ def test_policy_dual_mode_verification_and_six_neg_cases(tmp_path: Path) -> None
             "policy_grammar": "listening-controls-v1",
             "commitment_count": 2,
             "rule_outcomes": [
-                {"rule_id": "media_policy.require_speech_free", "outcome": "screened_negative", "gate": "input_window"}
+                {
+                    "rule_id": "media_policy.require_speech_free",
+                    "outcome": "screened_negative",
+                    "gate": "input",
+                    "target_media_ids": ["m0"],
+                }
             ],
             "content_included": False,
         },
@@ -331,7 +336,14 @@ def test_policy_dual_mode_verification_and_six_neg_cases(tmp_path: Path) -> None
             "policy_sha256": source_sha,
             "policy_profile_sha256": profile_sha,
             "commitment_count": 2,
-            "rule_outcomes": [{"rule_id": "require_speech_free", "outcome": "screened_negative"}],
+            "rule_outcomes": [
+                {
+                    "rule_id": "require_speech_free",
+                    "outcome": "screened_negative",
+                    "gate": "input",
+                    "target_media_ids": ["m0"],
+                }
+            ],
             "content_included": False,
         },
         parent_ids=[gid_b],
@@ -1360,15 +1372,8 @@ def test_legal_archival_recorder_workflows_and_citations(tmp_path: Path) -> None
     assert mat_mf["projection"] == "full"
     assert all(m["status"] == "embedded" for m in mat_mf["media"])
 
-    # 4. Hierarchical auditum.collection/1 (child_collections with empty members[], policy_ref, detached signature)
-    col_sig_target = f"sha256:{'7' * 64}"
-    _, sig_obj, _ = a.sign_layer_bytes(
-        a.canonicalize_bytes(
-            {"schema": "auditum.layer/1", "kind": "encounter", "parent_ids": [], "created_at": "2026-12-28T00:00:00Z", "subject": "anchor"}
-        ),
-        priv,
-    )
-    hier_col = {
+    # 4. Hierarchical auditum.collection/1 (child_collections with empty members[], policy_ref, bound detached signature)
+    hier_col_unsigned = {
         "schema": "auditum.collection/1",
         "collection_id": "archive:root-2026",
         "collection_kind": "corpus",
@@ -1386,11 +1391,11 @@ def test_legal_archival_recorder_workflows_and_citations(tmp_path: Path) -> None
             }
         ],
         "members": [],
-        "signature": sig_obj,
     }
+    hier_col = a.sign_collection(hier_col_unsigned, priv)
     assert a.validate_collection(hier_col)["collection_id"] == "archive:root-2026"
     # Without child_collections, empty members[] MUST fail!
-    bad_empty_col = {k: v for k, v in hier_col.items() if k != "child_collections"}
+    bad_empty_col = {k: v for k, v in hier_col_unsigned.items() if k != "child_collections"}
     with pytest.raises(a.AuditumError):
         a.validate_collection(bad_empty_col)
 
@@ -1413,6 +1418,21 @@ def test_legal_archival_recorder_workflows_and_citations(tmp_path: Path) -> None
         a.parse_auditum_citation(f"urn:auditum:{inst_gid};t=500-100")
 
     # 6. 2-Phase Crash-Safe Live Capture (normal sidecar + speech-detected refusal)
+    live_policy_md = """# Live Recorder Field Policy
+
+```listening-controls-v1
+policy_id: "recorder:field-v1"
+policy_version: 1.0
+allow_modes:
+  - field-capture
+media_policy:
+  allowed_statuses: [external, withheld, absent]
+  max_window_ms: 5000
+  require_speech_free: true
+redaction_policy:
+  allowed_projections: [thin, redacted, absent]
+```
+"""
     assert a.sibling_sidecar_path(bwf) == tmp_path / "T0042.WAV.auditum"
     cap_dir = tmp_path / "live-stage"
     a.begin_live_capture(
@@ -1430,13 +1450,14 @@ def test_legal_archival_recorder_workflows_and_citations(tmp_path: Path) -> None
         bwf,
         sealed_sc,
         mode="sidecar",
-        policy=_LISTENING_MD,
+        policy=live_policy_md,
         speech_detected=False,
+        listening_mode="field-capture",
     )
-    rep_seal = a.verify(sealed_sc, policies=[_LISTENING_MD])
-    # Note: _LISTENING_MD requires must_include_undetermined & allowed modes on observations,
-    # so verify structurally AND check that speech_detected=True triggers a Decision-Only Refusal!
-    assert a.verify(sealed_sc).ok
+    rep_seal = a.verify(sealed_sc, policies=[live_policy_md])
+    assert rep_seal.ok, rep_seal.errors
+    assert rep_seal.policy_conformance is not None
+    assert rep_seal.policy_conformance["status"] == "conformant"
     assert seal_mf["projection"] == "thin"
 
     refused_out = tmp_path / "live-refused.auditum"
@@ -1445,10 +1466,11 @@ def test_legal_archival_recorder_workflows_and_citations(tmp_path: Path) -> None
         bwf,
         refused_out,
         mode="sidecar",
-        policy=_LISTENING_MD,
+        policy=live_policy_md,
         speech_detected=True,
     )
-    assert a.verify(refused_out, policies=[_LISTENING_MD]).ok
+    rep_ref = a.verify(refused_out, policies=[live_policy_md])
+    assert rep_ref.ok and rep_ref.policy_conformance["status"] == "conformant"
     assert ref_mf["projection"] == "absent"
     assert ref_mf["media"] == []
 
@@ -1586,3 +1608,864 @@ def test_draft3_cli_subcommands(tmp_path: Path, capsys) -> None:
     es = json.loads(capsys.readouterr().out)
     assert es["coded_silence_active"] is True
     assert es["audible_sound_cues"] == []
+
+
+# =============================================================================
+# Targeted Regression Tests for Astra 6.3 Audit Fixes (#1-#15 + Low 1-3)
+# =============================================================================
+
+
+def test_audit_fix_01_policy_matching_disclosure_binding_and_verdicts(tmp_path: Path) -> None:
+    pol_a = a.compile_listening_markdown(
+        "```auditum-policy-v1\n"
+        '{"policy_id":"pol:alpha","constraints":{"forbidden_extractions":["affect"]}}\n'
+        "```\n"
+    )
+    pol_b = a.compile_listening_markdown(
+        "```auditum-policy-v1\n"
+        '{"policy_id":"pol:beta","constraints":{"forbidden_extractions":["song_identity"]}}\n'
+        "```\n"
+    )
+    pol_c = a.compile_listening_markdown(
+        "```auditum-policy-v1\n"
+        '{"policy_id":"pol:unmatched","constraints":{}}\n'
+        "```\n"
+    )
+
+    # 1. None verdict when archive has no policies and none supplied
+    b_none = tmp_path / "none.auditum.d"
+    a.init_bundle(b_none, subject="No policies", projection="absent")
+    rep_none = a.verify(b_none, policies=[])
+    assert rep_none.ok and rep_none.policy_conformance["status"] == "none"
+
+    # 2. Unverified external policy verdict + partial verdict + conformant verdict + unmatched supplied policy
+    b_two = tmp_path / "two-pols.auditum.d"
+    _, _, g = a.init_bundle(b_two, subject="Two policy_refs", projection="absent", profiles=["auditum.governance/1"])
+    pa_id, _ = a.append_layer(
+        b_two,
+        {
+            "kind": "governance",
+            "subtype": "policy_ref",
+            "authority": "steward",
+            "policy_id": pol_a["policy_id"],
+            "policy_sha256": pol_a["source_document_sha256"],
+            "policy_profile_sha256": pol_a["policy_profile_sha256"],
+            "content_included": False,
+        },
+        parent_ids=[g],
+    )
+    a.append_layer(
+        b_two,
+        {
+            "kind": "governance",
+            "subtype": "policy_ref",
+            "authority": "steward",
+            "policy_id": pol_b["policy_id"],
+            "policy_sha256": pol_b["source_document_sha256"],
+            "policy_profile_sha256": pol_b["policy_profile_sha256"],
+            "content_included": False,
+        },
+        parent_ids=[pa_id],
+    )
+    rep_unv = a.verify(b_two)
+    assert rep_unv.ok
+    assert rep_unv.policy_conformance["status"] == "unverified_external_policy"
+    assert len(rep_unv.policy_conformance["unverified_external_policies"]) == 2
+
+    rep_partial = a.verify(b_two, policies=[pol_a])
+    assert rep_partial.ok
+    assert rep_partial.policy_conformance["status"] == "partial"
+    assert rep_partial.policy_conformance["policy_count"] == 1
+    assert len(rep_partial.policy_conformance["unverified_external_policies"]) == 1
+
+    rep_all = a.verify(b_two, policies=[pol_a, pol_b])
+    assert rep_all.ok
+    assert rep_all.policy_conformance["status"] == "conformant"
+
+    # Unmatched external policy MUST trigger AUDITUM_E_POLICY_VIOLATION and non_conformant verdict
+    rep_unm = a.verify(b_two, policies=[pol_a, pol_b, pol_c])
+    assert not rep_unm.ok
+    assert a.AUDITUM_E_POLICY_VIOLATION in rep_unm.error_codes
+    assert rep_unm.policy_conformance["status"] == "non_conformant"
+
+    # 3. Unbound policy_constraints disclosure (attached to encounter, not policy_ref) MUST fail
+    # 3a. init_bundle itself fails closed during staging verification
+    b_unb_stage = tmp_path / "unbound-disc-staged.auditum.d"
+    with pytest.raises(a.AuditumError) as exc_unb:
+        a.init_bundle(
+            b_unb_stage,
+            subject="Unbound disclosure staged",
+            projection="full",
+            profiles=["auditum.governance/1"],
+            disclosures=[
+                {
+                    "schema": "auditum.disclosure/1",
+                    "audience": "auditor",
+                    "category": "policy_constraints",
+                    "payload": pol_a["policy"],
+                }
+            ],
+        )
+    assert exc_unb.value.code == a.AUDITUM_E_POLICY_VIOLATION
+
+    # 3b. Even when a matching policy_ref exists in the same archive, if policy_ref.disclosures[]
+    # does NOT reference the policy_constraints disclosure, verify() MUST reject it AND NOT bind it
+    b_unb = tmp_path / "unbound-disc.auditum.d"
+    _, _, g_unb = a.init_bundle.__wrapped__(
+        b_unb,
+        subject="Unbound disclosure",
+        projection="full",
+        profiles=["auditum.governance/1"],
+        disclosures=[
+            {
+                "schema": "auditum.disclosure/1",
+                "audience": "auditor",
+                "category": "policy_constraints",
+                "payload": pol_a["policy"],
+            }
+        ],
+    )
+    a.append_layer.__wrapped__(
+        b_unb,
+        {
+            "kind": "governance",
+            "subtype": "policy_ref",
+            "authority": "steward",
+            "policy_id": pol_a["policy_id"],
+            "policy_sha256": pol_a["source_document_sha256"],
+            "policy_profile_sha256": pol_a["policy_profile_sha256"],
+            "content_included": False,
+        },
+        parent_ids=[g_unb],
+    )
+    rep_unb = a.verify(b_unb)
+    assert not rep_unb.ok
+    assert a.AUDITUM_E_POLICY_VIOLATION in rep_unb.error_codes
+    assert rep_unb.policy_conformance["status"] == "non_conformant"
+    assert rep_unb.policy_conformance["checked_policies"] == []
+    assert len(rep_unb.policy_conformance["unverified_external_policies"]) == 1
+
+    # 3c. External policy with wrong policy_profile_sha256 (either modified policy constraints
+    # or tampered wrapper digest) MUST fail with AUDITUM_E_POLICY_VIOLATION
+    altered_pol_doc = dict(pol_a["policy"])
+    altered_pol_doc["constraints"] = {"forbidden_extractions": ["speaker_identity"]}
+    rep_bad_ext = a.verify(b_two, policies=[altered_pol_doc, pol_b])
+    assert not rep_bad_ext.ok
+    assert a.AUDITUM_E_POLICY_VIOLATION in rep_bad_ext.error_codes
+    assert rep_bad_ext.policy_conformance["status"] == "non_conformant"
+
+    bad_wrapper_pol = dict(pol_a)
+    bad_wrapper_pol["policy_profile_sha256"] = "0" * 64
+    rep_bad_wrap = a.verify(b_two, policies=[bad_wrapper_pol, pol_b])
+    assert not rep_bad_wrap.ok
+    assert a.AUDITUM_E_POLICY_VIOLATION in rep_bad_wrap.error_codes
+
+    # 4. Bound disclosure with mismatched policy_profile_sha256 or policy_id MUST fail
+    b_mis = tmp_path / "mismatched-disc.auditum.d"
+    _, _, g_mis = a.init_bundle(b_mis, subject="Mismatched bound disc", projection="full", profiles=["auditum.governance/1"])
+    with pytest.raises(a.AuditumError) as exc_mis:
+        a.append_layer(
+            b_mis,
+            {
+                "kind": "governance",
+                "subtype": "policy_ref",
+                "authority": "steward",
+                "policy_id": pol_a["policy_id"],
+                "policy_sha256": pol_a["source_document_sha256"],
+                "policy_profile_sha256": "0" * 64,
+                "content_included": False,
+            },
+            parent_ids=[g_mis],
+            disclosures=[
+                {
+                    "schema": "auditum.disclosure/1",
+                    "audience": "auditor",
+                    "category": "policy_constraints",
+                    "payload": pol_a["policy"],
+                }
+            ],
+        )
+    assert exc_mis.value.code == a.AUDITUM_E_POLICY_VIOLATION
+
+    with pytest.raises(a.AuditumError) as exc_mis_id:
+        a.append_layer(
+            b_mis,
+            {
+                "kind": "governance",
+                "subtype": "policy_ref",
+                "authority": "steward",
+                "policy_id": "pol:wrong-id",
+                "policy_sha256": pol_a["source_document_sha256"],
+                "policy_profile_sha256": pol_a["policy_profile_sha256"],
+                "content_included": False,
+            },
+            parent_ids=[g_mis],
+            disclosures=[
+                {
+                    "schema": "auditum.disclosure/1",
+                    "audience": "auditor",
+                    "category": "policy_constraints",
+                    "payload": pol_a["policy"],
+                }
+            ],
+        )
+    assert exc_mis_id.value.code == a.AUDITUM_E_POLICY_VIOLATION
+
+
+def test_audit_fix_02_export_and_projection_preserve_governing_constraints(tmp_path: Path) -> None:
+    # Full-only + denied public audience policy in Mode B disclosure
+    full_only_pol = a.compile_listening_markdown(
+        "```auditum-policy-v1\n"
+        '{"policy_id":"pol:full-private","constraints":{"redaction_policy":{"allowed_projections":["full"],"denied_audiences":["public"]}}}\n'
+        "```\n"
+    )
+    bdir = tmp_path / "full-only.auditum.d"
+    _, _, gid = a.init_bundle(bdir, subject="Full-only private encounter", projection="full", profiles=["auditum.governance/1"])
+    pol_disc = {
+        "schema": "auditum.disclosure/1",
+        "audience": "internal_review",
+        "category": "policy_constraints",
+        "payload": full_only_pol["policy"],
+    }
+    pol_disc_sha = a.sha256_jcs_hex(pol_disc)
+    a.append_layer(
+        bdir,
+        {
+            "kind": "governance",
+            "subtype": "policy_ref",
+            "authority": "steward-internal",
+            "policy_id": full_only_pol["policy_id"],
+            "policy_sha256": full_only_pol["source_document_sha256"],
+            "policy_profile_sha256": full_only_pol["policy_profile_sha256"],
+            "content_included": False,
+        },
+        parent_ids=[gid],
+        disclosures=[pol_disc],
+    )
+
+    # authorize_export MUST deny destination_audience="public" via Mode B disclosure
+    with pytest.raises(a.AuditumError) as exc_aud:
+        a.authorize_export(
+            bdir,
+            {
+                "destination_audience": "public",
+                "evaluation_time": "2026-12-28T15:00:00Z",
+                "public_fields_reviewed": True,
+                "approved_disclosure": [pol_disc_sha],
+            },
+        )
+    assert exc_aud.value.code == a.AUDITUM_E_POLICY_VIOLATION
+
+    # project() MUST refuse projecting full-only Mode B archive to redacted even when stripping the disclosure!
+    with pytest.raises(a.AuditumError) as exc_proj:
+        a.project(
+            bdir,
+            tmp_path / "illegal-redacted.auditum",
+            target_projection="redacted",
+            authority="steward-internal",
+            context={
+                "destination_audience": "internal_review",
+                "evaluation_time": "2026-12-28T15:00:00Z",
+                "public_fields_reviewed": True,
+            },
+            strip_audiences=["internal_review"],
+        )
+    assert exc_proj.value.code == a.AUDITUM_E_POLICY_VIOLATION
+
+    # authorize_export succeeds for allowed destination_audience="internal_review"
+    assert a.authorize_export(
+        bdir,
+        {
+            "destination_audience": "internal_review",
+            "evaluation_time": "2026-12-28T15:00:00Z",
+            "public_fields_reviewed": True,
+            "approved_disclosure": [pol_disc_sha],
+        },
+    )
+
+
+def test_audit_fix_03_04_14_contradictory_features_withheld_low_res_and_zero_stride(tmp_path: Path) -> None:
+    # #3a: complex64/complex128 ALWAYS resolves >= reconstructable_spectral, NEVER non_invertible_summary
+    assert a.effective_reconstructability(
+        {"sha256": "a" * 64, "mime": "application/json", "kind": "x", "dtype": "complex64", "representation_class": "structured_json"}
+    ) == "reconstructable_spectral"
+    assert a.effective_reconstructability(
+        {"sha256": "a" * 64, "mime": "application/octet-stream", "kind": "x", "dtype": "complex128", "embedding_space": _SPACE_4D}
+    ) == "reconstructable_spectral"
+
+    # #3b: structured_json with numeric/complex/binary dtype rejected
+    for bad_ref in [
+        {"sha256": "a" * 64, "mime": "application/octet-stream", "kind": "x", "dtype": "float32", "representation_class": "structured_json"},
+        {"sha256": "a" * 64, "mime": "application/json", "kind": "x", "dtype": "complex64", "representation_class": "structured_json"},
+        {"sha256": "a" * 64, "mime": "application/octet-stream", "kind": "x", "dtype": "complex64", "embedding_space": _SPACE_4D},
+        {
+            "sha256": "a" * 64,
+            "mime": "application/octet-stream",
+            "kind": "x",
+            "dtype": "float32",
+            "embedding_space": _SPACE_4D,
+            "tensor": {"shape": [8], "axes": ["dim"]},
+        },
+        # #3c: spectral.n_bins / bands_hz contradicting tensor.shape frequency axis rejected
+        {
+            "sha256": "a" * 64,
+            "mime": "application/octet-stream",
+            "kind": "mel",
+            "dtype": "uint8",
+            "representation_class": "spectral_tensor",
+            "tensor": {"shape": [10, 64], "axes": ["time", "frequency"]},
+            "spectral": {"transform": "mel", "sample_rate_hz": 16000, "n_bins": 16},
+        },
+        {
+            "sha256": "a" * 64,
+            "mime": "application/octet-stream",
+            "kind": "mel",
+            "dtype": "uint8",
+            "representation_class": "spectral_tensor",
+            "tensor": {"shape": [10, 64], "axes": ["time", "frequency"]},
+            "spectral": {"transform": "mel", "sample_rate_hz": 16000, "bands_hz": [100.0, 200.0]},
+        },
+        # High-res spectral using actual tensor.shape freq axis (>=32) even when n_bins omitted!
+        {
+            "sha256": "a" * 64,
+            "mime": "application/octet-stream",
+            "kind": "mel",
+            "dtype": "uint8",
+            "representation_class": "spectral_tensor",
+            "reconstructability": "non_invertible_summary",
+            "tensor": {"shape": [10, 64], "axes": ["time", "frequency"]},
+            "spectral": {"transform": "mel", "sample_rate_hz": 16000, "hop_samples": 160, "phase_preserved": False},
+        },
+    ]:
+        with pytest.raises(a.AuditumError) as exc:
+            a.validate_feature_reconstructability(bad_ref)
+        assert exc.value.code == a.AUDITUM_E_INVALID_LAYER
+
+    # #4: low_res_spectral bound ONLY by source_media_sha256 matching withheld media digest
+    withheld_sha = "7" * 64
+    bdir = tmp_path / "withheld-lrs.auditum.d"
+    _, _, gid = a.init_bundle(
+        bdir,
+        subject="Withheld media digest-only low_res_spectral",
+        projection="absent",
+        media_entries=[
+            {
+                "id": "m0",
+                "status": "withheld",
+                "absence_kind": "unavailable",
+                "attributed_to": "policy-gate",
+                "sha256": withheld_sha,
+            }
+        ],
+    )
+    lrs_raw = a.encode_tensor([1, 2, 3, 4], [2, 2], "uint8")
+    lrs_sha = hashlib.sha256(lrs_raw).hexdigest()
+    a.append_layer(
+        bdir,
+        {
+            "kind": "observation",
+            "listener": {"type": "model", "id": "model:spec"},
+            "time_basis": "unanchored",
+            "feature_refs": [
+                {
+                    "sha256": lrs_sha,
+                    "mime": "application/octet-stream",
+                    "kind": "coarse_mel",
+                    "dtype": "uint8",
+                    "representation_class": "spectral_tensor",
+                    "reconstructability": "low_res_spectral",
+                    "source_media_sha256": withheld_sha,
+                    "tensor": {"shape": [2, 2], "axes": ["time", "frequency"]},
+                    "spectral": {"transform": "mel", "sample_rate_hz": 16000, "hop_samples": 1600, "n_bins": 2, "phase_preserved": False},
+                }
+            ],
+            "tiers": [],
+        },
+        parent_ids=[gid],
+        features=[(lrs_raw, "u8", "application/octet-stream")],
+    )
+    ctx_lrs = {
+        "destination_audience": "public",
+        "evaluation_time": "2026-12-28T15:00:00Z",
+        "public_fields_reviewed": True,
+        "approved_absence_metadata": ["m0"],
+        "approved_feature": [lrs_sha],
+        "allow_low_res_spectral": True,
+    }
+    with pytest.raises(a.AuditumError) as exc_wlrs:
+        a.authorize_export(bdir, ctx_lrs)
+    assert exc_wlrs.value.code == a.AUDITUM_E_MISSING_MEDIA_RELEASE
+    assert a.authorize_export(bdir, {**ctx_lrs, "waive_withheld_low_res_spectral": True}) is True
+
+    # #14: Zero/negative/bool stride raises ValueError (NEVER ZeroDivisionError!)
+    for bad_stride in (0, -4, True):
+        with pytest.raises(ValueError):
+            a.validate_binary_code_bytes(
+                b"\x01\x02\x03\x04",
+                {"encoding": "raw_binary", "record_stride_bytes": bad_stride, "executable": False},
+            )
+
+
+def test_audit_fix_05_06_09_10_speech_screening_strict_parser_bom_tilde_and_allowlists(tmp_path: Path) -> None:
+    # #6: Strict parser rejects unterminated lists/mappings, duplicate keys, scalar arrays, unknown keys with ValueError
+    for bad_md in [
+        "```listening-controls-v1\nforbidden_extractions: [speech_transcript, affect\n```\n",
+        "```listening-controls-v1\nmedia_policy: {require_speech_free: true\n```\n",
+        '```auditum-policy-v1\n{"policy_id":"dup","policy_id":"dup2","constraints":{}}\n```\n',
+        "```listening-controls-v1\npolicy_id: p1\npolicy_id: p2\n```\n",
+        "```listening-controls-v1\nforbidden_extractions: speech_transcript\n```\n",
+        "```listening-controls-v1\nlistening_modes:\n  deny: vocal\n```\n",
+        "```listening-controls-v1\nforbiden_extractions: [affect]\n```\n",
+        "```listening-controls-v1\nmedia_policy:\n  max_windw_ms: 5000\n```\n",
+    ]:
+        with pytest.raises(ValueError):
+            a.compile_listening_markdown(bad_md)
+
+    # #9: UTF-8 BOM preserved verbatim, unquoted policy_version: 1.10 kept as string "1.10", tilde-fenced example ignored
+    bom_md = (
+        "\ufeff# Policy Doc\n\n"
+        "~~~markdown\n"
+        "```auditum-policy-v1\n"
+        '{"policy_id":"example-ignored","constraints":{}}\n'
+        "```\n"
+        "~~~\n\n"
+        "```listening-controls-v1\n"
+        "policy_id: bom-test\n"
+        "policy_version: 1.10\n"
+        "```\n"
+        "Trailing note.\n"
+    )
+    bom_bytes = bom_md.encode("utf-8")
+    assert bom_bytes.startswith(b"\xef\xbb\xbf")
+    comp = a.compile_listening_markdown(bom_bytes)
+    assert comp["policy"]["policy_id"] == "bom-test"
+    assert comp["policy"]["policy_version"] == "1.10"
+    assert comp["source_document_sha256"] == hashlib.sha256(bom_bytes).hexdigest()
+    assert comp["policy"]["commitment_spans"][0]["start_byte"] == 0
+    for span in comp["policy"]["commitment_spans"]:
+        assert hashlib.sha256(bom_bytes[span["start_byte"] : span["end_byte"]]).hexdigest() == span["sha256"]
+
+    # #5: Scoped speech screening — unrelated route_decision / wrong gate / partial target_media_ids MUST fail
+    speech_pol = a.compile_listening_markdown(
+        "```auditum-policy-v1\n"
+        '{"policy_id":"pol:speech-free","constraints":{"media_policy":{"require_speech_free":true}}}\n'
+        "```\n"
+    )
+    wav = _make_pcm_wav(tmp_path / "s1.wav")
+    b_sp = tmp_path / "speech-scope.auditum.d"
+    _, _, g_sp = a.init_bundle(
+        b_sp,
+        subject="Two-stream speech check",
+        media_files=[("m0", wav, "wav", "audio/wav"), ("m1", wav, "wav", "audio/wav")],
+        profiles=["auditum.governance/1"],
+    )
+    # Only covers m0 (missing m1!) + unrelated route_decision -> MUST FAIL!
+    p_sp, _ = a.append_layer(
+        b_sp,
+        {
+            "kind": "governance",
+            "subtype": "policy_ref",
+            "authority": "gate",
+            "policy_id": speech_pol["policy_id"],
+            "policy_sha256": speech_pol["source_document_sha256"],
+            "policy_profile_sha256": speech_pol["policy_profile_sha256"],
+            "rule_outcomes": [
+                {"rule_id": "require_speech_free", "outcome": "screened_negative", "gate": "input", "target_media_ids": ["m0"]},
+                {"rule_id": "unrelated_rule", "outcome": "screened_negative", "gate": "input", "target_media_ids": ["m1"]},
+            ],
+            "content_included": False,
+        },
+        parent_ids=[g_sp],
+    )
+    a.append_layer(
+        b_sp,
+        {
+            "kind": "governance",
+            "subtype": "route_decision",
+            "authority": "gate",
+            "gate": "other_gate",
+            "outcome": "proceed",
+            "subject": "unrelated",
+            "reason": "Unrelated routing decision",
+            "content_included": False,
+        },
+        parent_ids=[p_sp],
+    )
+    rep_sp_fail = a.verify(b_sp, policies=[speech_pol])
+    assert not rep_sp_fail.ok and a.AUDITUM_E_POLICY_VIOLATION in rep_sp_fail.error_codes
+
+    # Linked descendant policy_ref covering m1 makes speech screening conformant!
+    a.append_layer(
+        b_sp,
+        {
+            "kind": "governance",
+            "subtype": "policy_ref",
+            "authority": "gate",
+            "policy_id": speech_pol["policy_id"],
+            "policy_sha256": speech_pol["source_document_sha256"],
+            "policy_profile_sha256": speech_pol["policy_profile_sha256"],
+            "supersedes_policy_layer_id": p_sp,
+            "rule_outcomes": [
+                {"rule_id": "speech-privacy", "outcome": "screened_negative", "gate": "input", "target_media_ids": ["m1"]}
+            ],
+            "content_included": False,
+        },
+        parent_ids=[p_sp],
+    )
+    rep_sp_ok = a.verify(b_sp, policies=[speech_pol])
+    assert rep_sp_ok.ok and rep_sp_ok.policy_conformance["status"] == "conformant"
+
+    # #5b: seal_live_capture refuses fail-closed when speech_detected is None under require_speech_free
+    cap_none = tmp_path / "cap-none"
+    a.begin_live_capture(cap_none, subject="Unscreened capture", occurred_at="2026-12-28T12:00:00Z")
+    out_none = tmp_path / "unscreened.auditum"
+    _, mf_none, _ = a.seal_live_capture(cap_none, wav, out_none, mode="sidecar", policy=speech_pol)
+    assert mf_none["projection"] == "absent" and mf_none["media"] == []
+
+    # #10a: Sample-based max_window_ms (exceeding limit + missing sample_rate_hz fail-closed)
+    win_pol = a.compile_listening_markdown(
+        "```auditum-policy-v1\n"
+        '{"policy_id":"pol:win","constraints":{"media_policy":{"max_window_ms":100}}}\n'
+        "```\n"
+    )
+    b_win = tmp_path / "win-sample.auditum.d"
+    _, _, g_win = a.init_bundle(b_win, subject="Sample window test", projection="absent", profiles=["auditum.governance/1"])
+    p_win, _ = a.append_layer(
+        b_win,
+        {
+            "kind": "governance",
+            "subtype": "policy_ref",
+            "authority": "gate",
+            "policy_id": win_pol["policy_id"],
+            "policy_sha256": win_pol["source_document_sha256"],
+            "content_included": False,
+        },
+        parent_ids=[g_win],
+    )
+    # 3200 samples @ 16000 Hz = 200ms > 100ms -> violation!
+    a.append_layer(
+        b_win,
+        {
+            "kind": "observation",
+            "listener": {"type": "model", "id": "model:dsp"},
+            "time_basis": "unanchored",
+            "input_rendition": {"sample_rate_hz": 16000, "start_sample": 0, "end_sample": 3200},
+            "tiers": [],
+        },
+        parent_ids=[p_win],
+    )
+    assert not a.verify(b_win, policies=[win_pol]).ok
+
+    # Missing sample_rate_hz with sample range -> fail closed!
+    b_nosr = tmp_path / "win-nosr.auditum.d"
+    _, _, g_nosr = a.init_bundle(b_nosr, subject="Missing SR test", projection="absent", profiles=["auditum.governance/1"])
+    p_nosr, _ = a.append_layer(
+        b_nosr,
+        {
+            "kind": "governance",
+            "subtype": "policy_ref",
+            "authority": "gate",
+            "policy_id": win_pol["policy_id"],
+            "policy_sha256": win_pol["source_document_sha256"],
+            "content_included": False,
+        },
+        parent_ids=[g_nosr],
+    )
+    a.append_layer(
+        b_nosr,
+        {
+            "kind": "observation",
+            "listener": {"type": "model", "id": "model:dsp"},
+            "time_basis": "unanchored",
+            "input_rendition": {"start_sample": 0, "end_sample": 10},
+            "tiers": [],
+        },
+        parent_ids=[p_nosr],
+    )
+    assert not a.verify(b_nosr, policies=[win_pol]).ok
+
+    # #10b: Explicit empty allowlists ([]) deny ALL targets!
+    empty_allow_pol = a.compile_listening_markdown(
+        "```auditum-policy-v1\n"
+        '{"policy_id":"pol:deny-all","constraints":{"listening_modes":{"allow":[]},"media_policy":{"allowed_statuses":[]},"redaction_policy":{"allowed_projections":[]}}}\n'
+        "```\n"
+    )
+    b_ea = tmp_path / "empty-allow.auditum.d"
+    _, _, g_ea = a.init_bundle(b_ea, subject="Empty allowlist", projection="absent", profiles=["auditum.governance/1"])
+    p_ea, _ = a.append_layer(
+        b_ea,
+        {
+            "kind": "governance",
+            "subtype": "policy_ref",
+            "authority": "gate",
+            "policy_id": empty_allow_pol["policy_id"],
+            "policy_sha256": empty_allow_pol["source_document_sha256"],
+            "content_included": False,
+        },
+        parent_ids=[g_ea],
+    )
+    a.append_layer(
+        b_ea,
+        {
+            "kind": "observation",
+            "listener": {"type": "human", "id": "human:1"},
+            "time_basis": "unanchored",
+            "listening_mode": "any-mode",
+            "tiers": [],
+        },
+        parent_ids=[p_ea],
+    )
+    rep_ea = a.verify(b_ea, policies=[empty_allow_pol])
+    assert not rep_ea.ok
+    rules_hit = {v["rule"] for v in rep_ea.policy_conformance["violations"]}
+    assert "listening_modes.allow" in rules_hit
+    assert "redaction_policy.allowed_projections" in rules_hit
+
+
+def test_audit_fix_07_privacy_and_opacity_constraints(tmp_path: Path) -> None:
+    strict_pol = a.compile_listening_markdown(
+        "```auditum-policy-v1\n"
+        '{"policy_id":"pol:strict-opacity","constraints":{'
+        '"forbidden_extractions":["exact_location","untyped_prose"],'
+        '"redaction_policy":{"forbid_public_prose":true,"location_coarsening_km":10},'
+        '"opacity_and_silence":{"require_attributed_refusal":true,"forbid_silent_omission":true,"require_policy_layer_binding":true}'
+        "}}\n"
+        "```\n"
+    )
+    bdir = tmp_path / "strict-op.auditum.d"
+    _, _, gid = a.init_bundle(
+        bdir,
+        subject="Opacity test",
+        projection="full",
+        profiles=["auditum.governance/1"],
+        media_entries=[{"id": "m0", "status": "withheld", "absence_kind": "unavailable", "attributed_to": "policy"}],
+        disclosures=[
+            {
+                "schema": "auditum.disclosure/1",
+                "audience": "internal",
+                "category": "location",
+                "payload": {"latitude_deg": 6.244201, "longitude_deg": -75.581214},
+            }
+        ],
+    )
+    plid, _ = a.append_layer(
+        bdir,
+        {
+            "kind": "governance",
+            "subtype": "policy_ref",
+            "authority": "steward",
+            "policy_id": strict_pol["policy_id"],
+            "policy_sha256": strict_pol["source_document_sha256"],
+            "policy_profile_sha256": strict_pol["policy_profile_sha256"],
+            "rules_applied": ["no-untyped-prose"],  # Must NOT excuse public prose fields!
+            "content_included": False,
+        },
+        parent_ids=[gid],
+    )
+    # Observation missing policy_layer_ids, carrying public summary + event notes even with no-untyped-prose
+    a.append_layer(
+        bdir,
+        {
+            "kind": "observation",
+            "listener": {"type": "human", "id": "human:1"},
+            "time_basis": "unanchored",
+            "summary": "Leaked summary prose",
+            "tiers": [
+                {
+                    "name": "t",
+                    "events": [{"label": "ev", "notes": "Leaked event notes", "value_status": "withheld", "absence_reason": "private"}],
+                }
+            ],
+        },
+        parent_ids=[plid],
+    )
+    rep = a.verify(bdir, policies=[strict_pol])
+    assert not rep.ok
+    rules = {v["rule"] for v in rep.policy_conformance["violations"]}
+    assert "forbidden_extractions.exact_location" in rules
+    assert "forbidden_extractions.untyped_prose" in rules
+    assert "redaction_policy.forbid_public_prose" in rules
+    assert "opacity_and_silence.require_attributed_refusal" in rules
+    assert "opacity_and_silence.require_policy_layer_binding" in rules
+
+
+def test_audit_fix_11_12_13_15_and_low_profiles(tmp_path: Path) -> None:
+    # #11a: ear_swarm MUST reject influence_edge referencing a pruned layer
+    b_sw = tmp_path / "pruned-swarm.auditum.d"
+    _, _, g_sw = a.init_bundle(b_sw, subject="Pruned swarm", projection="absent", profiles=["auditum.governance/1", "auditum.acoulogy/1"])
+    o1, _ = a.append_layer(b_sw, {"kind": "observation", "listener": {"type": "human", "id": "h1"}, "time_basis": "unanchored", "tiers": []}, parent_ids=[g_sw])
+    o2, _ = a.append_layer(
+        b_sw,
+        {
+            "kind": "observation",
+            "listener": {"type": "ensemble", "id": "ens:1"},
+            "time_basis": "unanchored",
+            "tiers": [],
+            "ext": {
+                "auditum.acoulogy/1": {
+                    "ensemble": {
+                        "kind": "ear_swarm",
+                        "participant_layer_ids": [o1, g_sw],
+                        "influence_edges": [{"from_layer_id": g_sw, "to_layer_id": o1, "relation": "informed_by"}],
+                        "permissions_preserved": True,
+                        "disagreements_preserved": True,
+                    }
+                }
+            },
+        },
+        parent_ids=[o1],
+    )
+    assert a.verify(b_sw).ok
+    # Pruning o1 breaks ear_swarm causal verification -> forget_items staging verify rejects it!
+    with pytest.raises(a.AuditumError) as exc_swp:
+        a.forget_items(b_sw, pruned_layer_ids=[o1], authority="owner", reason="prune participant")
+    assert exc_swp.value.code == a.AUDITUM_E_INVALID_LAYER
+
+    # #11b: orientation_sha256 still verified against PRESENT cited policy_ref even when another cited policy_ref was pruned
+    b_ori = tmp_path / "mixed-pol-prune.auditum.d"
+    _, _, g_ori = a.init_bundle(b_ori, subject="Mixed policy prune", projection="absent", profiles=["auditum.governance/1"])
+    p1, _ = a.append_layer(
+        b_ori,
+        {"kind": "governance", "subtype": "policy_ref", "authority": "gate", "policy_id": "p1", "policy_sha256": "1" * 64, "content_included": False},
+        parent_ids=[g_ori],
+    )
+    p2, _ = a.append_layer(
+        b_ori,
+        {"kind": "governance", "subtype": "policy_ref", "authority": "gate", "policy_id": "p2", "policy_sha256": "2" * 64, "content_included": False},
+        parent_ids=[p1],
+    )
+    # Prune p1, keep p2 present; observation citing [p1, p2] with wrong orientation_sha256 MUST fail!
+    f_ori, _ = a.forget_items(b_ori, pruned_layer_ids=[p1], authority="gate", reason="retire p1")
+    with pytest.raises(a.AuditumError) as exc_ori:
+        a.append_layer(
+            b_ori,
+            {
+                "kind": "observation",
+                "listener": {"type": "model", "id": "model:1"},
+                "time_basis": "unanchored",
+                "policy_layer_ids": [p1, p2],
+                "orientation_sha256": "9" * 64,
+                "tiers": [],
+            },
+            parent_ids=[f_ori],
+        )
+    assert exc_ori.value.code == a.AUDITUM_E_POLICY_VIOLATION
+
+    # #12: Live capture marker grouping by (actor_id, listener_type, time_basis) + policy refusal of thin/external
+    bwf = _make_bwf_float32_wav(tmp_path / "grp.wav")
+    cap_grp = tmp_path / "cap-grp"
+    a.begin_live_capture(cap_grp, subject="Multi-operator live capture", occurred_at="2026-12-28T12:00:00Z")
+    a.append_live_marker(cap_grp, label="op1_smp", sample_offset=480, actor_id="human:op1", listener_type="human")
+    a.append_live_marker(cap_grp, label="op2_ms", offset_ms=25.0, actor_id="sensor:btn", listener_type="sensor")
+    out_grp = tmp_path / "grp.auditum"
+    _, _, _ = a.seal_live_capture(cap_grp, bwf, out_grp, mode="sidecar")
+    grp_layers = a.dag._extract_layers(a.load_container(out_grp))
+    obs_list = [l for l in grp_layers.values() if l["kind"] == "observation"]
+    assert len(obs_list) == 2
+    assert {(l["listener"]["id"], l["listener"]["type"], l["time_basis"]) for l in obs_list} == {
+        ("human:op1", "human", "media_sample"),
+        ("sensor:btn", "sensor", "media_offset_ms"),
+    }
+
+    no_thin_pol = a.compile_listening_markdown(
+        "```auditum-policy-v1\n"
+        '{"policy_id":"pol:no-thin","constraints":{"redaction_policy":{"allowed_projections":["absent"]}}}\n'
+        "```\n"
+    )
+    out_nothin = tmp_path / "nothin.auditum"
+    _, mf_nothin, _ = a.seal_live_capture(cap_grp, bwf, out_nothin, mode="sidecar", policy=no_thin_pol)
+    assert mf_nothin["projection"] == "absent" and mf_nothin["media"] == []
+
+    # #13: Lossless Decimal citation formatting (no scientific notation, no 6-digit rounding!)
+    gid_hex = f"sha256:{'a' * 64}"
+    for pair, expected_t in [
+        ((123456.7, 123456.9), "123456.7-123456.9"),
+        ((0.00001, 0.00002), "0.00001-0.00002"),
+        ((1e-10, 2e-10), "0.0000000001-0.0000000002"),
+    ]:
+        urn = a.format_auditum_citation(gid_hex, time_range_ms=pair)
+        assert f";t={expected_t}" in urn
+        assert "e" not in urn.split(";t=")[1].lower()
+        parsed = a.parse_auditum_citation(urn)
+        assert parsed["time_range_ms"] == pair
+
+    # #15: Collection signature rejects unrelated layer signature & tampered collection
+    priv, _ = a.generate_ed25519_keypair()
+    col_doc = {
+        "schema": "auditum.collection/1",
+        "collection_id": "sig-bind-test",
+        "title": "Signed Collection",
+        "created_at": "2026-12-28T00:00:00Z",
+        "members": [{"genesis_id": gid_hex, "head_ids": [gid_hex]}],
+    }
+    signed_col = a.sign_collection(col_doc, priv)
+    assert a.validate_collection(signed_col, verify_signatures=True)["collection_id"] == "sig-bind-test"
+
+    # Tampering after signing MUST fail!
+    tampered_col = {**signed_col, "title": "Tampered Title"}
+    with pytest.raises(a.AuditumError) as exc_tc:
+        a.validate_collection(tampered_col, verify_signatures=True)
+    assert exc_tc.value.code == a.AUDITUM_E_INVALID_SIGNATURE
+
+    # Unrelated layer signature attached to collection MUST fail even with verify_signatures=False!
+    _, unrelated_sig, _ = a.sign_layer_bytes(
+        a.canonicalize_bytes(
+            {"schema": "auditum.layer/1", "kind": "encounter", "parent_ids": [], "created_at": "2026-12-28T00:00:00Z", "subject": "other"}
+        ),
+        priv,
+    )
+    with pytest.raises(a.AuditumError) as exc_us:
+        a.validate_collection({**col_doc, "signature": unrelated_sig}, verify_signatures=False)
+    assert exc_us.value.code == a.AUDITUM_E_INVALID_SIGNATURE
+
+    # Low #1: auditum.acoulogy/1 is in SUPPORTED_PROFILES (accepted as required_profile)
+    assert "auditum.acoulogy/1" in a.SUPPORTED_PROFILES
+    b_req = tmp_path / "req-acoulogy.auditum.d"
+    a.init_bundle(
+        b_req,
+        subject="Required acoulogy profile",
+        projection="absent",
+        profiles=["auditum.acoulogy/1"],
+        required_profiles=["auditum.acoulogy/1"],
+    )
+    assert a.verify(b_req).ok
+
+
+def test_audit_fix_08_all_five_showcase_demos_pass_public_authorize() -> None:
+    from conftest import REPO_ROOT
+
+    demos_dir = REPO_ROOT / "demos"
+    archives = sorted(demos_dir.glob("demo-*.auditum"))
+    assert len(archives) == 5
+    for path in archives:
+        rep = a.verify(path, verify_signatures=True)
+        assert rep.ok, f"{path.name} failed verify: {rep.errors}"
+        cont = a.load_container(path)
+        layers = a.dag._extract_layers(cont)
+        receipts = [
+            lid
+            for lid, layer in layers.items()
+            if layer.get("kind") == "governance" and layer.get("subtype") == "media_release"
+        ]
+        features = [
+            meta["sha256"]
+            for meta in cont.manifest["entries"].values()
+            if meta.get("role") == "feature"
+        ]
+        disclosures = [
+            meta["sha256"]
+            for meta in cont.manifest["entries"].values()
+            if meta.get("role") == "disclosure"
+        ]
+        ctx: dict[str, object] = {
+            "destination_audience": "public",
+            "evaluation_time": "2026-12-28T23:59:59Z",
+            "public_fields_reviewed": True,
+            "approved_receipts": receipts,
+            "approved_feature": features,
+            "approved_disclosure": disclosures,
+            "allow_low_res_spectral": True,
+        }
+        if path.name == "demo-05-playing-absence-refusal.auditum":
+            ctx["policies"] = [demos_dir / "quiet-hours.listening.md"]
+        assert a.authorize_export(path, ctx) is True, f"{path.name} failed public authorize_export"

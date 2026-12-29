@@ -1099,6 +1099,14 @@
                   "type": "string",
                   "minLength": 1,
                   "maxLength": 128
+                },
+                "target_media_ids": {
+                  "type": "array",
+                  "minItems": 1,
+                  "uniqueItems": true,
+                  "items": {
+                    "$ref": "#/$defs/mediaRefId"
+                  }
                 }
               }
             }
@@ -2173,6 +2181,14 @@
             "n_bins": {
               "type": "integer",
               "minimum": 1
+            },
+            "bands_hz": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "number",
+                "minimum": 0
+              }
             },
             "freq_scale": {
               "type": "string",

@@ -2,6 +2,11 @@
 import { AUDITUM_ERRORS as E, AuditumError } from "./errors.ts";
 import { canonicalizeJcs, sha256Jcs } from "./jcs.ts";
 import { requireValid as check, checkIsolation, unsafe } from "./manifest.ts";
+import {
+  collectGoverningPolicies,
+  evaluatePolicyConformance,
+  type PolicyInput,
+} from "./policy.ts";
 import { instant, audience, validate } from "./schema.ts";
 import {
   EXPLICIT_RECONSTRUCTABLE_STATES,
@@ -68,6 +73,7 @@ export interface ExportContext {
   approved_absence_metadata?: string[];
   allow_low_res_spectral?: boolean;
   waive_withheld_low_res_spectral?: boolean;
+  policies?: readonly PolicyInput[];
 }
 
 const bad = E.INVALID_LAYER,
@@ -265,19 +271,33 @@ function validateAcoulogyExt(
       const src = edge.from_layer_id;
       const dst = edge.to_layer_id;
       check(src !== dst, bad, "acoulogy influence_edge cannot self-reference");
-      check(
-        (layers.has(src) || pl.has(src)) && (layers.has(dst) || pl.has(dst)),
-        bad,
-        "acoulogy influence_edge references unknown layer",
-      );
-      if (layers.has(src) && layers.has(dst)) {
+      if (ens.kind === "ear_swarm") {
+        check(
+          layers.has(src) && layers.has(dst),
+          bad,
+          "acoulogy ear_swarm influence_edge requires present layers for causal proof",
+        );
         check(
           getAncestors(dst).has(src),
           bad,
           "acoulogy ear_swarm influence_edge must follow causal DAG ancestry",
         );
+        verifiedEdges++;
+      } else {
+        check(
+          (layers.has(src) || pl.has(src)) && (layers.has(dst) || pl.has(dst)),
+          bad,
+          "acoulogy influence_edge references unknown layer",
+        );
+        if (layers.has(src) && layers.has(dst)) {
+          check(
+            getAncestors(dst).has(src),
+            bad,
+            "acoulogy influence_edge must follow causal DAG ancestry",
+          );
+          verifiedEdges++;
+        }
       }
-      verifiedEdges++;
     }
     if (ens.kind === "ear_swarm") {
       check(
@@ -481,6 +501,7 @@ export async function checkGraph(
         : [];
     if (plids.length > 0) {
       const past = getAncestors(id);
+      const presentCitedPolicies: GovernanceLayer[] = [];
       for (const pid of plids) {
         check(pid !== id, pol, "policy_layer_ids cannot self-reference");
         if (layers.has(pid)) {
@@ -495,17 +516,24 @@ export async function checkGraph(
             pol,
             "policy_layer_ids must reference a governance policy_ref layer",
           );
-          if (l.kind === "observation" && l.orientation_sha256 !== undefined) {
-            check(
-              l.orientation_sha256 === targetPol.policy_sha256,
-              pol,
-              "observation.orientation_sha256 must match ancestor policy_ref.policy_sha256",
-            );
-          }
+          presentCitedPolicies.push(targetPol);
         } else {
           check(pl.has(pid), pol, "policy_layer_ids references missing policy layer");
           registryDependent ||= ledgerLayers.has(pid);
         }
+      }
+      // Retain orientation_sha256 verification against all present cited ancestor policy_refs
+      // even when another cited policy_ref was pruned!
+      if (
+        l.kind === "observation" &&
+        l.orientation_sha256 !== undefined &&
+        presentCitedPolicies.length > 0
+      ) {
+        check(
+          presentCitedPolicies.every((tp) => tp.policy_sha256 === l.orientation_sha256),
+          pol,
+          "observation.orientation_sha256 must match every present cited ancestor policy_ref.policy_sha256",
+        );
       }
     } else if (l.kind === "observation" && l.orientation_sha256 !== undefined) {
       const past = getAncestors(id);
@@ -545,6 +573,13 @@ export async function checkGraph(
               pol,
               `${refKey} must reference a governance policy_ref layer`,
             );
+            if (refKey === "policy_layer_id" && l.policy_sha256 !== undefined) {
+              check(
+                l.policy_sha256 === targetPol.policy_sha256,
+                pol,
+                "governance.policy_sha256 must match referenced policy_layer_id.policy_sha256",
+              );
+            }
           } else {
             check(pl.has(refPid), pol, `${refKey} references missing policy layer`);
             registryDependent ||= ledgerLayers.has(refPid);
@@ -1139,6 +1174,11 @@ export function requireContext(ctx: ExportContext) {
     );
   }
   check(
+    ctx?.policies === undefined || Array.isArray(ctx.policies),
+    deny,
+    "ExportContext.policies must be a list of policies",
+  );
+  check(
     !ctx?.approved_receipts?.some((k) => ctx.rejected_receipts?.includes(k)),
     deny,
     "Contradictory decisions",
@@ -1207,6 +1247,71 @@ export async function authorize(result: VerificationResult, ctx: ExportContext):
   const bindings = allMediaBindings(layers);
   const featRefs = featureRefsByPath(m, layers);
 
+  // Collect BOTH IDs and SHA-256 digests of withheld/ephemeral/absent (non-non_audio) media
+  // so digest-only source_media_sha256 bindings cannot evade the low_res_spectral waiver!
+  const restrictedNonAudioIds = new Set<string>();
+  const restrictedNonAudioShas = new Set<string>();
+  for (const d of m.media) {
+    if (
+      d.status === "withheld" ||
+      d.status === "ephemeral_local" ||
+      (d.status === "absent" && d.absence_kind !== "non_audio")
+    ) {
+      restrictedNonAudioIds.add(d.id);
+      if (d.sha256) restrictedNonAudioShas.add(d.sha256);
+      const b = bindings.get(d.id);
+      if (b) restrictedNonAudioShas.add(b.sha256);
+    }
+  }
+
+  // Enforce governing policies (Mode B disclosures + ctx.policies) against destination_audience & projection
+  const hasModeBDisclosure = [...(result.disclosures?.values() ?? [])].some(
+    (d) => d.category === "policy_constraints",
+  );
+  const governingPolicies = await collectGoverningPolicies(
+    layers,
+    result.disclosures ?? new Map(),
+    ctx.policies ?? [],
+  );
+  if (governingPolicies.length > 0 || (ctx.policies && ctx.policies.length > 0) || hasModeBDisclosure) {
+    const policyReport = await evaluatePolicyConformance(
+      m,
+      layers,
+      result.disclosures ?? new Map(),
+      (result.signatures ?? []).map((s) => s.signature),
+      {
+        policies: ctx.policies ?? [],
+        verifiedTargets: result.verifiedTargets,
+        currentSnapshot: result.currentSnapshot,
+      },
+    );
+    if (policyReport.violations.length > 0) {
+      const first = policyReport.violations[0]!;
+      throw new AuditumError(pol, first.message, { path: first.layer_id });
+    }
+    for (const gpol of governingPolicies) {
+      const rp = gpol.constraints.redaction_policy;
+      if (rp?.allowed_audiences !== undefined && !rp.allowed_audiences.includes(ctx.destination_audience)) {
+        throw new AuditumError(
+          pol,
+          `Destination audience ${ctx.destination_audience} is not in policy ${gpol.policy_id} allowed_audiences`,
+        );
+      }
+      if (rp?.denied_audiences?.includes(ctx.destination_audience)) {
+        throw new AuditumError(
+          pol,
+          `Destination audience ${ctx.destination_audience} is denied by policy ${gpol.policy_id} denied_audiences`,
+        );
+      }
+      if (rp?.allowed_projections !== undefined && !rp.allowed_projections.includes(m.projection)) {
+        throw new AuditumError(
+          pol,
+          `Projection ${m.projection} is not in policy ${gpol.policy_id} allowed_projections`,
+        );
+      }
+    }
+  }
+
   for (const d of m.media) {
     if (d.status === "embedded")
       check(active(layers, m.genesis_id, d.sha256, ctx), deny, "No active grant");
@@ -1230,7 +1335,7 @@ export async function authorize(result: VerificationResult, ctx: ExportContext):
   check(
     m.profiles.every(
       (k) =>
-        ["auditum.core/1", "auditum.governance/1"].includes(k) ||
+        ["auditum.core/1", "auditum.governance/1", "auditum.acoulogy/1"].includes(k) ||
         ctx.reviewed_profiles?.includes(k),
     ),
     deny,
@@ -1281,14 +1386,14 @@ export async function authorize(result: VerificationResult, ctx: ExportContext):
               deny,
               "low_res_spectral feature requires allow_low_res_spectral",
             );
-            if (
-              m.projection === "absent" &&
-              [...boundMids].some((mid) => mediaMap.get(mid)?.status === "withheld")
-            ) {
+            const boundToRestricted =
+              [...boundMids].some((mid) => restrictedNonAudioIds.has(mid)) ||
+              [...boundMshas].some((sha) => restrictedNonAudioShas.has(sha));
+            if (m.projection === "absent" && boundToRestricted) {
               check(
                 ctx.waive_withheld_low_res_spectral === true,
                 deny,
-                "low_res_spectral from withheld media forbidden in absent projection",
+                "low_res_spectral from withheld/restricted media forbidden in absent projection",
               );
             }
           }

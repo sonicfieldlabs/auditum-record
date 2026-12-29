@@ -877,6 +877,16 @@ def build_demo_01_bioacoustics(tmp: Path) -> dict[str, Any]:
     rep = a.verify(out_path, verify_signatures=True)
     assert rep.ok, f"demo-01 verification failed: {rep.errors}"
     assert rep.media_count == 1 and rep.disclosure_count == 0
+    assert a.authorize_export(
+        out_path,
+        {
+            "destination_audience": "public",
+            "evaluation_time": "2026-12-28T18:00:00Z",
+            "public_fields_reviewed": True,
+            "approved_receipts": [rel_id],
+            "trusted_authorities": ["conservation-stewardship-board"],
+        },
+    )
     return {
         "id": "demo-01-bioacoustics-redacted",
         "title": "01 · Bioacoustics Dawn Chorus (Model vs. Human Dispute & Redacted GPS)",
@@ -950,6 +960,27 @@ def build_demo_02_acoulogy(tmp: Path) -> dict[str, Any]:
         overwrite=True,
     )
     _set_embedded_media_meta(bdir, mf, media_id="m0", duration_ms=10000.0)
+
+    # Decoupled media_release permitting public playback of synthetic audio m0
+    rel_id, _ = a.append_layer(
+        bdir,
+        {
+            "kind": "governance",
+            "subtype": "media_release",
+            "authority": "showcase-demo-steward",
+            "media_releases": [
+                {
+                    "media_sha256": wav_sha,
+                    "genesis_id": gid,
+                    "audience": "public",
+                    "authorized_by": "showcase-demo-steward",
+                    "basis": "Open synthetic acoulogy showcase release for public browser playback",
+                }
+            ],
+        },
+        parent_ids=[gid],
+        created_at="2026-12-28T09:01:00Z",
+    )
 
     # Pass 1: signal_material_machine DSP pass with [120, 48] uint8 spectral_tensor + 8B/frame binary_code
     dsp_id, _ = a.append_layer(
@@ -1148,7 +1179,7 @@ def build_demo_02_acoulogy(tmp: Path) -> dict[str, Any]:
                 },
             ],
         },
-        parent_ids=[gid],
+        parent_ids=[rel_id],
         created_at="2026-12-28T09:02:00Z",
         features=[
             (spec_bytes, "u8", "application/octet-stream"),
@@ -1251,7 +1282,7 @@ def build_demo_02_acoulogy(tmp: Path) -> dict[str, Any]:
                         "segmentation_windowing": "256-sample Hann window at 83.3 ms hop",
                         "representation_projection": "48-band uint8 dBFS spectral tensor + 8B/frame bitfield",
                         "interface_playback": "Zero-copy browser Blob.slice() deck",
-                        "institutional_governance": "Open Creative-Commons / Apache-2.0 showcase specimen",
+                        "institutional_governance": "Open Creative Commons or Apache-2.0 showcase specimen",
                     },
                     "risks": {
                         "causal_overreach": {
@@ -1411,6 +1442,18 @@ def build_demo_02_acoulogy(tmp: Path) -> dict[str, Any]:
     a.pack(bdir, out_path, overwrite=True)
     rep = a.verify(out_path, verify_signatures=True)
     assert rep.ok, f"demo-02 verification failed: {rep.errors}"
+    assert a.authorize_export(
+        out_path,
+        {
+            "destination_audience": "public",
+            "evaluation_time": "2026-12-28T18:00:00Z",
+            "public_fields_reviewed": True,
+            "approved_receipts": [rel_id],
+            "trusted_authorities": ["showcase-demo-steward"],
+            "approved_feature": [spec_sha, state_sha],
+            "allow_low_res_spectral": True,
+        },
+    )
     final_mf = load_container(out_path).manifest
     return {
         "id": "demo-02-multi-mode-acoulogy",
@@ -1509,6 +1552,26 @@ def build_demo_03_clap_kinship(tmp: Path) -> dict[str, Any]:
     )
     _set_embedded_media_meta(bdir, mf, media_id="m0", duration_ms=8000.0)
 
+    rel_id, _ = a.append_layer(
+        bdir,
+        {
+            "kind": "governance",
+            "subtype": "media_release",
+            "authority": "showcase-demo-steward",
+            "media_releases": [
+                {
+                    "media_sha256": wav_sha,
+                    "genesis_id": gid,
+                    "audience": "public",
+                    "authorized_by": "showcase-demo-steward",
+                    "basis": "Open synthetic pentatonic bell showcase release for public browser playback",
+                }
+            ],
+        },
+        parent_ids=[gid],
+        created_at="2026-12-28T11:01:00Z",
+    )
+
     emb_obs_id, _ = a.append_layer(
         bdir,
         {
@@ -1590,7 +1653,7 @@ def build_demo_03_clap_kinship(tmp: Path) -> dict[str, Any]:
                 }
             ],
         },
-        parent_ids=[gid],
+        parent_ids=[rel_id],
         created_at="2026-12-28T11:02:00Z",
         features=[(emb_bytes, "f32", a.EMBEDDING_MIME)],
     )
@@ -1627,6 +1690,17 @@ def build_demo_03_clap_kinship(tmp: Path) -> dict[str, Any]:
     a.pack(bdir, out_path, overwrite=True)
     rep = a.verify(out_path, verify_signatures=True)
     assert rep.ok, f"demo-03 verification failed: {rep.errors}"
+    assert a.authorize_export(
+        out_path,
+        {
+            "destination_audience": "public",
+            "evaluation_time": "2026-12-28T18:00:00Z",
+            "public_fields_reviewed": True,
+            "approved_receipts": [rel_id],
+            "trusted_authorities": ["showcase-demo-steward"],
+            "approved_feature": [emb_ref["sha256"]],
+        },
+    )
     extracted = a.extract_embeddings(out_path)
     assert len(extracted) == 1 and len(extracted[0].vector) == 512
     assert abs(a.compare_embeddings(extracted[0], extracted[0]) - 1.0) < 1e-5
@@ -1766,6 +1840,15 @@ Trailing stewardship commitment preserved only as a hash span.
     append_raw = a.append_layer.__wrapped__
 
     # Layer 2: Signed governance policy_ref carrying compiled auditum.policy/1 in Mode B disclosure
+    pol_disc = {
+        "schema": "auditum.disclosure/1",
+        "audience": "public",
+        "category": "policy_constraints",
+        "created_at": "2026-12-28T14:00:05Z",
+        "payload": pol_doc,
+        "retention_note": "Self-contained Mode B policy capsule targeting public inspection; strippable without breaking layer hashes.",
+    }
+    pol_disc_sha = a.sha256_jcs_hex(pol_disc)
     pol_layer_id, _ = append_raw(
         bdir,
         {
@@ -1781,7 +1864,8 @@ Trailing stewardship commitment preserved only as a hash span.
                 {
                     "rule_id": "media_policy.require_speech_free",
                     "outcome": "screened_negative",
-                    "gate": "input_window",
+                    "gate": "input",
+                    "target_media_ids": ["m0"],
                 },
                 {
                     "rule_id": "media_policy.require_media_binding",
@@ -1793,16 +1877,7 @@ Trailing stewardship commitment preserved only as a hash span.
         },
         parent_ids=[gid],
         created_at="2026-12-28T14:00:05Z",
-        disclosures=[
-            {
-                "schema": "auditum.disclosure/1",
-                "audience": "custody_auditor",
-                "category": "policy_constraints",
-                "created_at": "2026-12-28T14:00:05Z",
-                "payload": pol_doc,
-                "retention_note": "Self-contained Mode B policy capsule; strippable without breaking layer hashes.",
-            }
-        ],
+        disclosures=[pol_disc],
         signing_private_key=TEST_ED25519_SEED,
         signer_label=TEST_SIGNER_LABEL,
         signature_purpose="governance",
@@ -1817,7 +1892,40 @@ Trailing stewardship commitment preserved only as a hash span.
         ],
     )
 
-    # Layer 3: Signed observation descending strictly from policy_ref (sample-accurate timing)
+    # Layer 3: Signed governance media_release authorizing public playback of synthetic calibration audio
+    rel_id, _ = append_raw(
+        bdir,
+        {
+            "kind": "governance",
+            "subtype": "media_release",
+            "authority": "custody-steward:demo-lab",
+            "media_releases": [
+                {
+                    "media_sha256": wav_sha,
+                    "genesis_id": gid,
+                    "audience": "public",
+                    "authorized_by": "custody-steward:demo-lab",
+                    "basis": "Public custody showcase release for synthetic calibration audio",
+                }
+            ],
+        },
+        parent_ids=[pol_layer_id],
+        created_at="2026-12-28T14:00:07Z",
+        signing_private_key=TEST_ED25519_SEED,
+        signer_label=TEST_SIGNER_LABEL,
+        signature_purpose="governance",
+        signature_timestamps=[
+            {
+                "standard": "rfc3161",
+                "digest_alg": "sha256",
+                "target": "layer",
+                "token_b64": _make_fake_rfc3161_token("demo-04-media-release"),
+                "tsa_uri": DEMO_TSA_URI,
+            }
+        ],
+    )
+
+    # Layer 4: Signed observation descending strictly from policy_ref (sample-accurate timing)
     obs_id, mf_after_obs = append_raw(
         bdir,
         {
@@ -1912,7 +2020,7 @@ Trailing stewardship commitment preserved only as a hash span.
                 },
             ],
         },
-        parent_ids=[pol_layer_id],
+        parent_ids=[rel_id],
         created_at="2026-12-28T14:00:10Z",
         signing_private_key=TEST_ED25519_SEED,
         signer_label=TEST_SIGNER_LABEL,
@@ -1958,10 +2066,10 @@ Trailing stewardship commitment preserved only as a hash span.
     out_path = DEMOS_DIR / "demo-04-signed-policy-custody.auditum"
     a.pack(bdir, out_path, overwrite=True)
 
-    # Verify Mode B (self-contained disclosure) AND Mode A (explicit external LISTENING.md)
+    # Verify Mode B (self-contained disclosure), Mode A (external LISTENING.md), and public export authorization
     rep_b = a.verify(out_path, verify_signatures=True)
     assert rep_b.ok, f"demo-04 Mode B verification failed: {rep_b.errors}"
-    assert rep_b.signatures_verified == 4
+    assert rep_b.signatures_verified == 5
     assert rep_b.current_snapshot is True
     assert rep_b.policy_conformance is not None
     assert rep_b.policy_conformance["status"] == "conformant"
@@ -1969,6 +2077,18 @@ Trailing stewardship commitment preserved only as a hash span.
     rep_a = a.verify(out_path, verify_signatures=True, policies=[listening_md])
     assert rep_a.ok, f"demo-04 Mode A verification failed: {rep_a.errors}"
     assert rep_a.policy_conformance["status"] == "conformant"
+
+    assert a.authorize_export(
+        out_path,
+        {
+            "destination_audience": "public",
+            "evaluation_time": "2026-12-28T18:00:00Z",
+            "public_fields_reviewed": True,
+            "approved_receipts": [rel_id],
+            "trusted_authorities": ["custody-steward:demo-lab"],
+            "approved_disclosure": [pol_disc_sha],
+        },
+    )
 
     final_mf = load_container(out_path).manifest
     return {
@@ -1996,9 +2116,9 @@ Trailing stewardship commitment preserved only as a hash span.
             "snapshot_attestation": att_id,
         },
         "summary": (
-            "8s acoustic calibration tone and speech-free cadence sequence with 4 verified Ed25519 "
-            "signatures + RFC 3161 timestamp metadata, Mode B compiled auditum.policy/1 disclosure, "
-            "policy_layer_ids ancestor proof, and signed sole-head snapshot attestation."
+            "8s acoustic calibration tone and speech-free cadence sequence with 5 verified Ed25519 "
+            "signatures + RFC 3161 timestamp metadata, public media_release, Mode B compiled "
+            "auditum.policy/1 disclosure, policy_layer_ids ancestor proof, and signed sole-head snapshot attestation."
         ),
     }
 
@@ -2180,6 +2300,15 @@ End of private orientation prose.
     assert rep_pol.ok, f"demo-05 Mode A policy verification failed: {rep_pol.errors}"
     assert rep_pol.policy_conformance is not None
     assert rep_pol.policy_conformance["status"] == "conformant"
+    assert a.authorize_export(
+        out_path,
+        {
+            "destination_audience": "public",
+            "evaluation_time": "2026-12-28T23:30:00Z",
+            "public_fields_reviewed": True,
+            "policies": [quiet_policy_path],
+        },
+    )
 
     final_mf = load_container(out_path).manifest
     return {

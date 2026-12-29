@@ -15,7 +15,7 @@ from .container import (
 )
 from .schema import validate
 
-SUPPORTED_PROFILES = frozenset(("auditum.core/1", "auditum.governance/1"))
+SUPPORTED_PROFILES = frozenset(("auditum.core/1", "auditum.governance/1", "auditum.acoulogy/1"))
 _DENY = tuple(
     map(
         ipaddress.ip_network,

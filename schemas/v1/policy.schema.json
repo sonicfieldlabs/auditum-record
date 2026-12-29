@@ -333,6 +333,12 @@
             },
             "require_coded_silence_on_violation": {
               "type": "boolean"
+            },
+            "forbid_silent_omission": {
+              "type": "boolean"
+            },
+            "require_policy_layer_binding": {
+              "type": "boolean"
             }
           }
         },

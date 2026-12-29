@@ -248,8 +248,11 @@ export async function verifyAuditumEntries(
     const hasPolicyDisclosure = [...disclosures.values()].some(
       (d) => d.category === "policy_constraints",
     );
+    const hasPolicyRef = [...layers.values()].some(
+      (l) => l.kind === "governance" && l.subtype === "policy_ref",
+    );
     let policyConformance: PolicyConformanceReport | undefined;
-    if (options?.policies !== undefined || hasPolicyDisclosure) {
+    if (options?.policies !== undefined || hasPolicyDisclosure || hasPolicyRef) {
       policyConformance = await evaluatePolicyConformance(
         m,
         layers,
@@ -316,12 +319,22 @@ export async function authorizeExport(
   ctx: ExportContext,
   options?: VerifyOptions,
 ) {
+  const combinedPolicies: PolicyInput[] = [
+    ...(options?.policies ?? []),
+    ...(ctx.policies ?? []),
+  ];
+  const verifyOpts: VerifyOptions | undefined =
+    combinedPolicies.length > 0
+      ? { ...options, policies: combinedPolicies }
+      : options;
   const result = await (input instanceof Map
-    ? verifyAuditumEntries(input, options)
-    : verifyAuditumBytes(input, options));
+    ? verifyAuditumEntries(input, verifyOpts)
+    : verifyAuditumBytes(input, verifyOpts));
   if (!result.valid) {
     const issue = result.errors[0]!;
     throw new AuditumError(issue.code, issue.message, { path: issue.path });
   }
-  return authorize(result, ctx);
+  const effectiveCtx: ExportContext =
+    combinedPolicies.length > 0 ? { ...ctx, policies: combinedPolicies } : ctx;
+  return authorize(result, effectiveCtx);
 }

@@ -2,7 +2,7 @@
 
 Zero-dependency, zero-WASM browser and Progressive Web App player and inspector for **Auditum Record (`auditum/1`, `v1.0-draft3`)**, built directly on [`@auditum/core`](https://github.com/sonicfieldlabs/auditum-record/tree/main/packages/auditum-ts).
 
-- **Live GitHub Pages deployment**: **[https://sonicfieldlabs.github.io/auditum-record/](https://sonicfieldlabs.github.io/auditum-record/)** (deployed from `packages/auditum-player/dist/web` on push to `main` via [`.github/workflows/pages.yml`](https://github.com/sonicfieldlabs/auditum-record/blob/main/.github/workflows/pages.yml)).
+- **GitHub Pages workflow target**: `https://sonicfieldlabs.github.io/auditum-record/` (built from `packages/auditum-player/dist/web` with public showcase demos via [`.github/workflows/pages.yml`](https://github.com/sonicfieldlabs/auditum-record/blob/main/.github/workflows/pages.yml) when GitHub Pages is enabled for the repository).
 
 ## Four modes
 
@@ -18,7 +18,7 @@ Try the five curated `v1.0-draft3` showcase archives in [`demos/`](https://githu
 - `demo-01-bioacoustics-redacted.auditum` — 10s dawn chorus with model-vs-human dispute and stripped GPS disclosure.
 - `demo-02-multi-mode-acoulogy.auditum` — 10s metallic strike & harmonic wash with `[120, 48]` `uint8` spectral tensor, `binary_code` listening state stream, `auditum.acoulogy/1` morphology, and causal `ear_swarm`.
 - `demo-03-clap-embedding-kinship.auditum` — 8s pentatonic bells with L2-normalized 512d `.f32` embedding (`non_invertible_summary`).
-- `demo-04-signed-policy-custody.auditum` — 8s calibration & cadence sequence with 4 verified Ed25519 signatures, `timestamps[]`, Mode B `auditum.policy/1` disclosure, and signed sole-head `snapshot_attestation`.
+- `demo-04-signed-policy-custody.auditum` — 8s calibration & cadence sequence with 5 verified Ed25519 signatures, public `media_release`, `timestamps[]`, Mode B `auditum.policy/1` disclosure, and signed sole-head `snapshot_attestation`.
 - `demo-05-playing-absence-refusal.auditum` — Zero-audio pre-capture refusal and coded silence under quiet-hours speech-privacy policy.
 
 ## Security invariants
@@ -30,16 +30,19 @@ Try the five curated `v1.0-draft3` showcase archives in [`demos/`](https://githu
 ## Build, test, and run locally
 
 ```sh
-# Install TypeScript compiler (shared devDependency in @auditum/core)
+# 1. Install TypeScript compiler (shared devDependency in @auditum/core)
 npm --prefix packages/auditum-ts install
 
-# Run unit, conformance, and live HTTP 206 Range integration tests (Node >= 22)
-npm --prefix packages/auditum-player test
+# 2. Build @auditum/core first (emits packages/auditum-ts/dist/)
+npm --prefix packages/auditum-ts run build
 
-# Build static browser/PWA bundle into packages/auditum-player/dist/web/
+# 3. Build static browser/PWA bundle into packages/auditum-player/dist/web/
 npm --prefix packages/auditum-player run build
 
-# Serve the PWA and conformance vectors with CORS HTTP 206 Range support
+# 4. Run unit, conformance, and live HTTP 206 Range integration tests (Node >= 22)
+npm --prefix packages/auditum-player test
+
+# 5. Serve the PWA and showcase demos with CORS HTTP 206 Range support
 npm --prefix packages/auditum-player run serve
 ```
 

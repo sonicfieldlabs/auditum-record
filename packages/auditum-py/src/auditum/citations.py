@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import re
+from decimal import Decimal, InvalidOperation
 from typing import Any, Sequence
 
 from . import errors as E
@@ -15,12 +16,32 @@ _NUM_RE = re.compile(r"^(?:0|[1-9][0-9]*)(?:\.[0-9]+)?$")
 _INT_RE = re.compile(r"^(?:0|[1-9][0-9]*)$")
 
 
-def _fmt_ms(val: int | float) -> str:
-    if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val) or val < 0:
+def _to_decimal_ms(val: int | float | Decimal) -> Decimal:
+    if isinstance(val, bool):
         raise AuditumError(E.AUDITUM_E_INVALID_MANIFEST, f"Invalid citation millisecond value: {val!r}")
-    if isinstance(val, int) or float(val).is_integer():
-        return str(int(val))
-    return f"{float(val):g}"
+    if isinstance(val, int):
+        d = Decimal(val)
+    elif isinstance(val, Decimal):
+        d = val
+    elif isinstance(val, float):
+        if not math.isfinite(val):
+            raise AuditumError(E.AUDITUM_E_INVALID_MANIFEST, f"Invalid citation millisecond value: {val!r}")
+        d = Decimal(str(val))
+    else:
+        raise AuditumError(E.AUDITUM_E_INVALID_MANIFEST, f"Invalid citation millisecond value: {val!r}")
+    if not d.is_finite() or d < 0:
+        raise AuditumError(E.AUDITUM_E_INVALID_MANIFEST, f"Invalid citation millisecond value: {val!r}")
+    return d
+
+
+def _fmt_ms(val: int | float | Decimal) -> tuple[Decimal, str]:
+    d = _to_decimal_ms(val)
+    if d == 0:
+        return Decimal(0), "0"
+    fixed = format(d, "f")
+    if "." in fixed:
+        fixed = fixed.rstrip("0").rstrip(".")
+    return d, fixed
 
 
 def format_auditum_citation(
@@ -28,7 +49,7 @@ def format_auditum_citation(
     *,
     layer_id: str | None = None,
     media_id: str | None = None,
-    time_range_ms: Sequence[int | float] | None = None,
+    time_range_ms: Sequence[int | float | Decimal] | None = None,
     sample_range: Sequence[int] | None = None,
 ) -> str:
     """Format a canonical persistent Auditum citation URN.
@@ -57,8 +78,9 @@ def format_auditum_citation(
             or len(time_range_ms) != 2
         ):
             raise AuditumError(E.AUDITUM_E_INVALID_MANIFEST, "time_range_ms must be a 2-element sequence")
-        s_str, e_str = _fmt_ms(time_range_ms[0]), _fmt_ms(time_range_ms[1])
-        if float(time_range_ms[0]) > float(time_range_ms[1]):
+        s_dec, s_str = _fmt_ms(time_range_ms[0])
+        e_dec, e_str = _fmt_ms(time_range_ms[1])
+        if s_dec > e_dec:
             raise AuditumError(E.AUDITUM_E_INVALID_MANIFEST, "Reversed citation time_range_ms")
         parts.append(f"t={s_str}-{e_str}")
 
@@ -128,10 +150,16 @@ def parse_auditum_citation(urn: str) -> dict[str, Any]:
             s_raw, e_raw = val.split("-", 1)
             if not _NUM_RE.fullmatch(s_raw) or not _NUM_RE.fullmatch(e_raw):
                 raise AuditumError(E.AUDITUM_E_INVALID_MANIFEST, f"Invalid citation time endpoints: {val!r}")
+            try:
+                s_dec, e_dec = Decimal(s_raw), Decimal(e_raw)
+            except InvalidOperation as exc:
+                raise AuditumError(E.AUDITUM_E_INVALID_MANIFEST, f"Invalid citation decimal: {val!r}") from exc
+            if s_dec > e_dec:
+                raise AuditumError(E.AUDITUM_E_INVALID_MANIFEST, f"Reversed citation time range: {val!r}")
             s_val: int | float = int(s_raw) if "." not in s_raw else float(s_raw)
             e_val: int | float = int(e_raw) if "." not in e_raw else float(e_raw)
-            if not (math.isfinite(float(s_val)) and math.isfinite(float(e_val))) or float(s_val) > float(e_val):
-                raise AuditumError(E.AUDITUM_E_INVALID_MANIFEST, f"Reversed or non-finite citation time range: {val!r}")
+            if not (math.isfinite(float(s_val)) and math.isfinite(float(e_val))):
+                raise AuditumError(E.AUDITUM_E_INVALID_MANIFEST, f"Non-finite citation time range: {val!r}")
             parsed["time_range_ms"] = (s_val, e_val)
         elif key == "s":
             if "-" not in val:

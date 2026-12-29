@@ -26,6 +26,11 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
       - name: Set up Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -33,6 +38,59 @@ jobs:
 
       - name: Configure GitHub Pages
         uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+
+      - name: Install Python verifier for public showcase gate
+        run: |
+          python3 -m pip install --upgrade pip
+          python3 -m pip install -e "packages/auditum-py[dev]"
+
+      - name: Verify and authorize all showcase demos for public publication
+        run: |
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          import auditum as a
+          from auditum.dag import _extract_layers
+
+          demos_dir = Path("demos")
+          archives = sorted(demos_dir.glob("demo-*.auditum"))
+          assert len(archives) == 5, f"Expected 5 showcase demos, found {len(archives)}"
+          for path in archives:
+              rep = a.verify(path, verify_signatures=True)
+              assert rep.ok, f"{path.name} failed verification: {rep.errors}"
+              cont = a.load_container(path)
+              layers = _extract_layers(cont)
+              receipts = [
+                  lid
+                  for lid, layer in layers.items()
+                  if layer.get("kind") == "governance" and layer.get("subtype") == "media_release"
+              ]
+              features = [
+                  meta["sha256"]
+                  for meta in cont.manifest["entries"].values()
+                  if meta.get("role") == "feature"
+              ]
+              disclosures = [
+                  meta["sha256"]
+                  for meta in cont.manifest["entries"].values()
+                  if meta.get("role") == "disclosure"
+              ]
+              ctx = {
+                  "destination_audience": "public",
+                  "evaluation_time": "2026-12-28T23:59:59Z",
+                  "public_fields_reviewed": True,
+                  "approved_receipts": receipts,
+                  "approved_feature": features,
+                  "approved_disclosure": disclosures,
+                  "allow_low_res_spectral": True,
+              }
+              if path.name == "demo-05-playing-absence-refusal.auditum":
+                  ctx["policies"] = [demos_dir / "quiet-hours.listening.md"]
+              assert a.authorize_export(path, ctx), f"{path.name} failed public export authorization"
+          for cpath in sorted(demos_dir.glob("demo-*.collection.json")):
+              a.validate_collection(json.loads(cpath.read_text(encoding="utf-8")))
+          print(f"Public export gate passed for {len(archives)} showcase demos.")
+          PY
 
       - name: Install TypeScript compiler
         run: npm --prefix packages/auditum-ts install --no-audit --no-fund
@@ -42,11 +100,11 @@ jobs:
           npm --prefix packages/auditum-ts run build
           npm --prefix packages/auditum-player run build
 
-      - name: Stage showcase demos and positive conformance vectors into dist/web
+      - name: Stage public showcase demos only into dist/web
         run: |
-          mkdir -p packages/auditum-player/dist/web/demos packages/auditum-player/dist/web/vectors
+          rm -rf packages/auditum-player/dist/web/vectors
+          mkdir -p packages/auditum-player/dist/web/demos
           cp -f demos/demo-*.auditum demos/demo-*.collection.json demos/demos-index.json demos/quiet-hours.listening.md packages/auditum-player/dist/web/demos/
-          cp -f conformance/vectors/pos-*.auditum conformance/vectors/vectors-index.json packages/auditum-player/dist/web/vectors/
 
       - name: Upload GitHub Pages artifact
         uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1

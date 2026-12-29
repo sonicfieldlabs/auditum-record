@@ -40,6 +40,12 @@ jobs:
       - name: Verify embedded schemas are synchronized
         run: python3 conformance/embed_schemas.py --check
 
+      - name: Strict Ajv 8.20 schema compilation check (all 7 schemas)
+        run: |
+          mkdir -p /tmp/ajv-check
+          npm --prefix /tmp/ajv-check install --no-audit --no-fund ajv@8.20.0 ajv-formats@3.0.1
+          NODE_PATH=/tmp/ajv-check/node_modules node conformance/check_schemas.cjs
+
       - name: Install Python reference package with dev extras
         run: |
           python3 -m pip install --upgrade pip
@@ -71,20 +77,50 @@ jobs:
           from pathlib import Path
           import auditum as a
 
+          from auditum.dag import _extract_layers
+
           demos_dir = Path("demos")
           archives = sorted(demos_dir.glob("demo-*.auditum"))
           assert len(archives) == 5, f"Expected 5 showcase .auditum demos, found {len(archives)}"
           for path in archives:
               rep = a.verify(path, verify_signatures=True)
               assert rep.ok, f"{path.name} failed verification: {rep.errors}"
+              cont = a.load_container(path)
+              layers = _extract_layers(cont)
+              receipts = [
+                  lid
+                  for lid, layer in layers.items()
+                  if layer.get("kind") == "governance" and layer.get("subtype") == "media_release"
+              ]
+              features = [
+                  meta["sha256"]
+                  for meta in cont.manifest["entries"].values()
+                  if meta.get("role") == "feature"
+              ]
+              disclosures = [
+                  meta["sha256"]
+                  for meta in cont.manifest["entries"].values()
+                  if meta.get("role") == "disclosure"
+              ]
+              ctx = {
+                  "destination_audience": "public",
+                  "evaluation_time": "2026-12-28T23:59:59Z",
+                  "public_fields_reviewed": True,
+                  "approved_receipts": receipts,
+                  "approved_feature": features,
+                  "approved_disclosure": disclosures,
+                  "allow_low_res_spectral": True,
+              }
               if path.name == "demo-04-signed-policy-custody.auditum":
-                  assert rep.signatures_verified == 4, f"Expected 4 verified signatures, got {rep.signatures_verified}"
+                  assert rep.signatures_verified == 5, f"Expected 5 verified signatures, got {rep.signatures_verified}"
                   assert rep.current_snapshot is True, "Expected verified current snapshot attestation"
                   assert rep.policy_conformance and rep.policy_conformance["status"] == "conformant"
               if path.name == "demo-05-playing-absence-refusal.auditum":
                   assert rep.media_count == 0
                   rep_pol = a.verify(path, verify_signatures=True, policies=[demos_dir / "quiet-hours.listening.md"])
                   assert rep_pol.ok and rep_pol.policy_conformance["status"] == "conformant"
+                  ctx["policies"] = [demos_dir / "quiet-hours.listening.md"]
+              assert a.authorize_export(path, ctx), f"{path.name} failed public export authorization"
 
           collections = sorted(demos_dir.glob("demo-*.collection.json"))
           assert len(collections) == 2, f"Expected 2 showcase collections, found {len(collections)}"

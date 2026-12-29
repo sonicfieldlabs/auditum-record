@@ -1132,11 +1132,12 @@ html, body {
   border-left: 3px solid var(--verdigris);
 }
 
-.policy-card.status-unverified {
+.policy-card.status-partial,
+.policy-card.status-unverified_external_policy {
   border-left: 3px solid var(--amber);
 }
 
-.policy-card.status-violated {
+.policy-card.status-non_conformant {
   border-left: 3px solid var(--vermilion);
 }
 
